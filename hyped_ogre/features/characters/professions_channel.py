@@ -5,6 +5,9 @@ import os
 import re
 import sqlite3
 import time
+from datetime import time as clock_time
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import discord
 import aiohttp
@@ -115,7 +118,7 @@ class ProfessionsV2(discord.ui.LayoutView):
     """One persistent V2 board, edited in place and pinned."""
 
     def __init__(self, grouped, guild=None, *, new_recipes=(),
-                 camp_owners=None, updated_at=None):
+                 camp_owners=None, wanted=(), updated_at=None):
         super().__init__(timeout=None)
         from . import roster
         updated_at = int(time.time() if updated_at is None else updated_at)
@@ -198,6 +201,27 @@ class ProfessionsV2(discord.ui.LayoutView):
         if len(fresh) == 1:
             fresh.append("-# Newly learned Artisan recipes will appear here.")
         elements.append(discord.ui.TextDisplay("\n".join(fresh)))
+        # Keep the combined board within Discord's component text limits.
+        # Fit as many of the ten wanted recipes as the existing board permits.
+        if wanted:
+            used = sum(len(getattr(part, "content", "")) for part in elements)
+            remaining = max(0, 3650 - used - 240)
+            lines = ["### Most wanted recipes · no confirmed guild crafter"]
+            for recipe in wanted[:10]:
+                name = discord.utils.escape_mentions(
+                    discord.utils.escape_markdown(recipe["name"])
+                )
+                url = "https://www.wowhead.com/forever/search?q=" + quote(
+                    recipe["name"], safe=""
+                )
+                requests = (f" · {recipe['requesters']} asking"
+                            if recipe.get("requesters") else "")
+                line = f"-# {len(lines)}. [{name}](<{url}>){requests}"
+                if len("\n".join(lines + [line])) > remaining:
+                    break
+                lines.append(line)
+            if len(lines) > 1:
+                elements.append(discord.ui.TextDisplay("\n".join(lines)))
         # Discord renders both absolute and relative times in the reader's
         # timezone. This is the board's last successful render, not a claim
         # that every Blizzard character profile was refreshed successfully.
@@ -332,73 +356,94 @@ def request_kind(content):
     return "crafter"
 
 
+def _recipe_link(name):
+    url = "https://www.wowhead.com/forever/search?q=" + quote(name, safe="")
+    return f"[Wowhead](<{url}>)"
+
+
+def _recipe_owners(people, *, limit=3):
+    """Keep real Blizzard recipe holders distinct from mere profession skills."""
+    unique, display = set(), []
+    for player in people:
+        name = discord.utils.escape_mentions(
+            discord.utils.escape_markdown(player["name"]))
+        if name.casefold() in unique:
+            continue
+        unique.add(name.casefold())
+        discord_id = player.get("discord_id")
+        display.append(
+            f"<@{discord_id}> ({name})"
+            if type(discord_id) is int and discord_id > 0 else name
+        )
+        if len(display) >= limit:
+            break
+    return ", ".join(display)
+
+
+def _recipe_line(recipe, people, *, kind):
+    name = discord.utils.escape_mentions(
+        discord.utils.escape_markdown(recipe["name"]))
+    link = _recipe_link(recipe["name"])
+    if kind == "source":
+        if recipe.get("verified") and recipe.get("acquisition"):
+            return f"**{name}**: {recipe['acquisition']} · {link}"
+        return f"**{name}** · {link}"
+    if kind == "materials":
+        return f"**{name}** · {link} (materials)"
+    holders = _recipe_owners(people)
+    if holders:
+        return f"**{name}**: {holders} · {link}"
+    return f"**{name}**: still hunting a guild crafter · {link}"
+
+
 def answer(path, term, *, kind="crafter", result=None):
-    """Guild-friendly replies. Verification remains strict, wording does not."""
+    """Answer plausible variants together instead of forcing slot clarification."""
     result = result if result is not None else crafting.query(path, term)
     safe_term = discord.utils.escape_mentions(discord.utils.escape_markdown(term))
     if not result or result["status"] == "unknown":
-        options = (result or {}).get("suggestions", [])
-        if options:
-            names = ", ".join(
-                f"**{discord.utils.escape_markdown(name)}**"
-                for name in options[:3]
+        suggestions = (result or {}).get("suggestions", [])
+        if suggestions:
+            alternatives = ", ".join(
+                f"[{discord.utils.escape_markdown(name)}]"
+                f"(<https://www.wowhead.com/forever/search?q={quote(name, safe='')}>)"
+                for name in suggestions[:3]
             )
-            return (f"Ogre can't find **{safe_term}** in the recipe book. "
-                    f"Did you mean {names}? Give Ogre a name to hunt.")
-        return (f"Not finding **{safe_term}** in Ogre's recipe book yet. "
-                "Try the item name or a few more words.")
+            return f"Ogre found a few close to **{safe_term}**: {alternatives}."
+        return f"No match for **{safe_term}** yet. {_recipe_link(term)} might help."
     if result["status"] == "unavailable":
-        return "Ogre's recipe book is still loading. Come back after the Blizzard scan."
+        return "Ogre's recipe book is loading. Give it another go after the next scan."
     if result["status"] == "ambiguous":
-        labels = ", ".join(
-            discord.utils.escape_markdown(name)
-            for name in result["matches"][:4]
-        )
-        return (f"Ogre found a few possibilities: **{labels}**. "
-                "Which one are we after? Ogre's noted your request.")
+        lines = []
+        for name in result["matches"][:5]:
+            # Exact-name lookups retrieve verified holders for each variant.
+            # Multiple recipe IDs bearing the same name are handled together.
+            variant = crafting.query(path, name)
+            if not variant or variant["status"] != "found":
+                continue
+            lines.append(_recipe_line(
+                variant["recipes"][0], variant["crafters"], kind=kind
+            ))
+        if not lines:
+            return f"Ogre found several matches for **{safe_term}**. {_recipe_link(term)}"
+        more = result.get("remaining", 0)
+        tail = (f"\n-# {more} more matches. Add the item or slot to narrow it down."
+                if more else "")
+        return "Ogre found a few that fit:\n" + "\n".join(
+            f"- {line}" for line in lines
+        ) + tail
     recipes = result["recipes"]
     people = result["crafters"]
-    recipe_label = discord.utils.escape_markdown(
-        recipes[0]["name"] if len(recipes) == 1 else term
-    )
+    recipe = recipes[0]
     if kind == "materials":
-        return (f"**{recipe_label}** is in Ogre's book, but the exact "
-                "reagent quantities aren't verified yet. Ogre won't invent a shopping list.")
+        return _recipe_line(recipe, people, kind="materials")
     if kind == "source":
-        known = next(
-            (recipe for recipe in recipes
-             if recipe["verified"] and recipe["acquisition"]), None
-        )
-        if known:
-            source = (f" {known['source_url']}" if known["source_url"] else "")
-            return f"Ogre found it! **{recipe_label}**: {known['acquisition']}.{source}"
-        return (f"Ogre knows **{recipe_label}**, but hasn't tracked down "
-                "a reliable drop or trainer yet. No made-up directions.")
-    if people:
-        seen, display = set(), []
-        for player in people:
-            name = discord.utils.escape_mentions(discord.utils.escape_markdown(player["name"]))
-            if name.casefold() in seen:
-                continue
-            seen.add(name.casefold())
-            ident = player.get("discord_id")
-            if type(ident) is int and ident > 0:
-                display.append(f"<@{ident}> on **{name}**")
-            else:
-                display.append(f"**{name}** (guild roster)")
-            if len(display) >= 3:
-                break
-        return (f"Ogre's found **{recipe_label}**! Try " +
-                ", ".join(display) + ". Their recipe lists checked out.")
-    known = next(
-        (r for r in recipes if r["verified"] and r["acquisition"]), None
-    )
-    if known:
-        return (f"Ogre hasn't spotted a guild crafter for **{recipe_label}** yet. "
-                f"Here's where to hunt the recipe: {known['acquisition']}."
-                + (f" {known['source_url']}" if known["source_url"] else ""))
-    return (f"**{recipe_label}**? Ogre knows the craft, but hasn't caught "
-            "a guildie who can make it yet. It's on the wanted pile.")
+        return _recipe_line(recipe, people, kind="source")
+    owners = _recipe_owners(people)
+    if owners:
+        return f"Ogre's found **{discord.utils.escape_markdown(recipe['name'])}**: {owners}. {_recipe_link(recipe['name'])}"
+    return (f"Still hunting a crafter for "
+            f"**{discord.utils.escape_markdown(recipe['name'])}**. "
+            f"{_recipe_link(recipe['name'])} · Added to Ogre's wanted pile.")
 
 
 class ProfessionBoard(commands.GroupCog, group_name="professions",
@@ -418,9 +463,11 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             return
         await asyncio.to_thread(crafting.initialise, raid.RAID_DB)
         self.maintenance.start()
+        self.nightly_cleanup.start()
 
     async def cog_unload(self):
         self.maintenance.cancel()
+        self.nightly_cleanup.cancel()
         for task in self.scheduled.values():
             task.cancel()
 
@@ -495,12 +542,15 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             grouped = await asyncio.to_thread(crafting.board_rows, raid.RAID_DB)
             newest = await asyncio.to_thread(
                 crafting.latest_high_skill_discoveries, raid.RAID_DB, 5)
+            wanted = await asyncio.to_thread(
+                craft_wanted.top_ten, raid.RAID_DB
+            )
             learned_tools = await asyncio.to_thread(
                 camp_tools.owners, raid.RAID_DB
             )
             panel = ProfessionsV2(
                 grouped, channel.guild, new_recipes=newest,
-                camp_owners=learned_tools,
+                wanted=wanted["recipes"], camp_owners=learned_tools,
             )
             prior = None
             if record and record[1]:
@@ -533,6 +583,11 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                         await prior.pin(reason="Hyped crafting reference board")
                     except discord.HTTPException:
                         LOG.warning("Could not pin crafter board")
+                if not record or record[1] != prior.id:
+                    await asyncio.to_thread(
+                        crafting.set_panel, raid.RAID_DB, GUILD_ID,
+                        channel.id, prior.id,
+                    )
                 return True
             new = await channel.send(
                 view=panel, allowed_mentions=discord.AllowedMentions.none()
@@ -575,7 +630,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                 crafting.store_desire, raid.RAID_DB,
                 request_id=message.id, guild_id=GUILD_ID,
                 user_id=message.author.id, term=term,
-                recipe_id=ident,
+                recipe_id=ident, recipe_ids=result.get("recipe_ids"),
                 requested_at=int(message.created_at.timestamp()),
             )
         reply_id = None
@@ -675,6 +730,56 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             removed += 1
         return removed
 
+    async def clean_professions(self, *, reason):
+        """Purge only the configured #professions channel, preserving its board.
+
+        Fail closed unless Ogre's original pinned board is independently
+        fetched and validated. Never delete a board, other channels or a
+        private pilot channel. Discord handles old messages individually.
+        """
+        channel = await self._channel()
+        if (channel is None or channel.name != CHANNEL_NAME
+                or channel.id == raid.TEST_CHANNEL_ID):
+            return {"ok": False, "message": "No configured public #professions channel."}
+        async with self.lock:
+            record = await asyncio.to_thread(
+                crafting.channel, raid.RAID_DB, GUILD_ID
+            )
+            if (not record or record[0] != channel.id or not record[1]
+                    or not self.bot.user):
+                return {"ok": False, "message": "No saved professions board. Run /professions preview first."}
+            try:
+                board = await channel.fetch_message(record[1])
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                return {"ok": False, "message": "Ogre cannot verify the pinned board; nothing deleted."}
+            if (board.author.id != self.bot.user.id or not board.pinned
+                    or board.channel.id != channel.id):
+                return {"ok": False, "message": "Pinned board check failed; nothing deleted."}
+            deleted = await channel.purge(
+                limit=None, check=lambda message: message.id != board.id,
+                bulk=True, reason=reason,
+            )
+            return {"ok": True, "deleted": len(deleted)}
+
+    @tasks.loop(time=clock_time(hour=2, minute=0, tzinfo=ZoneInfo("Europe/London")))
+    async def nightly_cleanup(self):
+        try:
+            result = await self.clean_professions(
+                reason="Daily 02:00 UK Hyped professions channel cleanup"
+            )
+            if result["ok"]:
+                LOG.info("Professions daily cleanup removed %s messages",
+                         result["deleted"])
+            else:
+                LOG.warning("Professions daily cleanup skipped: %s",
+                            result["message"])
+        except (discord.HTTPException, sqlite3.Error):
+            LOG.exception("Professions daily cleanup failed")
+
+    @nightly_cleanup.before_loop
+    async def before_nightly_cleanup(self):
+        await self.bot.wait_until_ready()
+
     @tasks.loop(seconds=REFRESH_SECONDS)
     async def maintenance(self):
         try:
@@ -703,6 +808,47 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
     @maintenance.before_loop
     async def before_maintenance(self):
         await self.bot.wait_until_ready()
+
+    @app_commands.command(
+        name="clean", description="Guild owner: clear #professions except its pinned board",
+    )
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
+    @app_commands.guild_only()
+    async def clean(self, interaction: discord.Interaction):
+        owner_id = int(os.getenv("OWNER_ID") or 0)
+        if (interaction.guild_id != GUILD_ID
+                or interaction.user.id not in (
+                    owner_id, getattr(interaction.guild, "owner_id", None)
+                )):
+            await interaction.response.send_message(
+                "Guild owner only.", ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            result = await self.clean_professions(
+                reason=f"Manual Hyped professions cleanup by {interaction.user.id}"
+            )
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Ogre needs Manage Messages and Read Message History to clean #professions.",
+                ephemeral=True,
+            )
+            return
+        except discord.HTTPException:
+            await interaction.followup.send(
+                "Discord interrupted the cleanup. The pinned board was protected; "
+                "some messages may remain. Run /professions clean again.",
+                ephemeral=True,
+            )
+            return
+        if result["ok"]:
+            await interaction.followup.send(
+                f"Ogre swept #professions clean: {result['deleted']} messages "
+                "removed. Pinned board stays.", ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(result["message"], ephemeral=True)
 
     @app_commands.command(
         name="wanted", description="Ogre's ten most wanted guild recipes",
