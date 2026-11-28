@@ -123,6 +123,28 @@ class GuildCraftTests(unittest.TestCase):
         crafting.forget_request(self.path, 11)
         self.assertEqual(craft_wanted.top_ten(self.path)["recipes"][0]["requesters"], 2)
 
+    def test_ambiguous_wanted_request_counts_every_matched_recipe_once(self):
+        crafting.save_catalog(self.path, [
+            {"id": 9401, "name": "Enchant Gloves - Greater Strength",
+             "profession": "Enchanting"},
+            {"id": 9402, "name": "Enchant Bracer - Greater Strength",
+             "profession": "Enchanting"},
+        ])
+        result = crafting.query(self.path, "enchant greater strength")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertTrue(crafting.store_desire(
+            self.path, request_id=10002, guild_id=1, user_id=345,
+            term="enchant greater strength", recipe_ids=result["recipe_ids"],
+        ))
+        self.assertFalse(crafting.store_desire(
+            self.path, request_id=10002, guild_id=1, user_id=345,
+            term="enchant greater strength", recipe_ids=result["recipe_ids"],
+        ))
+        wanted = craft_wanted.top_ten(self.path)
+        counts = {entry["name"]: entry["requesters"] for entry in wanted["recipes"]}
+        self.assertEqual(counts["Enchant Gloves - Greater Strength"], 1)
+        self.assertEqual(counts["Enchant Bracer - Greater Strength"], 1)
+
     def test_incomplete_profession_response_never_erases_verified_recipes(self):
         crafting.guild_roster(self.path, self.members, observed_at=1795800000)
         crafting.save_profile(self.path, -900, self.smith)

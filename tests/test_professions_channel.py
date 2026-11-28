@@ -100,7 +100,7 @@ class CraftingTests(unittest.TestCase):
         self.assertEqual(result["status"], "found")
         self.assertTrue(result["recipes"][0]["verified"])
         self.assertIn("Pestlezugg", channel.answer(self.path, "Arcanite Bar"))
-        self.assertIn("wanted pile", channel.answer(self.path, "Crusader"))
+        self.assertIn("Still hunting", channel.answer(self.path, "Crusader"))
 
     def test_top_crafters_sorted_by_recipes_not_skill(self):
         crafting.save_profile(self.path, 1, self.payload(
@@ -170,7 +170,7 @@ class CraftingTests(unittest.TestCase):
                 )
         no_owner = channel.answer(self.path, "+100 hp on chest")
         self.assertIn("Enchant Chest - Major Health", no_owner)
-        self.assertIn("wanted pile", no_owner)
+        self.assertIn("Still hunting", no_owner)
 
     def test_recipe_ownership_and_uncertain_suggestions_are_not_invented(self):
         crafting.save_catalog(self.path, [
@@ -184,7 +184,7 @@ class CraftingTests(unittest.TestCase):
         self.assertIn(
             "Enchant Chest - Major Health", unknown["suggestions"]
         )
-        self.assertIn("Did you mean", channel.answer(self.path, "enchnt chest major health"))
+        self.assertIn("close to", channel.answer(self.path, "enchnt chest major health"))
         # A verified known-recipe relationship is still required for ownership.
         with closing(sqlite3.connect(self.path)) as con, con:
             con.execute(
@@ -194,6 +194,43 @@ class CraftingTests(unittest.TestCase):
         self.assertEqual(
             crafting.query(self.path, "+100 hp on chest")["crafters"], []
         )
+
+    def test_multiple_plausible_enchants_return_both_crafter_answers(self):
+        crafting.save_catalog(self.path, [
+            {"id": 5401, "name": "Enchant Gloves - Greater Strength",
+             "profession": "Enchanting"},
+            {"id": 5402, "name": "Enchant Bracer - Greater Strength",
+             "profession": "Enchanting"},
+            {"id": 5403, "name": "Enchant Gloves - Greater Agility",
+             "profession": "Enchanting"},
+        ])
+        def payload(known):
+            return {"primaries": [{
+                "profession": {"name": "Enchanting"},
+                "tiers": [{"skill_points": 300, "known_recipes": known}],
+            }], "secondaries": []}
+        crafting.save_profile(self.path, 1, payload([
+            {"id": 5401, "name": "Enchant Gloves - Greater Strength"}
+        ]))
+        crafting.save_profile(self.path, 2, payload([
+            {"id": 5402, "name": "Enchant Bracer - Greater Strength"}
+        ]))
+        result = crafting.query(self.path, "enchant greater strength")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(set(result["recipe_ids"]), {5401, 5402})
+        reply = channel.answer(self.path, "enchant greater strength")
+        self.assertIn("Enchant Gloves - Greater Strength", reply)
+        self.assertIn("Enchant Bracer - Greater Strength", reply)
+        self.assertIn("Big Snore", reply)
+        self.assertIn("Alch Ogre", reply)
+        self.assertEqual(reply.count("wowhead.com/forever/search"), 2)
+        self.assertNotIn("Which one", reply)
+        self.assertNotIn("Recipe acquisition source not verified", reply)
+        self.assertEqual(crafting.query(self.path, "enchant hands greater strength")
+                         ["status"], "found")
+        narrow = channel.answer(self.path, "gloves greater strength")
+        self.assertIn("Big Snore", narrow)
+        self.assertNotIn("Enchant Bracer", narrow)
 
     def test_source_and_material_requests_are_evidence_aware(self):
         crafting.save_catalog(self.path, [
@@ -213,12 +250,14 @@ class CraftingTests(unittest.TestCase):
         source = channel.answer(self.path, "Arcanite Bar", kind="source")
         self.assertIn("Pestlezugg", source)
         mats = channel.answer(self.path, "+100 hp on chest", kind="materials")
-        self.assertIn("reagent quantities aren't verified", mats)
+        self.assertIn("materials", mats)
+        self.assertIn("wowhead.com/forever/search", mats)
         self.assertNotIn("Pestlezugg", mats)
         other = channel.answer(
             self.path, "+100 hp on chest", kind="source"
         )
-        self.assertIn("hasn't tracked down", other)
+        self.assertIn("wowhead.com/forever/search", other)
+        self.assertNotIn("hasn't tracked down", other)
 
     def test_extract_blizzard_static_nested_categories(self):
         result = craft_catalog.extract_tier(
