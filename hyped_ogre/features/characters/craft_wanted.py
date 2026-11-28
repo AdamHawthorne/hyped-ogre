@@ -19,8 +19,13 @@ def top_ten(path, limit=10):
             "WHERE name<>'' ORDER BY recipe_id"
         )]
         wishes = con.execute(
-            "SELECT recipe_id,COUNT(*) AS requests,COUNT(DISTINCT user_id) AS users "
-            "FROM craft_desires WHERE recipe_id IS NOT NULL GROUP BY recipe_id"
+            "SELECT COALESCE(l.recipe_id,d.recipe_id) AS recipe_id, "
+            "COUNT(DISTINCT d.request_id) AS requests, "
+            "COUNT(DISTINCT d.user_id) AS users "
+            "FROM craft_desires d LEFT JOIN craft_desire_links l "
+            "ON l.request_id=d.request_id "
+            "WHERE COALESCE(l.recipe_id,d.recipe_id) IS NOT NULL "
+            "GROUP BY COALESCE(l.recipe_id,d.recipe_id)"
         ).fetchall()
         verified = {
             row[0] for row in con.execute(

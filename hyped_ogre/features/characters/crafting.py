@@ -86,6 +86,11 @@ def initialise(path):
                 term TEXT NOT NULL, requested_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS idx_craft_desires_recipe
                 ON craft_desires(recipe_id);
+            CREATE TABLE IF NOT EXISTS craft_desire_links (
+                request_id INTEGER NOT NULL, recipe_id INTEGER NOT NULL,
+                PRIMARY KEY(request_id,recipe_id));
+            CREATE INDEX IF NOT EXISTS idx_craft_desire_links_recipe
+                ON craft_desire_links(recipe_id);
         """)
         # Known Forever craft: a checked seed so Arcanite lookups work even
         # before the static Blizzard catalogue's first successful import.
@@ -392,8 +397,8 @@ def guild_statistics(path):
 
 
 def store_desire(path, *, request_id, guild_id, user_id, term,
-                 recipe_id=None, requested_at=None):
-    """A request remains in the wanted ledger after its Discord message expires."""
+                 recipe_id=None, recipe_ids=None, requested_at=None):
+    """Durable, idempotent demand; one message may refer to several recipes."""
     if (type(request_id) is not int or request_id <= 0
             or type(user_id) is not int or user_id <= 0):
         return False
@@ -402,15 +407,25 @@ def store_desire(path, *, request_id, guild_id, user_id, term,
     term = str(term or "").strip()[:180]
     if len(term) < 3:
         return False
+    identifiers = {
+        ident for ident in (recipe_ids if recipe_ids is not None
+                           else ([recipe_id] if recipe_id else []))
+        if type(ident) is int and ident > 0
+    }
     with closing(connect(path)) as con, con:
-        con.execute(
+        inserted = con.execute(
             "INSERT OR IGNORE INTO craft_desires "
             "(request_id,guild_id,user_id,recipe_id,term,requested_at) "
             "VALUES (?,?,?,?,?,?)",
-            (request_id, guild_id, user_id, recipe_id, term,
-             int(time.time() if requested_at is None else requested_at)),
-        )
-        return bool(con.total_changes)
+            (request_id, guild_id, user_id, recipe_id,
+             term, int(time.time() if requested_at is None else requested_at)),
+        ).rowcount == 1
+        if inserted and identifiers:
+            con.executemany(
+                "INSERT OR IGNORE INTO craft_desire_links VALUES (?,?)",
+                ((request_id, ident) for ident in sorted(identifiers)),
+            )
+        return inserted
 
 def leaderboard(path):
     """Only known registrants, no hidden characters, minimum 200 skill."""
@@ -742,6 +757,9 @@ def query(path, question):
     if len(original) < 3:
         return None
     target = RECIPE_ALIASES.get(original, original)
+    # Common equipment-slot shorthand should not require an exact spell name.
+    target = re.sub(r"\b(?:hand|hands|glove)\b", "gloves", target)
+    target = re.sub(r"\b(?:wrist|wrists|bracers)\b", "bracer", target)
     with closing(connect(path)) as con:
         con.row_factory = sqlite3.Row
         all_recipes = [dict(row) for row in con.execute(
@@ -785,10 +803,16 @@ def query(path, question):
             # distinct crafts into one answer.
             names = {_recipe_key(r["name"]) for r in matches}
             if len(names) > 1:
+                selected = list(dict.fromkeys(
+                    r["name"] for r in matches))[:5]
                 return {
                     "status": "ambiguous",
-                    "matches": list(dict.fromkeys(
-                        r["name"] for r in matches))[:5],
+                    "matches": selected,
+                    # Track interest in *each* plausible variant, without
+                    # claiming the requester chose one specific slot.
+                    "recipe_ids": [r["recipe_id"] for r in matches
+                                   if r["name"] in selected],
+                    "remaining": len(names) - len(selected),
                 }
         match_ids = [r["recipe_id"] for r in matches]
         holders = con.execute(
