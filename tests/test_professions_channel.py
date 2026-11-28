@@ -100,7 +100,7 @@ class CraftingTests(unittest.TestCase):
         self.assertEqual(result["status"], "found")
         self.assertTrue(result["recipes"][0]["verified"])
         self.assertIn("Pestlezugg", channel.answer(self.path, "Arcanite Bar"))
-        self.assertIn("wanted pile", channel.answer(self.path, "Crusader"))
+        self.assertIn("Still hunting", channel.answer(self.path, "Crusader"))
 
     def test_top_crafters_sorted_by_recipes_not_skill(self):
         crafting.save_profile(self.path, 1, self.payload(
