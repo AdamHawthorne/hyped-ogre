@@ -393,7 +393,9 @@ def _recipe_line(recipe, people, *, kind):
     holders = _recipe_owners(people)
     if holders:
         return f"**{name}**: {holders} · {link}"
-    return f"**{name}**: still hunting a guild crafter · {link}"
+    source = (f" · {recipe['acquisition']}"
+              if recipe.get("verified") and recipe.get("acquisition") else "")
+    return f"**{name}**: still hunting a guild crafter{source} · {link}"
 
 
 def answer(path, term, *, kind="crafter", result=None):
@@ -441,9 +443,11 @@ def answer(path, term, *, kind="crafter", result=None):
     owners = _recipe_owners(people)
     if owners:
         return f"Ogre's found **{discord.utils.escape_markdown(recipe['name'])}**: {owners}. {_recipe_link(recipe['name'])}"
+    source = (f" · {recipe['acquisition']}"
+              if recipe.get("verified") and recipe.get("acquisition") else "")
     return (f"Still hunting a crafter for "
-            f"**{discord.utils.escape_markdown(recipe['name'])}**. "
-            f"{_recipe_link(recipe['name'])}")
+            f"**{discord.utils.escape_markdown(recipe['name'])}**."
+            f"{source} {_recipe_link(recipe['name'])}")
 
 
 class ProfessionBoard(commands.GroupCog, group_name="professions",
