@@ -172,6 +172,29 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertNotIn("High-level Recipe 6", full)
         self.assertNotIn("Newly learned Artisan recipes", full)
 
+    def test_wanted_top_ten_is_below_new_recipes_and_truncates_to_available_space(self):
+        recipes = [{"recipe_name": "Latest Flask",
+                    "character_name": "Guildie"}]
+        wanted = [
+            {"name": f"Wanted Pattern {i}", "requesters": 1 if i == 1 else 0}
+            for i in range(1, 12)
+        ]
+        view = p.ProfessionsV2(
+            {}, SimpleNamespace(emojis=[]),
+            new_recipes=recipes, wanted=wanted,
+        )
+        contents = "\n".join(
+            getattr(component, "content", "")
+            for child in view.children
+            for component in getattr(child, "children", [])
+        )
+        self.assertLess(contents.index("New recipes"), contents.index("Most wanted"))
+        for n in range(1, 11):
+            self.assertIn(f"Wanted Pattern {n}", contents)
+        self.assertNotIn("Wanted Pattern 11", contents)
+        self.assertIn("1 asking", contents)
+        self.assertLess(len(contents), 3900)
+
     def test_updates_note_heading_displays_uploaded_discord_emoji(self):
         class TestEmoji:
             name = "updates_note"

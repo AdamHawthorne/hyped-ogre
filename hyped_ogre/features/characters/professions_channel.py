@@ -443,7 +443,7 @@ def answer(path, term, *, kind="crafter", result=None):
         return f"Ogre's found **{discord.utils.escape_markdown(recipe['name'])}**: {owners}. {_recipe_link(recipe['name'])}"
     return (f"Still hunting a crafter for "
             f"**{discord.utils.escape_markdown(recipe['name'])}**. "
-            f"{_recipe_link(recipe['name'])} · Added to Ogre's wanted pile.")
+            f"{_recipe_link(recipe['name'])}")
 
 
 class ProfessionBoard(commands.GroupCog, group_name="professions",
