@@ -237,7 +237,7 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn(f"<@{row['discord_id']}>", content)
         for i in range(0, len(embeds[0].fields), 3):
             fields = embeds[0].fields[i:i+3]
-            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Professions'])
+            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune'])
             self.assertEqual(len(set(len(f.value.splitlines()) for f in fields)), 1)
             self.assertTrue(all(v == '(67.5)' for v in fields[1].value.splitlines()))
             self.assertTrue(all(v == roster.EMPTY_ROW_CELL for v in fields[2].value.splitlines()))
@@ -286,14 +286,14 @@ class LayoutTests(unittest.TestCase):
     def test_professions_keep_one_line_per_character_and_fit_discord_fields(self):
         players = [self.row(n, 'Tank', 'Warrior', 'Protection') for n in range(1, 11)]
         for row in players:
-            row['professions'] = 'Min: 65 / BS: 120'
+            row['ony_completed'] = [4903, 4941, 4974]
             row['ilvl'] = '54.5'
             row['level'] = 20
         fields = roster.render(players)[0].fields
-        self.assertEqual([f.name for f in fields[:3]], ['Tanks (10)', 'Level (iLvl)', 'Professions'])
+        self.assertEqual([f.name for f in fields[:3]], ['Tanks (10)', 'Level (iLvl)', 'Ony Attune'])
         self.assertEqual(len(fields[0].value.splitlines()), 10)
         self.assertEqual(fields[1].value.splitlines(), ['20 (54.5)'] * 10)
-        self.assertEqual(fields[2].value.splitlines(), ['Min: 65 / BS: 120'] * 10)
+        self.assertEqual(fields[2].value.splitlines(), ['3/14'] * 10)
         self.assertTrue(all(len(field.value) <= 1024 for field in fields))
 
     def test_icon_in_author_does_not_change_three_column_roster_layout(self):
@@ -305,7 +305,7 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn('title', embed.to_dict())
         self.assertEqual(len(embed.fields) % 3, 0)
         self.assertEqual([f.name for f in embed.fields[:3]],
-                         ['Tanks (0)', 'Level (iLvl)', 'Professions'])
+                         ['Tanks (0)', 'Level (iLvl)', 'Ony Attune'])
         self.assertLessEqual(len(embed), 6000)
 
     def test_melee_and_ranged_follow_raid_signup_role_classification(self):
@@ -378,7 +378,7 @@ class LayoutTests(unittest.TestCase):
         for row, (name, klass, ilvl, level, attendance) in zip(players, updates):
             row.update(name=name, class_name=klass, ilvl=ilvl,
                        level=level, attendance=attendance,
-                       professions=f'Min: {row["character_id"]}')
+                       ony_completed=[4903, 4941, 4974, 6566, 6567, 6568, 6569, 6570, 6582][:row["character_id"]])
         embed = roster.render(players)[0]
         fields = embed.fields[3:6]
         self.assertEqual(fields[0].name, 'Healers (9)')
@@ -397,7 +397,7 @@ class LayoutTests(unittest.TestCase):
             '50 (70.5)', '45 (62)', '60 (62)', '60 (59)', '60',
         ])
         self.assertEqual(fields[2].value.splitlines(), [
-            f'Min: {input_by_name[name]["character_id"]}' for name in expected
+            f'{input_by_name[name]["character_id"]}/14' for name in expected
         ])
         self.assertEqual(len(embed.fields), 12)
 
@@ -482,7 +482,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(len(embed.fields), 12)
         for index in range(0, len(embed.fields), 3):
             fields = embed.fields[index:index+3]
-            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Professions'])
+            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune'])
             self.assertEqual(len({len(f.value.splitlines()) for f in fields}), 1)
         content = str(embed.to_dict())
         for player in players:

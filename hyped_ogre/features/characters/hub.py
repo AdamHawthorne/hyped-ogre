@@ -262,7 +262,7 @@ class CharacterHub(commands.Cog):
         channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise ValueError("Character board channel is not in Hyped.")
-        embeds = render(await asyncio.to_thread(rows, raid.RAID_DB))
+        embeds = render(await asyncio.to_thread(rows, raid.RAID_DB), channel.guild)
         # Refresh the anchor first. A missing anchor is handled by /postcharacters.
         await channel.get_partial_message(message_id).edit(
             content=None,
@@ -778,7 +778,7 @@ class CharacterHub(commands.Cog):
             notice = None
             message = None
             try:
-                embeds = render(await asyncio.to_thread(rows, raid.RAID_DB))
+                embeds = render(await asyncio.to_thread(rows, raid.RAID_DB), channel.guild)
                 if should_announce:
                     notice = await channel.send(
                         content=f"{forever_role.mention} {ROSTER_ANNOUNCEMENT}",

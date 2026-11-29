@@ -17,6 +17,8 @@ from urllib.parse import quote
 
 import aiohttp
 
+from . import attunement
+
 LOGGER = logging.getLogger(__name__)
 HOST = "https://eu.api.blizzard.com"
 TOKEN_URL = "https://oauth.battle.net/token"
@@ -78,6 +80,9 @@ def initialise(path):
                 "ALTER TABLE character_armory_cache ADD COLUMN "
                 "average_ilvl_version INTEGER NOT NULL DEFAULT 1"
             )
+        if "ony_completed" not in columns:
+            con.execute("ALTER TABLE character_armory_cache ADD COLUMN ony_completed TEXT")
+            legacy = True
         if legacy:
             # Invalidate only once on migration; future restarts respect TTL.
             con.execute("UPDATE character_armory_cache SET updated_at=0")
@@ -92,10 +97,11 @@ def cached(path):
                     "name": name, "level": level, "updated_at": updated,
                     "ilvl": ilvl,
                     "profession_details": json.loads(professions or "[]"),
+                    "ony_completed": attunement.decode(ony),
                 }
-                for cid, name, level, updated, ilvl, professions in con.execute(
+                for cid, name, level, updated, ilvl, professions, ony in con.execute(
                     "SELECT character_id,character_name,level,updated_at,"
-                    "ilvl,professions FROM character_armory_cache")
+                    "ilvl,professions,ony_completed FROM character_armory_cache")
             }
     except sqlite3.OperationalError:
         return {}
@@ -293,6 +299,19 @@ async def fetch_profile(session, token, name, *, diagnostics=None):
 
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
         LOGGER.debug("Optional Blizzard professions unavailable: %s", name)
+    try:
+        async with session.get(
+            f"{url}/quests/completed",
+            params={"namespace": NAMESPACE, "locale": "en_GB"},
+            headers={"Authorization": "Bearer " + token}, allow_redirects=False,
+        ) as response:
+            if response.status == 200:
+                profile["ony_completed"] = attunement.parse(await response.json())
+            elif response.status == 429:
+                LOGGER.warning("Forever quest endpoint rate limited.")
+                profile["quest_rate_limited"] = True
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        LOGGER.debug("Optional Blizzard quests unavailable: %s", name)
     return profile
 
 
@@ -409,7 +428,7 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                     if not present:
                         continue
                     previous = con.execute(
-                        "SELECT character_name, professions, ilvl "
+                        "SELECT character_name, professions, ilvl, ony_completed "
                         "FROM character_armory_cache WHERE character_id=?",
                         (char_id,),
                     ).fetchone()
@@ -417,10 +436,13 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                     old_ilvl = (
                         previous[2] if previous and previous[0] == name else None
                     )
+                    prior_ony = attunement.decode(previous[3]) if previous and previous[0] == name else None
+                    current_ony = profile.get("ony_completed") if profile else None
+                    merged_ony = attunement.merge(prior_ony, current_ony)
                     con.execute(
                         "INSERT INTO character_armory_cache "
                         "(character_id,character_name,level,race,guild,updated_at,"
-                        "ilvl,professions) VALUES (?,?,?,?,?,?,?,?) "
+                        "ilvl,professions,ony_completed) VALUES (?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(character_id) "
                         "DO UPDATE SET character_name=excluded.character_name,"
                         "level=CASE WHEN character_armory_cache.character_name=excluded.character_name "
@@ -428,12 +450,12 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                         "race=excluded.race,guild=excluded.guild,updated_at=excluded.updated_at,"
                         "ilvl=CASE WHEN character_armory_cache.character_name=excluded.character_name "
                         "THEN COALESCE(excluded.ilvl,character_armory_cache.ilvl) ELSE excluded.ilvl END,"
-                        "professions=excluded.professions",
+                        "professions=excluded.professions,ony_completed=excluded.ony_completed",
                         (char_id, name, profile["level"] if profile else None,
                          profile["race"] if profile else "",
                          profile["guild"] if profile else "", now,
                          profile["ilvl"] if profile else None,
-                         json.dumps(professions)),
+                         json.dumps(professions), attunement.encode(merged_ony)),
                     )
                 if profile and "craft_snapshot" in profile:
                     try:
@@ -446,6 +468,9 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                         LOGGER.warning(
                             "Crafting snapshot not saved for character %s", char_id
                         )
+                if profile and profile.get("quest_rate_limited"):
+                    report["rate_limited"] = True
+                    break
                 if profile is not None:
                     updated += 1
                     if detailed:
