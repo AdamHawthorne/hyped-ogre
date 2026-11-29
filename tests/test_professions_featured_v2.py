@@ -100,7 +100,7 @@ class ProfessionsV2Tests(unittest.TestCase):
                                 SimpleNamespace(emojis=[]))
         text = self.content(view)
         self.assertIn("**First Crafter** / <@1> · 3 Artisan recipes", text)
-        self.assertIn("**Second Crafter** / <@2> · 1 Artisan recipes", text)
+        self.assertIn("**Second Crafter** / <@2> · 1 Artisan recipe", text)
         self.assertIn("**Third Crafter** / <@3> · 0 Artisan recipes", text)
         self.assertNotIn("**Fourth Crafter**", text)
 

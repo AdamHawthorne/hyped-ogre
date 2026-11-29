@@ -68,9 +68,12 @@ class ProfessionV2Tests(unittest.TestCase):
               patch("hyped_ogre.features.characters.equipment.parse_export",
                     side_effect=parsed)):
             grouped = crafting.board_rows(self.path)
+        # Verified recipes outrank a 300-skill WoWSims-only character.
         self.assertEqual([r["name"] for r in grouped["Alchemy"]],
-                         ["Craft Ogre", "Alchemy Ogre"])
-        self.assertEqual(grouped["Alchemy"][0]["source"], "WoWSims")
+                         ["Alchemy Ogre", "Craft Ogre"])
+        self.assertEqual(grouped["Alchemy"][0]["artisan_count"], 0)
+        self.assertIsNone(grouped["Alchemy"][1]["artisan_count"])
+        self.assertEqual(grouped["Alchemy"][1]["source"], "WoWSims")
         embed = format_crafters(grouped)
         self.assertIn("WSE", embed.fields[0].value)
 

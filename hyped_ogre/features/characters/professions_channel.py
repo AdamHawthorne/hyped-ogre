@@ -202,7 +202,7 @@ class ProfessionsV2(discord.ui.LayoutView):
                               if type(discord_id) is int and discord_id > 0 else "")
                     artisan = person.get("artisan_count")
                     summary = (
-                        f"{artisan} Artisan recipes"
+                        f"{artisan} Artisan recipe{'s' if artisan != 1 else ''}"
                         if type(artisan) is int and artisan >= 0
                         else "Artisan recipes unverified"
                     )
