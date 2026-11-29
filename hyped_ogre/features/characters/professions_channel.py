@@ -17,7 +17,7 @@ from discord.ext import commands, tasks
 from cogs import raid_signup as raid
 from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
 from . import (crafting, craft_catalog, armory, camp_tools, priority_recipes,
-               guild_craft_sync, craft_wanted)
+               guild_craft_sync, craft_wanted, craft_target_alerts)
 
 LOG = logging.getLogger(__name__)
 COLOUR = 0xA87535
@@ -35,7 +35,7 @@ def format_crafters(grouped, status=None):
             "**Guild crafters · 200+ skill**\n"
             "Ordered by confirmed learned recipes. Unknown recipe totals "
             "appear last and are never treated as zero.\n"
-            "Ask: **Can anyone make Arcanite Bar?**"
+            "Ask: **Who can make Devilsaur Gauntlets?**"
         ),
         colour=COLOUR,
     )
@@ -114,122 +114,135 @@ def profession_emoji(guild, profession):
     return ""
 
 
-class ProfessionsV2(discord.ui.LayoutView):
-    """One persistent V2 board, edited in place and pinned."""
+# The uploaded Hyped gathering icons remain available if guild emoji
+# metadata is temporarily unavailable to the bot.
+GATHERING_EMOJI_FALLBACKS = {
+    "Herbalism": "<:herbalism:1574519484604088411>",
+    "Mining": "<:mining:1574519523355140107>",
+    "Skinning": "<:skinning:1574519544943214592>",
+}
+BOARD_TEXT_BUDGET = 3900  # Discord limits combined V2 text to 4,000.
 
-    def __init__(self, grouped, guild=None, *, new_recipes=(),
-                 camp_owners=None, wanted=(), updated_at=None):
+
+class ProfessionsV2(discord.ui.LayoutView):
+    """Pinned board: registered crafters, compact gathering and 20 targets."""
+
+    def __init__(self, grouped, guild=None, *, camp_owners=None,
+                 wanted=(), updated_at=None):
         super().__init__(timeout=None)
         from . import roster
         updated_at = int(time.time() if updated_at is None else updated_at)
-        elements = [
-            discord.ui.Section(
-                discord.ui.TextDisplay(
-                    '## <Hyped> Guild Crafters\n'
-                    'Ask Ogre, "Who can enchant Crusader?", '
-                    '"Who can make Arcanite Bar?", etc.'
-                ),
-                accessory=discord.ui.Thumbnail(
-                    roster.ROSTER_IMAGE, description="Hyped guild logo"
-                ),
+        header_text = (
+            '## <Hyped> Guild Crafters\n'
+            'Ask Ogre, "Who can enchant Crusader?", '
+            '"Who can make Devilsaur Gauntlets?", etc.'
+        )
+        header = discord.ui.Section(
+            discord.ui.TextDisplay(header_text),
+            accessory=discord.ui.Thumbnail(
+                roster.ROSTER_IMAGE, description="Hyped guild logo"
             ),
-        ]
-        shown = 0
-        for group_name, names in (
-            ("Primary professions", crafting.CRAFTING_PROFESSIONS),
-            ("Gathering", crafting.GATHERING_PROFESSIONS),
-        ):
+        )
+        footer = (f"-# Last updated: <t:{updated_at}:f> · "
+                  f"<t:{updated_at}:R>")
+
+        # Gathering shows only class totals, never individual characters.
+        gather_lines = []
+        for profession in crafting.GATHERING_PROFESSIONS:
+            icon = (profession_emoji(guild, profession)
+                    or GATHERING_EMOJI_FALLBACKS[profession])
+            gather_lines.append(
+                f"**{icon} {profession} ({len(grouped.get(profession, []))})**"
+            )
+        gathering_text = "### Gathering\n" + "  ".join(gather_lines)
+
+        note = discord.utils.get(
+            guild.emojis, name="updates_note"
+        ) if guild else None
+        note_emoji = str(note) + " " if note else ""
+        targeted_heading = f"### {note_emoji}Targeted Recipes"
+        targeted_intro = "-# Guild requests first · then raid priorities"
+        # Build all 20 first; preserve links where the combined board fits.
+        wanted = list(wanted[:20])
+        def targeted_text(*, with_links=True):
+            lines = [targeted_heading, targeted_intro]
+            for index, recipe in enumerate(wanted, 1):
+                raw_name = str(recipe["name"])[:100]
+                name = discord.utils.escape_mentions(
+                    discord.utils.escape_markdown(raw_name)
+                )
+                url = ("https://www.wowhead.com/forever/search?q="
+                       + quote(str(recipe["name"]), safe=""))
+                title = f"[{name}](<{url}>)" if with_links else name
+                asked = (f" · {recipe['requesters']} asking"
+                         if recipe.get("requesters") else "")
+                lines.append(f"-# {index}. {title}{asked}")
+            if not wanted:
+                lines.append("-# Ogre's still checking the recipe book.")
+            return "\n".join(lines)
+
+        def primary_text(featured):
             blocks = []
-            for profession in names:
+            for profession in crafting.CRAFTING_PROFESSIONS:
                 people = grouped.get(profession, [])
                 if not people:
                     continue
-                selected = featured_selection(profession, people)
                 icon = profession_emoji(guild, profession)
                 heading = (
                     f"-# **{icon + ' ' if icon else ''}{profession} ({len(people)})**"
                     + camp_tools.heading_suffix(profession, camp_owners or {})
                 )
                 lines = [heading]
-                for person in selected:
-                    label = discord.utils.escape_mentions(
+                for person in featured_selection(profession, people)[:featured]:
+                    name = discord.utils.escape_mentions(
                         discord.utils.escape_markdown(person["name"])
                     )
                     discord_id = person.get("discord_id")
-                    # Display the registered Discord handle without pinging
-                    # every crafter whenever the board refreshes.
-                    handle = (
-                        f" / <@{discord_id}>"
-                        if type(discord_id) is int and discord_id > 0
-                        else ""
-                    )
+                    handle = (f" / <@{discord_id}>"
+                              if type(discord_id) is int and discord_id > 0 else "")
                     lines.append(
-                        f"-# **{label}**{handle} · {person['skill']} skill"
+                        f"-# **{name}**{handle} · {person['skill']} skill"
                     )
                 blocks.append("\n".join(lines))
-                shown += len(selected)
-            if blocks:
-                elements.append(discord.ui.TextDisplay(
-                    f"### {group_name}\n" + "\n\n".join(blocks)
-                ))
-        if not shown:
-            elements.append(discord.ui.TextDisplay(
-                "-# No eligible crafters found yet. Try /profession-status."
-            ))
-        note_emoji = (
-            str(discord.utils.get(guild.emojis, name="updates_note"))
-            if guild and discord.utils.get(guild.emojis, name="updates_note")
-            else ""
-        )
-        fresh = [
-            f"### {note_emoji + ' ' if note_emoji else ''}New recipes"
-        ]
-        for recipe in new_recipes[:5]:
-            # Blizzard recipe IDs are not guaranteed to be Wowhead spell IDs.
-            # A Wowhead Forever *search* link avoids linking the wrong spell.
-            from urllib.parse import quote
-            name = discord.utils.escape_markdown(recipe["recipe_name"])
-            url = "https://www.wowhead.com/forever/search?q=" + quote(
-                recipe["recipe_name"], safe=""
-            )
-            player = discord.utils.escape_mentions(
-                discord.utils.escape_markdown(recipe["character_name"])
-            )
-            fresh.append(
-                f"-# [{name}](<{url}>) · {player}"
-            )
-        if len(fresh) == 1:
-            fresh.append("-# Newly learned Artisan recipes will appear here.")
-        elements.append(discord.ui.TextDisplay("\n".join(fresh)))
-        # Keep the combined board within Discord's component text limits.
-        # Fit as many of the ten wanted recipes as the existing board permits.
-        if wanted:
-            used = sum(len(getattr(part, "content", "")) for part in elements)
-            remaining = max(0, 3650 - used - 240)
-            lines = ["### Most wanted recipes · no confirmed guild crafter"]
-            for recipe in wanted[:10]:
-                name = discord.utils.escape_mentions(
-                    discord.utils.escape_markdown(recipe["name"])
-                )
-                url = "https://www.wowhead.com/forever/search?q=" + quote(
-                    recipe["name"], safe=""
-                )
-                requests = (f" · {recipe['requesters']} asking"
-                            if recipe.get("requesters") else "")
-                line = f"-# {len(lines)}. [{name}](<{url}>){requests}"
-                if len("\n".join(lines + [line])) > remaining:
-                    break
-                lines.append(line)
-            if len(lines) > 1:
-                elements.append(discord.ui.TextDisplay("\n".join(lines)))
-        # Discord renders both absolute and relative times in the reader's
-        # timezone. This is the board's last successful render, not a claim
-        # that every Blizzard character profile was refreshed successfully.
-        elements.append(discord.ui.TextDisplay(
-            f"-# Last updated: <t:{updated_at}:f> · <t:{updated_at}:R>"
-        ))
-        self.add_item(discord.ui.Container(*elements, accent_color=COLOUR))
+            return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
+        # Prioritise 20 targets over extra featured names if space is tight.
+        # Keep the entire message below Discord's 4,000 text-character limit.
+        selection = None
+        for linked in (True, False):
+            target = targeted_text(with_links=linked)
+            for featured in (3, 2, 1, 0):
+                primary = primary_text(featured)
+                length = sum(map(len, (header_text, primary, gathering_text,
+                                       target, footer)))
+                if length <= BOARD_TEXT_BUDGET:
+                    selection = (primary, target)
+                    break
+            if selection is not None:
+                break
+        if selection is None:
+            # Defensive fallback for exceptional recipe names. Normal guild
+            # catalogue names comfortably fit 20 rows with Wowhead links.
+            primary = primary_text(0)
+            target_lines = targeted_text(with_links=False).splitlines()
+            while (len(header_text) + len(primary) + len(gathering_text)
+                   + len("\n".join(target_lines)) + len(footer)
+                   > BOARD_TEXT_BUDGET and len(target_lines) > 2):
+                target_lines.pop()
+            selection = (primary, "\n".join(target_lines))
+
+        primary, target = selection
+        elements = [header]
+        if primary:
+            elements.append(discord.ui.TextDisplay(primary))
+        else:
+            elements.append(discord.ui.TextDisplay(
+                "-# No eligible guild crafters found yet."
+            ))
+        elements.append(discord.ui.TextDisplay(gathering_text))
+        elements.append(discord.ui.TextDisplay(target))
+        elements.append(discord.ui.TextDisplay(footer))
+        self.add_item(discord.ui.Container(*elements, accent_color=COLOUR))
 
 def extract_question(content):
     """Recognise common crafting requests without replying to general chat.
@@ -450,6 +463,20 @@ def answer(path, term, *, kind="crafter", result=None):
             f"{source} {_recipe_link(recipe['name'])}")
 
 
+def format_target_announcement(event):
+    """Natural Ogre voice without pinging, inventing sources or learning dates."""
+    character = discord.utils.escape_mentions(
+        discord.utils.escape_markdown(event["character_name"])
+    )
+    recipe = discord.utils.escape_mentions(
+        discord.utils.escape_markdown(event["recipe_name"])
+    )
+    url = ("https://www.wowhead.com/forever/search?q="
+           + quote(event["recipe_name"], safe=""))
+    return (f"**{character}** has learned **{recipe}**. Nice work! "
+            f"[Wowhead](<{url}>)")
+
+
 class ProfessionBoard(commands.GroupCog, group_name="professions",
                       group_description="Manage Hyped's crafting channel"):
     def __init__(self, bot):
@@ -536,6 +563,32 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             LOG.exception("Cannot activate existing public professions channel")
             return False
 
+    async def announce_target_learnings(self, channel, current_targets):
+        """Announce confirmed new recipes once; keep failures queued for retry."""
+        if channel.id == raid.TEST_CHANNEL_ID or channel.name != CHANNEL_NAME:
+            return 0
+        notices = await asyncio.to_thread(
+            craft_target_alerts.sync_targets, raid.RAID_DB, current_targets,
+        )
+        sent = 0
+        for notice in notices:
+            try:
+                await channel.send(
+                    format_target_announcement(notice),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                await asyncio.to_thread(
+                    craft_target_alerts.mark_announced, raid.RAID_DB,
+                    character_id=notice["character_id"],
+                    profession=notice["profession"],
+                    recipe_id=notice["recipe_id"],
+                )
+                sent += 1
+            except discord.HTTPException:
+                LOG.warning("Targeted recipe announcement delayed by Discord.")
+                break
+        return sent
+
     async def publish_panel(self, *, bump=False):
         channel = await self._channel()
         if channel is None:
@@ -544,16 +597,14 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             record = await asyncio.to_thread(
                 crafting.channel, raid.RAID_DB, GUILD_ID)
             grouped = await asyncio.to_thread(crafting.board_rows, raid.RAID_DB)
-            newest = await asyncio.to_thread(
-                crafting.latest_high_skill_discoveries, raid.RAID_DB, 5)
             wanted = await asyncio.to_thread(
-                craft_wanted.top_ten, raid.RAID_DB
+                craft_wanted.top_ten, raid.RAID_DB, 20
             )
             learned_tools = await asyncio.to_thread(
                 camp_tools.owners, raid.RAID_DB
             )
             panel = ProfessionsV2(
-                grouped, channel.guild, new_recipes=newest,
+                grouped, channel.guild,
                 wanted=wanted["recipes"], camp_owners=learned_tools,
             )
             prior = None
@@ -592,6 +643,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                         crafting.set_panel, raid.RAID_DB, GUILD_ID,
                         channel.id, prior.id,
                     )
+                await self.announce_target_learnings(channel, wanted["recipes"])
                 return True
             new = await channel.send(
                 view=panel, allowed_mentions=discord.AllowedMentions.none()
@@ -602,6 +654,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                 LOG.warning("Could not pin crafter board")
             await asyncio.to_thread(
                 crafting.set_panel, raid.RAID_DB, GUILD_ID, channel.id, new.id)
+            await self.announce_target_learnings(channel, wanted["recipes"])
         return True
 
     @commands.Cog.listener()

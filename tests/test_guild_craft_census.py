@@ -163,6 +163,18 @@ class GuildCraftTests(unittest.TestCase):
         self.assertEqual(results["recipes"][0]["purpose"], "tank flask")
         self.assertIn("Agility food", craft_wanted.format_wanted(results))
 
+    def test_public_board_can_request_twenty_targets_without_changing_ten_default(self):
+        from hyped_ogre.features.characters.craft_wanted import RAID_ESSENTIALS
+        crafting.save_catalog(self.path, [
+            {"id": 10000 + i, "name": name, "profession": prof}
+            for i, (prof, name, _purpose) in enumerate(RAID_ESSENTIALS)
+        ])
+        # The command still uses ten; the pinned V2 board can use twenty.
+        self.assertEqual(len(craft_wanted.top_ten(self.path)["recipes"]), 10)
+        full = craft_wanted.top_ten(self.path, 20)["recipes"]
+        self.assertEqual(len(full), 20)
+        self.assertEqual(full[19]["name"], RAID_ESSENTIALS[19][1])
+
     def test_requests_beat_every_raid_seed_then_missing_crafters_are_filtered(self):
         from hyped_ogre.features.characters.craft_wanted import RAID_ESSENTIALS
         crafting.save_catalog(self.path, [
