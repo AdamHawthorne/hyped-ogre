@@ -7,7 +7,7 @@ import discord
 from cogs import raid_signup as raid
 from cogs.emojis import markup
 from hyped_ogre.features.raids.schedule import signup_role_group
-from . import armory, equipment, items
+from . import armory, equipment, items, attunement
 
 ROSTER_IMAGE = "https://i.vgy.me/asI88C.png"
 ROSTER_COLOUR = 0xA87535  # Muted gold, shared with other Ogre panels.
@@ -106,6 +106,7 @@ def rows(path):
                     and 1 <= average <= 250):
                 character["ilvl"] = display_ilvl(average)
                 character["ilvl_source"] = "WoWSims"
+        character["ony_completed"] = live.get("ony_completed")
         character["professions"] = profession_text(live)
         character["professions_source"] = (
             "Blizzard" if character["professions"] != "N/A" else None
@@ -172,7 +173,7 @@ def v1_class_ilvl_sort_key(record):
 # Keep all three Discord columns aligned without visibly printing N/A.
 EMPTY_ROW_CELL = "\u2800"
 
-def render(characters):
+def render(characters, guild=None):
     """Compact main-only V1 board with consistent links across every role.
 
     A Discord embed field holds at most 1024 characters. When any role would
@@ -218,13 +219,11 @@ def render(characters):
                 level_and_ilvl = level_text
             else:
                 level_and_ilvl = f"{level_text} ({ilvl_text})" if level_text else f"({ilvl_text})"
-            professions = row.get("professions")
-            if not professions or professions == "N/A":
-                professions = EMPTY_ROW_CELL
+            ony = attunement.display(row.get("ony_completed"), guild) or EMPTY_ROW_CELL
             result.append((
                 f"{markup(row['class_name'])} {name}",
                 level_and_ilvl or EMPTY_ROW_CELL,
-                professions,
+                ony,
             ))
         return result
 
@@ -264,7 +263,7 @@ def render(characters):
         for index, block in enumerate(blocks):
             heading = f"{label} ({len(members)})" + (" · continued" if index else "")
             values = ["\n".join(row[col] for row in block) for col in range(3)]
-            names = (heading, "Level (iLvl)", "Professions")
+            names = (heading, "Level (iLvl)", "Ony Attune")
             addition = sum(map(len, values)) + sum(map(len, names))
             embed = embeds[-1]
             if len(embed.fields) + 3 > 25 or len(embed) + addition > 5900:

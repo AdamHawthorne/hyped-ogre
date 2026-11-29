@@ -17,7 +17,7 @@ class CharacterV2Tests(unittest.TestCase):
         records = [
             {"character_id": 5, "discord_id": 101, "name": "Snore Bis",
              "class_name": "Warrior", "spec": "Fury", "role": "DPS",
-             "level": 39, "is_main": 0, "ilvl": "41.5", "professions": "Min: 65 / BS: 120"},
+             "level": 39, "is_main": 0, "ilvl": "41.5", "professions": "Min: 65 / BS: 120", "ony_completed": [4903, 4941]},
             {"character_id": 4, "discord_id": 101, "name": "Big Snore",
              "class_name": "Warrior", "spec": "Protection", "role": "Tank",
              "level": 60, "is_main": 1, "ilvl": "58", "professions": "N/A"},
@@ -37,7 +37,8 @@ class CharacterV2Tests(unittest.TestCase):
         self.assertNotIn("Profs: N/A", main)
         self.assertIn("Alt:", alt)
         self.assertIn("Snore Bis · Fury Warrior · iLvl 41.5", alt)
-        self.assertIn("Min(65) / BS(120)", alt)
+        self.assertIn("Ony 2/14", alt)
+        self.assertNotIn("Min(65)", alt)
         self.assertTrue(alt.startswith("-# "))
         self.assertEqual(alt.count("\\n"), 0)
         pages = v2.chunks(grouped)
@@ -57,10 +58,12 @@ class CharacterV2Tests(unittest.TestCase):
         self.assertNotIn("Profs: N/A", rendered)
         row["ilvl"] = "38.5"
         row["professions"] = "Leatherworking: 120 / Skinning: 250"
+        row["ony_completed"] = []
         row["attendance"] = "75%"
         rendered = v2.character_line(row)
         self.assertIn("iLvl 38.5", rendered)
-        self.assertIn("LW(120) / Skin(250)", rendered)
+        self.assertIn("Ony 0/14", rendered)
+        self.assertNotIn("LW(120)", rendered)
         self.assertIn("Att 75%", rendered)
         self.assertEqual(len(rendered.splitlines()), 1)
 

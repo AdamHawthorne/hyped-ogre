@@ -8,7 +8,7 @@ import discord
 
 from cogs.emojis import markup
 from hyped_ogre.features.raids.schedule import signup_role_group
-from . import roster
+from . import roster, attunement
 
 ACCENT = 0xA87535
 HEADER_IMAGE = roster.ROSTER_IMAGE
@@ -118,9 +118,9 @@ def character_line(record, guild=None, verified=None):
         line_parts.append(safe(spec_class))
     if ilvl not in (None, "", "N/A"):
         line_parts.append(f"iLvl {safe(str(ilvl))}")
-    craft = profession_summary(record.get("professions"))
-    if craft:
-        line_parts.append(craft)
+    ony = attunement.display(record.get("ony_completed"), guild)
+    if ony:
+        line_parts.append(f"Ony {ony}")
     line_parts.append(f"Att {safe(attendance)}")
     # Historical departures are an ownership check, not a signal to delete.
     uid = int(record["discord_id"])
