@@ -478,8 +478,9 @@ def leaderboard(path):
 def artisan_recipe_counts(path):
     """Count learned Artisan recipes from verified Blizzard known-recipe IDs.
 
-    Only explicit 300-skill recipe requirements or documented Forever Artisan
-    additions count. A character's 300 profession skill is not evidence.
+    Count known recipes requiring 225+ skill, the Artisan (225-300) bracket,
+    plus explicitly documented Forever Artisan additions with missing skill
+    data. Profession skill alone is not evidence of a learned recipe.
     """
     from collections import Counter
     counts = Counter()
@@ -493,8 +494,9 @@ def artisan_recipe_counts(path):
             CRAFTING_PROFESSIONS,
         )
         for character_id, profession, name, skill_required in rows:
-            if ((skill_required is not None and skill_required >= 300)
-                    or _artisan_from_guide(profession, name)):
+            if ((skill_required is not None and skill_required >= 225)
+                    or (skill_required is None
+                        and _artisan_from_guide(profession, name))):
                 counts[(character_id, profession)] += 1
     return counts
 
@@ -612,7 +614,7 @@ def diagnostics(path):
 # 19 Nov 2026 Wowhead Forever profession overview's new recipe tables.
 # These are *name-verified* inclusions, not a claim that all have an
 # explicitly reported skill_required=300 in the Blizzard API.
-# Additional recipes enter via the API's verified skill_required >= 300.
+# Other Artisan recipes enter via verified skill_required >= 225.
 ARTISAN_GUIDE_RECIPES = {
     ("Alchemy", "alchemy laboratory"),
     ("Alchemy", "flask of natural accuracy"),
