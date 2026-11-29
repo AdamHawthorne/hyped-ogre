@@ -21,6 +21,8 @@ from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
 from . import logs
 
 LOG = logging.getLogger(__name__)
+WCL_GUILD_ID = 834237
+LOGS_CHANNEL_ID = 1225009176204546170
 
 
 def leadership(interaction: discord.Interaction) -> bool:
@@ -77,6 +79,37 @@ def remember_panel(channel_id: int, message_id: int):
         )
 
 
+def report_url_for(code):
+    return f"https://{logs.FOREVER_HOST}/reports/{code}"
+
+
+def ensure_discovery_table():
+    with raid.database(raid.RAID_DB) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS wcl_discovery_config (id INTEGER PRIMARY KEY, cutoff INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS wcl_discovery_posts (code TEXT PRIMARY KEY, message_id INTEGER NOT NULL, end_ms INTEGER NOT NULL)")
+        # Ignore historical uploads on first activation, while allowing a raid
+        # that has already started within the last 15 minutes.
+        db.execute("INSERT OR IGNORE INTO wcl_discovery_config VALUES (1, ?)",
+                   (int(time.time() * 1000) - 15 * 60 * 1000,))
+
+
+def discovery_cutoff():
+    with raid.database(raid.RAID_DB) as db:
+        return db.execute("SELECT cutoff FROM wcl_discovery_config WHERE id=1").fetchone()[0]
+
+
+def discovery_posts():
+    with raid.database(raid.RAID_DB) as db:
+        return db.execute("SELECT code, message_id, end_ms FROM wcl_discovery_posts").fetchall()
+
+
+def remember_discovery(code, message_id, end):
+    with raid.database(raid.RAID_DB) as db:
+        db.execute("INSERT INTO wcl_discovery_posts VALUES (?, ?, ?) "
+                   "ON CONFLICT(code) DO UPDATE SET message_id=excluded.message_id, end_ms=excluded.end_ms",
+                   (code, message_id, end))
+
+
 def safe_label(value) -> str:
     return discord.utils.escape_mentions(
         discord.utils.escape_markdown(str(value or "").replace("\n", " ")[:90])
@@ -84,7 +117,7 @@ def safe_label(value) -> str:
 
 
 def panel_text(raid_id: int | None, summary: dict | None, error: str = "") -> str:
-    if raid_id is None:
+    if raid_id is None and summary is None:
         return ("## <Hyped> Logs\n"
                 "No raid report has been linked yet. Leadership can add "
                 "a Warcraft Logs URL when completing a raid.")
@@ -104,9 +137,10 @@ def panel_text(raid_id: int | None, summary: dict | None, error: str = "") -> st
         if fight else "No completed boss pulls"
     )
     date = int(summary["report_start_ms"] / 1000)
+    raid_label = f" · Raid #{raid_id}" if raid_id is not None else ""
     return (
         "## <Hyped> Logs\n"
-        f"**{safe_label(summary['zone'])}** · <t:{date}:D> · Raid #{raid_id}\n"
+        f"**{safe_label(summary['zone'])}** · <t:{date}:D>{raid_label}\n"
         f"**First pull:** {logs.local_clock(summary['first_pull_ms'])}　"
         f"**Last pull ended:** {logs.local_clock(summary['last_pull_ms'])}\n"
         f"**Boss kills:** {summary['kills']}　"
@@ -123,6 +157,8 @@ class LogsPanel(discord.ui.LayoutView):
     def __init__(self, cog, raid_id=None, summary=None, report_url=None, error=""):
         super().__init__(timeout=None)
         self.cog = cog
+        self.report_url = report_url
+        self.raid_id = raid_id
         self.add_item(discord.ui.Container(
             discord.ui.Section(
                 discord.ui.TextDisplay(panel_text(raid_id, summary, error)),
@@ -157,11 +193,11 @@ class LogsPanel(discord.ui.LayoutView):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            record, summary, error = await self.cog.snapshot()
+            record, summary, error = await self.cog.snapshot(report_url=self.report_url)
             if not record:
                 answer = "No raid logs have been linked."
             elif summary:
-                answer = (f"**<Hyped> Raid #{record[0]} · Boss pulls**\n"
+                answer = ("**<Hyped> · Boss pulls**\n"
                           + logs.boss_details(summary))
             else:
                 answer = f"Boss breakdown unavailable. {error}"
@@ -178,7 +214,7 @@ class LogsPanel(discord.ui.LayoutView):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            record, summary, error = await self.cog.snapshot(force=True)
+            record, summary, error = await self.cog.snapshot(force=True, report_url=self.report_url)
             url = record[1] if record else None
             if interaction.message:
                 await interaction.message.edit(
@@ -203,6 +239,9 @@ class LogsCog(commands.Cog):
     async def cog_load(self):
         if GUILD_ID and int(os.getenv("HYPED_GUILD_ID") or 0) == GUILD_ID:
             await asyncio.to_thread(ensure_panel_table)
+            await asyncio.to_thread(ensure_discovery_table)
+            for code, message_id, _ in await asyncio.to_thread(discovery_posts):
+                self.bot.add_view(LogsPanel(self, report_url=report_url_for(code)), message_id=message_id)
             prior = await asyncio.to_thread(saved_panel)
             if prior:
                 # Register stable custom IDs for messages created before a restart.
@@ -216,8 +255,8 @@ class LogsCog(commands.Cog):
         if self.maintenance.is_running():
             self.maintenance.cancel()
 
-    async def snapshot(self, *, force=False):
-        record = await asyncio.to_thread(latest_link)
+    async def snapshot(self, *, force=False, report_url=None):
+        record = (None, report_url) if report_url else await asyncio.to_thread(latest_link)
         if record is None:
             return None, None, ""
         _, url = record
@@ -253,11 +292,63 @@ class LogsCog(commands.Cog):
         await message.edit(view=await self.build_panel(force=force))
         return True
 
-    @tasks.loop(minutes=15)
+    async def discover_reports(self):
+        if not self.client.configured:
+            return
+        reports = await self.client.discover(WCL_GUILD_ID)
+        cutoff = await asyncio.to_thread(discovery_cutoff)
+        known = {code: (message_id, end) for code, message_id, end
+                 in await asyncio.to_thread(discovery_posts)}
+        channel = self.bot.get_channel(LOGS_CHANNEL_ID) or await self.bot.fetch_channel(LOGS_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
+            raise logs.WCLReportError("Configured logs channel is not a Hyped text channel.")
+        now = int(time.time() * 1000)
+        for report in sorted(reports, key=lambda item: item.get("startTime") or 0):
+            code = str(report.get("code") or "")
+            url = report_url_for(code)
+            try:
+                logs.parse_report_url(url)
+                start = int(report["startTime"])
+                end = int(report["endTime"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            previous = known.get(code)
+            if previous is None and start < cutoff:
+                continue
+            if previous and previous[1] == end:
+                continue
+            # Keep old posts immutable once the report has stopped changing.
+            if previous and end < now - 48 * 3600 * 1000:
+                continue
+            _, summary, error = await self.snapshot(force=True, report_url=url)
+            if summary is None:
+                continue
+            panel = LogsPanel(self, summary=summary, report_url=url)
+            if previous:
+                message = await channel.fetch_message(previous[0])
+                await message.edit(view=panel)
+            else:
+                # Recover a message sent immediately before a process crash.
+                message = None
+                async for candidate in channel.history(limit=100):
+                    if candidate.author.id != self.bot.user.id:
+                        continue
+                    if any(getattr(child, "url", None) == url
+                           for component in candidate.components
+                           for child in getattr(component, "children", ())):
+                        message = candidate
+                        break
+                if message:
+                    await message.edit(view=panel)
+                else:
+                    message = await channel.send(view=panel, allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.to_thread(remember_discovery, code, message.id, end)
+
+    @tasks.loop(seconds=60)
     async def maintenance(self):
         try:
-            await self.refresh_saved(force=True)
-        except (discord.HTTPException, sqlite3.Error, logs.WCLReportError, OSError):
+            await self.discover_reports()
+        except (discord.HTTPException, sqlite3.Error, logs.WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
             LOG.warning("Warcraft Logs board refresh delayed", exc_info=True)
 
     @maintenance.before_loop
