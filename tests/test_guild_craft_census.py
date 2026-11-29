@@ -114,7 +114,7 @@ class GuildCraftTests(unittest.TestCase):
         self.assertNotIn("Lionheart Helm", names)
         message = craft_wanted.format_wanted(top)
         self.assertIn("2 guildie(s) asking", message)
-        self.assertIn("no live auctionator", message.lower())
+        self.assertIn("guild requests always come first", message.lower())
         self.assertIn("isn't proof", message.lower())
         # Archive/expiry of the original Discord request must not erase demand.
         crafting.store_request(
@@ -144,6 +144,63 @@ class GuildCraftTests(unittest.TestCase):
         counts = {entry["name"]: entry["requesters"] for entry in wanted["recipes"]}
         self.assertEqual(counts["Enchant Gloves - Greater Strength"], 1)
         self.assertEqual(counts["Enchant Bracer - Greater Strength"], 1)
+
+    def test_raid_essentials_prefill_top_ten_without_fake_member_requests(self):
+        from hyped_ogre.features.characters.craft_wanted import RAID_ESSENTIALS
+        crafting.save_catalog(self.path, [
+            {"id": 10000 + i, "name": name, "profession": prof}
+            for i, (prof, name, _purpose) in enumerate(RAID_ESSENTIALS)
+        ] + [
+            {"id": 20000, "name": "Lionheart Helm",
+             "profession": "Blacksmithing"}
+        ])
+        results = craft_wanted.top_ten(self.path)
+        self.assertEqual(
+            [(row["profession"], row["name"]) for row in results["recipes"]],
+            [(prof, name) for prof, name, _purpose in RAID_ESSENTIALS[:10]],
+        )
+        self.assertTrue(all(row["requesters"] == 0 for row in results["recipes"]))
+        self.assertEqual(results["recipes"][0]["purpose"], "tank flask")
+        self.assertIn("Agility food", craft_wanted.format_wanted(results))
+
+    def test_requests_beat_every_raid_seed_then_missing_crafters_are_filtered(self):
+        from hyped_ogre.features.characters.craft_wanted import RAID_ESSENTIALS
+        crafting.save_catalog(self.path, [
+            {"id": 10000 + i, "name": name, "profession": prof}
+            for i, (prof, name, _purpose) in enumerate(RAID_ESSENTIALS)
+        ] + [
+            {"id": 20000, "name": "Lionheart Helm",
+             "profession": "Blacksmithing"},
+            {"id": 20001, "name": "Nightfall",
+             "profession": "Blacksmithing"},
+        ])
+        for message, user, ident in (
+            (101, 21, 20000), (102, 22, 20000), (103, 21, 20000),
+            (104, 23, 20001), (105, 24, 10000),
+        ):
+            crafting.store_desire(
+                self.path, request_id=message, guild_id=1, user_id=user,
+                term="wanted gear", recipe_id=ident,
+            )
+        entries = craft_wanted.top_ten(self.path)["recipes"]
+        self.assertEqual(entries[0]["name"], "Lionheart Helm")
+        self.assertEqual(entries[0]["requesters"], 2)
+        self.assertEqual(entries[1]["name"], "Flask of the Titans")
+        self.assertEqual(entries[2]["name"], "Nightfall")
+        self.assertEqual(entries[3]["name"], "Flask of Supreme Power")
+
+        crafting.guild_roster(self.path, self.members, observed_at=1795800000)
+        crafting.save_profile(self.path, -900, {
+            "primaries": [{
+                "profession": {"name": "Blacksmithing"},
+                "tiers": [{"skill_points": 300, "known_recipes": [
+                    {"id": 20000, "name": "Lionheart Helm"},
+                ]}],
+            }], "secondaries": [],
+        })
+        after = craft_wanted.top_ten(self.path)["recipes"]
+        self.assertNotIn("Lionheart Helm", [item["name"] for item in after])
+        self.assertEqual(after[0]["name"], "Flask of the Titans")
 
     def test_incomplete_profession_response_never_erases_verified_recipes(self):
         crafting.guild_roster(self.path, self.members, observed_at=1795800000)
