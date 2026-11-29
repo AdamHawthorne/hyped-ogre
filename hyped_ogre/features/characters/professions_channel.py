@@ -90,9 +90,19 @@ def format_crafters(grouped, status=None):
         embed.set_footer(text="Private pilot · Verified counts only")
     return embed
 
-def featured_selection(profession, people):
-    """Display at most three ranked crafters in each profession."""
-    return list(people[:3])
+def featured_selection(profession, people, leadership_ids=()):
+    """Prioritise leadership, preserving recipe ranking within each group."""
+    leadership_ids = set(leadership_ids)
+    selected, seen = [], set()
+    for person in sorted(people, key=lambda p: p.get("discord_id") not in leadership_ids):
+        discord_id = person.get("discord_id")
+        if type(discord_id) is not int or discord_id <= 0 or discord_id in seen:
+            continue
+        seen.add(discord_id)
+        selected.append(person)
+        if len(selected) == 3:
+            break
+    return selected
 
 
 def profession_emoji(guild, profession):
@@ -181,36 +191,43 @@ class ProfessionsV2(discord.ui.LayoutView):
                 lines.append("-# Ogre's still checking the recipe book.")
             return "\n".join(lines)
 
+        # Use the actual Discord role, not hard-coded character names.
+        leadership_ids = set()
+        if guild and hasattr(guild, "get_role"):
+            role = guild.get_role(LEADERSHIP_ROLE_ID)
+            if role:
+                leadership_ids = {member.id for member in role.members}
+
         def primary_text(featured):
             blocks = []
             for profession in crafting.CRAFTING_PROFESSIONS:
                 people = grouped.get(profession, [])
-                if not people:
+                # The wider guild census includes characters who never
+                # registered with Ogre. Only registered Discord members
+                # belong on this public contact list.
+                registered = {
+                    person["discord_id"]
+                    for person in people
+                    if type(person.get("discord_id")) is int
+                    and person["discord_id"] > 0
+                }
+                if not registered:
                     continue
                 icon = profession_emoji(guild, profession)
                 heading = (
-                    f"-# **{icon + ' ' if icon else ''}{profession} ({len(people)})**"
+                    f"-# **{icon + ' ' if icon else ''}{profession} ({len(registered)})**"
                     + camp_tools.heading_suffix(profession, camp_owners or {})
                 )
                 lines = [heading]
-                for person in featured_selection(profession, people)[:featured]:
+                for person in featured_selection(profession, people, leadership_ids)[:featured]:
                     name = discord.utils.escape_mentions(
                         discord.utils.escape_markdown(person["name"])
                     )
-                    discord_id = person.get("discord_id")
-                    handle = (f" / <@{discord_id}>"
-                              if type(discord_id) is int and discord_id > 0 else "")
-                    artisan = person.get("artisan_count")
-                    summary = (
-                        f"{artisan} Artisan recipe{'s' if artisan != 1 else ''}"
-                        if type(artisan) is int and artisan >= 0
-                        else "Artisan recipes unverified"
-                    )
-                    lines.append(f"-# **{name}**{handle} · {summary}")
+                    lines.append(f"-# **{name}** · <@{person['discord_id']}>")
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Preserve three Artisan-ranked crafters wherever space permits;
+        # Preserve three ranked, registered crafters wherever space permits;
         # shorten links before dropping featured crafters.
         # Keep the entire message below Discord's 4,000 text-character limit.
         selection = None

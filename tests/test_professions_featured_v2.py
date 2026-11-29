@@ -31,10 +31,14 @@ class ProfessionsV2Tests(unittest.TestCase):
         armory.initialise(self.path)
 
     def test_verified_artisan_count_not_profession_skill_orders_crafters(self):
+        crafting.save_catalog(self.path, [
+            {"id": 17187, "name": "Transmute: Arcanite",
+             "profession": "Alchemy", "skill_required": 275},
+        ])
         crafting.save_profile(self.path, 1, {
             "primaries": [{
                 "profession": {"name": "Alchemy"},
-                "skill_points": 250,
+                "skill_points": 275,
                 "known_recipes": [{"id": 17187, "name": "Transmute: Arcanite"}],
             }],
             "secondaries": [],
@@ -49,11 +53,11 @@ class ProfessionsV2Tests(unittest.TestCase):
         })
         people = crafting.board_rows(self.path)["Alchemy"]
         self.assertEqual(people[0]["name"], "First Crafter")
-        self.assertEqual(people[0]["artisan_count"], 0)
+        self.assertEqual(people[0]["artisan_count"], 1)
         self.assertEqual(people[1]["artisan_count"], 0)
         self.assertNotIn("featured_count", people[0])
 
-    def test_artisan_counts_drive_top_three_and_show_verified_totals(self):
+    def test_artisan_counts_rank_three_contacts_without_showing_totals(self):
         with closing(sqlite3.connect(self.path)) as con, con:
             con.executemany("INSERT INTO characters VALUES (?,?,?,?,?)", [
                 (3, 3, "Third Crafter", 1, 1),
@@ -93,39 +97,75 @@ class ProfessionsV2Tests(unittest.TestCase):
         people = crafting.board_rows(self.path)["Alchemy"]
         self.assertEqual(
             [r["name"] for r in people[:3]],
-            ["First Crafter", "Second Crafter", "Third Crafter"],
+            ["First Crafter", "Third Crafter", "Second Crafter"],
         )
-        self.assertEqual([r["artisan_count"] for r in people], [3, 1, 0, 0])
+        self.assertEqual([r["artisan_count"] for r in people], [3, 2, 1, 0])
         view = p.ProfessionsV2({"Alchemy": people},
                                 SimpleNamespace(emojis=[]))
         text = self.content(view)
-        self.assertIn("**First Crafter** / <@1> · 3 Artisan recipes", text)
-        self.assertIn("**Second Crafter** / <@2> · 1 Artisan recipe", text)
-        self.assertIn("**Third Crafter** / <@3> · 0 Artisan recipes", text)
+        self.assertIn("**First Crafter** · <@1>", text)
+        self.assertIn("**Third Crafter** · <@3>", text)
+        self.assertIn("**Second Crafter** · <@2>", text)
+        self.assertLess(text.index("**First Crafter**"), text.index("**Third Crafter**"))
+        self.assertLess(text.index("**Third Crafter**"), text.index("**Second Crafter**"))
         self.assertNotIn("**Fourth Crafter**", text)
+        self.assertNotIn("Artisan recipe", text)
 
-    def test_skill_only_crafter_is_not_given_verified_artisan_zero(self):
+    def test_unverified_and_zero_recipe_crafters_have_no_visible_counts(self):
         sample = [
-            {"name": "WoWSims-only", "skill": 350, "recipe_count": -1,
-             "artisan_count": None},
-            {"name": "Verified zero", "skill": 300, "recipe_count": 0,
-             "artisan_count": 0},
+            {"name": "WoWSims-only", "skill": 350, "discord_id": 1,
+             "recipe_count": -1, "artisan_count": None},
+            {"name": "Verified zero", "skill": 300, "discord_id": 2,
+             "recipe_count": 0, "artisan_count": 0},
         ]
         board = p.ProfessionsV2({"Blacksmithing": sample},
                                 SimpleNamespace(emojis=[]))
         contents = self.content(board)
-        self.assertIn("WoWSims-only** · Artisan recipes unverified", contents)
-        self.assertIn("Verified zero** · 0 Artisan recipes", contents)
+        self.assertIn("**WoWSims-only** · <@1>", contents)
+        self.assertIn("**Verified zero** · <@2>", contents)
+        self.assertNotIn("Artisan recipe", contents)
+        self.assertNotIn("recipes unverified", contents)
 
-    def test_exactly_top_three_even_when_other_crafters_have_295_plus(self):
+    def test_only_three_distinct_registered_discord_members(self):
         candidates = [
-            {"name": "a", "skill": 220}, {"name": "b", "skill": 240},
-            {"name": "c", "skill": 250}, {"name": "d", "skill": 294},
-            {"name": "e", "skill": 295}, {"name": "f", "skill": 300},
+            {"name": "Unregistered", "discord_id": None, "artisan_count": 100},
+            {"name": "a", "discord_id": 10, "artisan_count": 12},
+            {"name": "a-alt", "discord_id": 10, "artisan_count": 11},
+            {"name": "b", "discord_id": 20, "artisan_count": 9},
+            {"name": "c", "discord_id": 30, "artisan_count": 8},
+            {"name": "d", "discord_id": 40, "artisan_count": 7},
         ]
+        selected = p.featured_selection("Alchemy", candidates)
+        self.assertEqual([r["name"] for r in selected], ["a", "b", "c"])
+        contents = self.content(p.ProfessionsV2(
+            {"Alchemy": candidates}, SimpleNamespace(emojis=[])))
+        self.assertIn("**Alchemy (4)**", contents)
+        self.assertNotIn("Unregistered", contents)
+        self.assertNotIn("a-alt", contents)
+        self.assertNotIn("**d**", contents)
+
+    def test_leadership_role_prioritises_contacts_in_each_profession(self):
+        guild = SimpleNamespace(
+            emojis=[],
+            get_role=lambda role_id: SimpleNamespace(
+                members=[SimpleNamespace(id=40)]
+            ) if role_id == p.LEADERSHIP_ROLE_ID else None,
+        )
+        people = [
+            {"name": "First", "discord_id": 10, "artisan_count": 20},
+            {"name": "Second", "discord_id": 20, "artisan_count": 15},
+            {"name": "Third", "discord_id": 30, "artisan_count": 10},
+            {"name": "Fu Ming", "discord_id": 40, "artisan_count": 0},
+        ]
+        for profession in ("Enchanting", "Tailoring"):
+            contents = self.content(p.ProfessionsV2({profession: people}, guild))
+            self.assertLess(contents.index("**Fu Ming**"), contents.index("**First**"))
+            self.assertLess(contents.index("**First**"), contents.index("**Second**"))
+            self.assertNotIn("**Third**", contents)
+            self.assertNotIn("Artisan recipe", contents)
         self.assertEqual(
-            [r["name"] for r in p.featured_selection("Alchemy", candidates)],
-            ["a", "b", "c"],
+            [r["name"] for r in p.featured_selection("Enchanting", people, {20, 40})],
+            ["Second", "Fu Ming", "First"],
         )
 
     def test_header_prompt_and_crafter_discord_handles(self):
@@ -157,16 +197,16 @@ class ProfessionsV2Tests(unittest.TestCase):
             sum("Ask Ogre" in item for item in blocks), 0
         )
         roster = "\\n".join(blocks)
-        self.assertIn(
-            "**Character One** / <@123456789> · Artisan recipes unverified", roster
-        )
-        self.assertIn("**Character Two** · Artisan recipes unverified", roster)
+        self.assertIn("**Character One** · <@123456789>", roster)
+        self.assertNotIn("Character Two", roster)
+        self.assertNotIn("Artisan recipe", roster)
         self.assertNotIn("<@None>", roster)
 
     def test_v2_footer_timestamp_and_exact_top_three(self):
         guild = SimpleNamespace(emojis=[])
         grouped = {"Alchemy": [
-            {"name": f"Crafter {number}", "skill": 300}
+            {"name": f"Crafter {number}", "skill": 300,
+             "discord_id": number}
             for number in range(1, 7)
         ]}
         view = p.ProfessionsV2(grouped, guild, updated_at=1795460000)
@@ -189,7 +229,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         grouped = {
             "Cooking": [{"name": "Cook", "skill": 300}],
             "Mining": [{"name": "Miner", "skill": 300}],
-            "Alchemy": [{"name": "Alchemist", "skill": 300}],
+            "Alchemy": [{"name": "Alchemist", "skill": 300, "discord_id": 1}],
         }
         view = p.ProfessionsV2(grouped, guild)
         self.assertIsInstance(view, p.discord.ui.LayoutView)
