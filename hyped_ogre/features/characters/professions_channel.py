@@ -91,8 +91,17 @@ def format_crafters(grouped, status=None):
     return embed
 
 def featured_selection(profession, people):
-    """Display at most three ranked crafters in each profession."""
-    return list(people[:3])
+    """Top three ranked Discord-registered crafters, one per member."""
+    selected, seen = [], set()
+    for person in people:
+        discord_id = person.get("discord_id")
+        if type(discord_id) is not int or discord_id <= 0 or discord_id in seen:
+            continue
+        seen.add(discord_id)
+        selected.append(person)
+        if len(selected) == 3:
+            break
+    return selected
 
 
 def profession_emoji(guild, profession):
@@ -185,11 +194,20 @@ class ProfessionsV2(discord.ui.LayoutView):
             blocks = []
             for profession in crafting.CRAFTING_PROFESSIONS:
                 people = grouped.get(profession, [])
-                if not people:
+                # The wider guild census includes characters who never
+                # registered with Ogre. Only registered Discord members
+                # belong on this public contact list.
+                registered = {
+                    person["discord_id"]
+                    for person in people
+                    if type(person.get("discord_id")) is int
+                    and person["discord_id"] > 0
+                }
+                if not registered:
                     continue
                 icon = profession_emoji(guild, profession)
                 heading = (
-                    f"-# **{icon + ' ' if icon else ''}{profession} ({len(people)})**"
+                    f"-# **{icon + ' ' if icon else ''}{profession} ({len(registered)})**"
                     + camp_tools.heading_suffix(profession, camp_owners or {})
                 )
                 lines = [heading]
@@ -197,20 +215,11 @@ class ProfessionsV2(discord.ui.LayoutView):
                     name = discord.utils.escape_mentions(
                         discord.utils.escape_markdown(person["name"])
                     )
-                    discord_id = person.get("discord_id")
-                    handle = (f" / <@{discord_id}>"
-                              if type(discord_id) is int and discord_id > 0 else "")
-                    artisan = person.get("artisan_count")
-                    summary = (
-                        f"{artisan} Artisan recipe{'s' if artisan != 1 else ''}"
-                        if type(artisan) is int and artisan >= 0
-                        else "Artisan recipes unverified"
-                    )
-                    lines.append(f"-# **{name}**{handle} · {summary}")
+                    lines.append(f"-# **{name}** · <@{person['discord_id']}>")
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Preserve three Artisan-ranked crafters wherever space permits;
+        # Preserve three ranked, registered crafters wherever space permits;
         # shorten links before dropping featured crafters.
         # Keep the entire message below Discord's 4,000 text-character limit.
         selection = None
