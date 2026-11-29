@@ -30,7 +30,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         crafting.initialise(self.path)
         armory.initialise(self.path)
 
-    def test_no_featured_counts_and_skill_order(self):
+    def test_verified_artisan_count_not_profession_skill_orders_crafters(self):
         crafting.save_profile(self.path, 1, {
             "primaries": [{
                 "profession": {"name": "Alchemy"},
@@ -48,8 +48,74 @@ class ProfessionsV2Tests(unittest.TestCase):
             "secondaries": [],
         })
         people = crafting.board_rows(self.path)["Alchemy"]
-        self.assertEqual(people[0]["name"], "Second Crafter")
+        self.assertEqual(people[0]["name"], "First Crafter")
+        self.assertEqual(people[0]["artisan_count"], 0)
+        self.assertEqual(people[1]["artisan_count"], 0)
         self.assertNotIn("featured_count", people[0])
+
+    def test_artisan_counts_drive_top_three_and_show_verified_totals(self):
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.executemany("INSERT INTO characters VALUES (?,?,?,?,?)", [
+                (3, 3, "Third Crafter", 1, 1),
+                (4, 4, "Fourth Crafter", 1, 1),
+            ])
+        crafting.save_catalog(self.path, [
+            {"id": 80001, "name": "Artisan Brew A",
+             "profession": "Alchemy", "skill_required": 300},
+            {"id": 80002, "name": "Artisan Brew B",
+             "profession": "Alchemy", "skill_required": 300},
+            {"id": 80003, "name": "Alchemy Laboratory",
+             "profession": "Alchemy"},  # Guide whitelist
+            {"id": 80004, "name": "Regular Potion",
+             "profession": "Alchemy", "skill_required": 250},
+            {"id": 80005, "name": "Other Potion",
+             "profession": "Alchemy", "skill_required": 275},
+        ])
+        def payload(known, skill):
+            return {"primaries": [{
+                "profession": {"name": "Alchemy"},
+                "skill_points": skill,
+                "known_recipes": [
+                    {"id": ident, "name": {
+                        80001: "Artisan Brew A", 80002: "Artisan Brew B",
+                        80003: "Alchemy Laboratory",
+                        80004: "Regular Potion", 80005: "Other Potion",
+                    }[ident]} for ident in known
+                ],
+            }], "secondaries": []}
+        for ident, recipes, skill in [
+            (1, [80001, 80002, 80003], 300),
+            (2, [80001], 325),
+            (3, [80004, 80005], 350),
+            (4, [], 350),
+        ]:
+            crafting.save_profile(self.path, ident, payload(recipes, skill))
+        people = crafting.board_rows(self.path)["Alchemy"]
+        self.assertEqual(
+            [r["name"] for r in people[:3]],
+            ["First Crafter", "Second Crafter", "Third Crafter"],
+        )
+        self.assertEqual([r["artisan_count"] for r in people], [3, 1, 0, 0])
+        view = p.ProfessionsV2({"Alchemy": people},
+                                SimpleNamespace(emojis=[]))
+        text = self.content(view)
+        self.assertIn("**First Crafter** / <@1> · 3 Artisan recipes", text)
+        self.assertIn("**Second Crafter** / <@2> · 1 Artisan recipe", text)
+        self.assertIn("**Third Crafter** / <@3> · 0 Artisan recipes", text)
+        self.assertNotIn("**Fourth Crafter**", text)
+
+    def test_skill_only_crafter_is_not_given_verified_artisan_zero(self):
+        sample = [
+            {"name": "WoWSims-only", "skill": 350, "recipe_count": -1,
+             "artisan_count": None},
+            {"name": "Verified zero", "skill": 300, "recipe_count": 0,
+             "artisan_count": 0},
+        ]
+        board = p.ProfessionsV2({"Blacksmithing": sample},
+                                SimpleNamespace(emojis=[]))
+        contents = self.content(board)
+        self.assertIn("WoWSims-only** · Artisan recipes unverified", contents)
+        self.assertIn("Verified zero** · 0 Artisan recipes", contents)
 
     def test_exactly_top_three_even_when_other_crafters_have_295_plus(self):
         candidates = [
@@ -92,9 +158,9 @@ class ProfessionsV2Tests(unittest.TestCase):
         )
         roster = "\\n".join(blocks)
         self.assertIn(
-            "**Character One** / <@123456789> · 300 skill", roster
+            "**Character One** / <@123456789> · Artisan recipes unverified", roster
         )
-        self.assertIn("**Character Two** · 299 skill", roster)
+        self.assertIn("**Character Two** · Artisan recipes unverified", roster)
         self.assertNotIn("<@None>", roster)
 
     def test_v2_footer_timestamp_and_exact_top_three(self):

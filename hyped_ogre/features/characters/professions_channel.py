@@ -200,19 +200,24 @@ class ProfessionsV2(discord.ui.LayoutView):
                     discord_id = person.get("discord_id")
                     handle = (f" / <@{discord_id}>"
                               if type(discord_id) is int and discord_id > 0 else "")
-                    lines.append(
-                        f"-# **{name}**{handle} · {person['skill']} skill"
+                    artisan = person.get("artisan_count")
+                    summary = (
+                        f"{artisan} Artisan recipe{'s' if artisan != 1 else ''}"
+                        if type(artisan) is int and artisan >= 0
+                        else "Artisan recipes unverified"
                     )
+                    lines.append(f"-# **{name}**{handle} · {summary}")
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Prioritise 20 targets over extra featured names if space is tight.
+        # Preserve three Artisan-ranked crafters wherever space permits;
+        # shorten links before dropping featured crafters.
         # Keep the entire message below Discord's 4,000 text-character limit.
         selection = None
-        for linked in (True, False):
-            target = targeted_text(with_links=linked)
-            for featured in (3, 2, 1, 0):
-                primary = primary_text(featured)
+        for featured in (3, 2, 1, 0):
+            primary = primary_text(featured)
+            for linked in (True, False):
+                target = targeted_text(with_links=linked)
                 length = sum(map(len, (header_text, primary, gathering_text,
                                        target, footer)))
                 if length <= BOARD_TEXT_BUDGET:
@@ -223,7 +228,7 @@ class ProfessionsV2(discord.ui.LayoutView):
         if selection is None:
             # Defensive fallback for exceptional recipe names. Normal guild
             # catalogue names comfortably fit 20 rows with Wowhead links.
-            primary = primary_text(0)
+            primary = primary_text(3)
             target_lines = targeted_text(with_links=False).splitlines()
             while (len(header_text) + len(primary) + len(gathering_text)
                    + len("\n".join(target_lines)) + len(footer)
