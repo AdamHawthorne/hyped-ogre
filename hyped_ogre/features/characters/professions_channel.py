@@ -17,7 +17,7 @@ from discord.ext import commands, tasks
 from cogs import raid_signup as raid
 from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
 from . import (crafting, craft_catalog, armory, camp_tools, priority_recipes,
-               guild_craft_sync, craft_wanted)
+               guild_craft_sync, craft_wanted, craft_target_alerts)
 
 LOG = logging.getLogger(__name__)
 COLOUR = 0xA87535
@@ -35,7 +35,7 @@ def format_crafters(grouped, status=None):
             "**Guild crafters · 200+ skill**\n"
             "Ordered by confirmed learned recipes. Unknown recipe totals "
             "appear last and are never treated as zero.\n"
-            "Ask: **Can anyone make Arcanite Bar?**"
+            "Ask: **Who can make Devilsaur Gauntlets?**"
         ),
         colour=COLOUR,
     )
@@ -135,7 +135,7 @@ class ProfessionsV2(discord.ui.LayoutView):
         header_text = (
             '## <Hyped> Guild Crafters\n'
             'Ask Ogre, "Who can enchant Crusader?", '
-            '"Who can make Arcanite Bar?", etc.'
+            '"Who can make Devilsaur Gauntlets?", etc.'
         )
         header = discord.ui.Section(
             discord.ui.TextDisplay(header_text),
@@ -463,6 +463,21 @@ def answer(path, term, *, kind="crafter", result=None):
             f"{source} {_recipe_link(recipe['name'])}")
 
 
+def format_target_announcement(event):
+    """Natural Ogre voice without pinging, inventing sources or learning dates."""
+    character = discord.utils.escape_mentions(
+        discord.utils.escape_markdown(event["character_name"])
+    )
+    recipe = discord.utils.escape_mentions(
+        discord.utils.escape_markdown(event["recipe_name"])
+    )
+    url = ("https://www.wowhead.com/forever/search?q="
+           + quote(event["recipe_name"], safe=""))
+    return (f"**Ogre's hunt pays off!** **{character}** has learned "
+            f"**{recipe}**. Another one crossed off Hyped's target list! "
+            f"[Wowhead](<{url}>)")
+
+
 class ProfessionBoard(commands.GroupCog, group_name="professions",
                       group_description="Manage Hyped's crafting channel"):
     def __init__(self, bot):
@@ -549,6 +564,32 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             LOG.exception("Cannot activate existing public professions channel")
             return False
 
+    async def announce_target_learnings(self, channel, current_targets):
+        """Announce confirmed new recipes once; keep failures queued for retry."""
+        if channel.id == raid.TEST_CHANNEL_ID or channel.name != CHANNEL_NAME:
+            return 0
+        notices = await asyncio.to_thread(
+            craft_target_alerts.sync_targets, raid.RAID_DB, current_targets,
+        )
+        sent = 0
+        for notice in notices:
+            try:
+                await channel.send(
+                    format_target_announcement(notice),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                await asyncio.to_thread(
+                    craft_target_alerts.mark_announced, raid.RAID_DB,
+                    character_id=notice["character_id"],
+                    profession=notice["profession"],
+                    recipe_id=notice["recipe_id"],
+                )
+                sent += 1
+            except discord.HTTPException:
+                LOG.warning("Targeted recipe announcement delayed by Discord.")
+                break
+        return sent
+
     async def publish_panel(self, *, bump=False):
         channel = await self._channel()
         if channel is None:
@@ -603,6 +644,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                         crafting.set_panel, raid.RAID_DB, GUILD_ID,
                         channel.id, prior.id,
                     )
+                await self.announce_target_learnings(channel, wanted["recipes"])
                 return True
             new = await channel.send(
                 view=panel, allowed_mentions=discord.AllowedMentions.none()
@@ -613,6 +655,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                 LOG.warning("Could not pin crafter board")
             await asyncio.to_thread(
                 crafting.set_panel, raid.RAID_DB, GUILD_ID, channel.id, new.id)
+            await self.announce_target_learnings(channel, wanted["recipes"])
         return True
 
     @commands.Cog.listener()
