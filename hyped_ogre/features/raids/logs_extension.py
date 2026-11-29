@@ -288,9 +288,16 @@ class LogsCog(commands.Cog):
         try:
             prior = await asyncio.to_thread(saved_panel)
             if prior and int(prior[0]) == interaction.channel.id:
-                await self.refresh_saved(force=True)
-                await interaction.followup.send("Updated the existing logs board.", ephemeral=True)
-                return
+                try:
+                    if await self.refresh_saved(force=True):
+                        await interaction.followup.send(
+                            "Updated the existing logs board.", ephemeral=True
+                        )
+                        return
+                except discord.NotFound:
+                    # Someone deleted the old message. Repair the saved reference
+                    # by posting a replacement rather than trapping Leadership.
+                    LOG.info("Saved logs board was deleted; creating a replacement.")
             panel = await self.build_panel(force=True)
             message = await interaction.channel.send(view=panel)
             await asyncio.to_thread(remember_panel, interaction.channel.id, message.id)
