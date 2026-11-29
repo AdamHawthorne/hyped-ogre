@@ -90,10 +90,11 @@ def format_crafters(grouped, status=None):
         embed.set_footer(text="Private pilot · Verified counts only")
     return embed
 
-def featured_selection(profession, people):
-    """Top three ranked Discord-registered crafters, one per member."""
+def featured_selection(profession, people, leadership_ids=()):
+    """Prioritise leadership, preserving recipe ranking within each group."""
+    leadership_ids = set(leadership_ids)
     selected, seen = [], set()
-    for person in people:
+    for person in sorted(people, key=lambda p: p.get("discord_id") not in leadership_ids):
         discord_id = person.get("discord_id")
         if type(discord_id) is not int or discord_id <= 0 or discord_id in seen:
             continue
@@ -190,6 +191,13 @@ class ProfessionsV2(discord.ui.LayoutView):
                 lines.append("-# Ogre's still checking the recipe book.")
             return "\n".join(lines)
 
+        # Use the actual Discord role, not hard-coded character names.
+        leadership_ids = set()
+        if guild and hasattr(guild, "get_role"):
+            role = guild.get_role(LEADERSHIP_ROLE_ID)
+            if role:
+                leadership_ids = {member.id for member in role.members}
+
         def primary_text(featured):
             blocks = []
             for profession in crafting.CRAFTING_PROFESSIONS:
@@ -211,7 +219,7 @@ class ProfessionsV2(discord.ui.LayoutView):
                     + camp_tools.heading_suffix(profession, camp_owners or {})
                 )
                 lines = [heading]
-                for person in featured_selection(profession, people)[:featured]:
+                for person in featured_selection(profession, people, leadership_ids)[:featured]:
                     name = discord.utils.escape_mentions(
                         discord.utils.escape_markdown(person["name"])
                     )
