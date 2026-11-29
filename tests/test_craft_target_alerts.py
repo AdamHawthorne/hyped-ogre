@@ -163,10 +163,10 @@ class TargetAnnouncementMessageTests(unittest.IsolatedAsyncioTestCase):
             "detected_at": 1100,
         }
         text = board.format_target_announcement(event)
-        self.assertIn("Ogre's hunt pays off", text)
-        self.assertIn("Guild Alchemist", text)
-        self.assertIn("Flask of the Titans", text)
-        self.assertIn("wowhead.com/forever/search", text)
+        self.assertEqual(
+            text,
+            "**Guild Alchemist** has learned **Flask of the Titans**. Nice work!",
+        )
         self.assertNotIn("<@", text)
 
         cog = board.ProfessionBoard(MagicMock())
