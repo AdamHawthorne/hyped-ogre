@@ -475,6 +475,30 @@ def leaderboard(path):
     return grouped
 
 
+def artisan_recipe_counts(path):
+    """Count learned Artisan recipes from verified Blizzard known-recipe IDs.
+
+    Only explicit 300-skill recipe requirements or documented Forever Artisan
+    additions count. A character's 300 profession skill is not evidence.
+    """
+    from collections import Counter
+    counts = Counter()
+    with closing(connect(path)) as con:
+        rows = con.execute(
+            "SELECT k.character_id,k.profession,r.name,r.skill_required "
+            "FROM craft_known k JOIN craft_catalog r "
+            "ON r.recipe_id=k.recipe_id "
+            "WHERE k.profession IN ("
+            + ",".join("?" for _ in CRAFTING_PROFESSIONS) + ")",
+            CRAFTING_PROFESSIONS,
+        )
+        for character_id, profession, name, skill_required in rows:
+            if ((skill_required is not None and skill_required >= 300)
+                    or _artisan_from_guide(profession, name)):
+                counts[(character_id, profession)] += 1
+    return counts
+
+
 def board_rows(path):
     """Guild crafters 200+: verified API first, WSE skill-only fallback.
 
@@ -532,10 +556,25 @@ def board_rows(path):
                 "recipe_count": -1,
                 "source": "WoWSims",
             })
+    artisan_counts = artisan_recipe_counts(path)
     for profession, rows in grouped.items():
-        # V2 no longer ranks or displays arbitrary featured recipe totals.
-        # Prefer the most skilled crafters, with names breaking ties.
-        rows.sort(key=lambda row: (-row["skill"], row["name"].casefold()))
+        if profession in CRAFTING_PROFESSIONS:
+            for person in rows:
+                # Explicit empty known_recipes means verified zero. WoWSims
+                # skill-only data must remain unknown, never a made-up zero.
+                person["artisan_count"] = (
+                    artisan_counts[(person["character_id"], profession)]
+                    if person.get("recipe_count", -1) >= 0 else None
+                )
+            rows.sort(key=lambda person: (
+                person["artisan_count"] is None,
+                -(person["artisan_count"] or 0),
+                -max(person.get("recipe_count", -1), -1),
+                -person["skill"],
+                person["name"].casefold(),
+            ))
+        else:
+            rows.sort(key=lambda row: (-row["skill"], row["name"].casefold()))
     return grouped
 
 
