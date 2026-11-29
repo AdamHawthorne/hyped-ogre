@@ -257,6 +257,11 @@ class LogsCog(commands.Cog):
 
     async def snapshot(self, *, force=False, report_url=None):
         record = (None, report_url) if report_url else await asyncio.to_thread(latest_link)
+        if not record:
+            posts = await asyncio.to_thread(discovery_posts)
+            if posts:
+                latest = max(posts, key=lambda row: row[2])
+                record = (None, report_url_for(latest[0]))
         if record is None:
             return None, None, ""
         _, url = record
@@ -315,7 +320,7 @@ class LogsCog(commands.Cog):
             previous = known.get(code)
             if previous is None and start < cutoff:
                 continue
-            if previous and previous[1] == end:
+            if previous and previous[1] == end and end < now - 20 * 60 * 1000:
                 continue
             # Keep old posts immutable once the report has stopped changing.
             if previous and end < now - 48 * 3600 * 1000:
@@ -325,7 +330,10 @@ class LogsCog(commands.Cog):
                 continue
             panel = LogsPanel(self, summary=summary, report_url=url)
             if previous:
-                message = await channel.fetch_message(previous[0])
+                try:
+                    message = await channel.fetch_message(previous[0])
+                except discord.NotFound:
+                    continue
                 await message.edit(view=panel)
             else:
                 # Recover a message sent immediately before a process crash.
