@@ -4,11 +4,42 @@ A missing Blizzard known_recipes row means *not confirmed*, not proof a
 player has never learned the recipe. Prices are not fabricated.
 """
 import sqlite3
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import closing
 from urllib.parse import quote
 
 from . import priority_recipes
+
+
+# Raid supply first, by class/role coverage. The order is a fallback for
+# recipes nobody has requested, not fake demand or a universal BiS list.
+# This draws on Forever raid consumable, enchanting and cooking guides.
+# https://www.wowhead.com/forever/guide/professions/cooking/overview-leveling
+# https://www.wowhead.com/forever/guide/professions/enchanting/overview
+RAID_ESSENTIALS = (
+    ("Alchemy", "Flask of the Titans", "tank flask"),
+    ("Alchemy", "Flask of Supreme Power", "caster flask"),
+    ("Alchemy", "Flask of Distilled Wisdom", "healer flask"),
+    ("Enchanting", "Enchant Weapon - Crusader", "melee enchant"),
+    ("Enchanting", "Enchant Weapon - Spell Power", "caster enchant"),
+    ("Enchanting", "Enchant Weapon - Healing Power", "healer enchant"),
+    ("Cooking", "Swiftstrike Steak", "Agility food"),
+    ("Cooking", "Steaming Stag Steak", "Strength food"),
+    ("Cooking", "Prehistoric Pulled Raptor", "Intellect food"),
+    ("Cooking", "Savory Turtle Stew", "Stamina food"),
+    ("Alchemy", "Elixir of the Mongoose", "physical DPS"),
+    ("Alchemy", "Greater Arcane Elixir", "caster DPS"),
+    ("Alchemy", "Mageblood Potion", "mana regeneration"),
+    ("Cooking", "Plated Armorfish", "tank food"),
+    ("Enchanting", "Enchant Bracer - Greater Spellpower", "caster enchant"),
+    ("Enchanting", "Enchant Gloves - Superior Strength", "melee enchant"),
+    ("Enchanting", "Enchant 2H Weapon - Spellblasting", "2H caster enchant"),
+    ("Enchanting", "Enchant 2H Weapon - Mighty Healing Power", "2H healer enchant"),
+    ("Alchemy", "Flask of Natural Accuracy", "physical DPS flask"),
+    ("Alchemy", "Flask of Natural Aggression", "physical DPS flask"),
+    ("Engineering", "Goblin Sapper Charge", "raid AoE"),
+    ("Engineering", "Arcane Bomb", "utility"),
+)
 
 
 def top_ten(path, limit=10):
@@ -49,17 +80,25 @@ def top_ten(path, limit=10):
         "Alchemy", "Blacksmithing", "Enchanting", "Engineering",
         "Leatherworking", "Tailoring", "Cooking", "First Aid", "Fishing",
     }
+    # Keep the wider craft and PvP shortlist behind the raid priorities.
     for prof, titles in priority_recipes.PRIORITIES.items():
         if prof not in relevant:
             continue
         for rank, title in enumerate(titles):
-            curated[(prof, priority_recipes.normalized(title))] = max(0, 100 - rank * 8)
+            curated[(prof, priority_recipes.normalized(title))] = (
+                max(1, 100 - rank * 5), "craft/PvP priority"
+            )
+    for rank, (prof, title, purpose) in enumerate(RAID_ESSENTIALS):
+        curated[(prof, priority_recipes.normalized(title))] = (
+            10000 - rank * 100, purpose
+        )
 
     matched = defaultdict(lambda: {"ids": [], "requests": 0, "users": 0,
-                                  "points": 0, "profession": "", "name": ""})
+                                  "points": 0, "purpose": "",
+                                  "profession": "", "name": ""})
     for recipe in recipes:
         key = (recipe["profession"], priority_recipes.normalized(recipe["name"]))
-        base = curated.get(key, 0)
+        base, purpose = curated.get(key, (0, ""))
         req, users = demand.get(recipe["recipe_id"], (0, 0))
         if not base and not req:
             continue
@@ -67,7 +106,9 @@ def top_ten(path, limit=10):
         entry["ids"].append(recipe["recipe_id"])
         entry["requests"] += req
         entry["users"] += users
-        entry["points"] = max(entry["points"], base)
+        if base > entry["points"]:
+            entry["points"] = base
+            entry["purpose"] = purpose
         entry["profession"], entry["name"] = recipe["profession"], recipe["name"]
 
     result = []
@@ -77,11 +118,15 @@ def top_ten(path, limit=10):
         result.append({
             "name": entry["name"], "profession": entry["profession"],
             "requests": entry["requests"], "requesters": entry["users"],
-            "score": entry["points"] + 140 * entry["users"] + 12 * entry["requests"],
+            "score": entry["points"], "purpose": entry["purpose"],
         })
-    result.sort(key=lambda entry: (-entry["score"], -entry["requesters"],
-                                   entry["profession"].casefold(),
-                                   entry["name"].casefold()))
+    # Any real chat request outranks every unrequested curated item.
+    # Rank real demand by distinct people, then messages, then raid usefulness.
+    result.sort(key=lambda entry: (
+        -int(entry["requesters"] > 0), -entry["requesters"],
+        -entry["requests"], -entry["score"],
+        entry["profession"].casefold(), entry["name"].casefold()
+    ))
     return {"recipes": result[:max(0, min(int(limit), 10))],
             "guild_members": census[0] or 0, "guild_scanned": census[1] or 0}
 
@@ -97,7 +142,8 @@ def format_wanted(result):
         url = "https://www.wowhead.com/forever/search?q=" + quote(row["name"], safe="")
         requests = (
             f" · {row['requesters']} guildie(s) asking"
-            if row["requesters"] else " · raid/PvP shortlist"
+            if row["requesters"]
+            else f" · {row['purpose'] or 'guild priority'}"
         )
         lines.append(
             f"{index}. [{row['name']}](<{url}>) · "
@@ -107,7 +153,7 @@ def format_wanted(result):
         lines.append("Ogre's still fetching the recipe book. Ask for a craft to get things moving.")
     lines.append(
         f"-# Guild recipe scan: {result['guild_scanned']}/{result['guild_members']} "
-        "members checked. Ranked by guild requests and a researched "
-        "raid/PvP shortlist; no live Auctionator prices included."
+        "members checked. Guild requests always come first, then "
+        "raid consumables, enchants and useful crafts."
     )
     return "\n".join(lines)[:1950]
