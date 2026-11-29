@@ -6,6 +6,7 @@
 
 - **Daily rolls:** one free roll per UK day, a gold-coin ledger, Sunday double-coin awards, a once-per-day coin gamble, statistics and a High Roller role
 - **Raids:** signups, saved characters, roster management, attendance, Warcraft Logs links, and Google Sheets integration
+- **Warcraft Logs:** /logs for the latest attached raid report; /postlogs for a persistent public V2 panel with first/last boss pull, unique boss kills, wipes, time in combat and an interactive per-boss breakdown. Add WCL_CLIENT_ID and WCL_CLIENT_SECRET for automatic API statistics; without credentials, the report link still works. Leadership can refresh the panel; it also refreshes every 15 minutes. A raid must have a saved Warcraft Logs URL.
 - **Characters and equipment:** saved characters, class/role handling and WoWSims export support
 - **Character hub:** private `/characters` editing anywhere, a persistent `/postcharacters` board, and main-spec/off-spec classroom access
 - **Raid activity:** private Leadership alerts for absence and note changes, with a durable retry queue
