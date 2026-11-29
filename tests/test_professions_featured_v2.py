@@ -85,7 +85,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertIn("## <Hyped> Guild Crafters", header)
         self.assertIn(
             'Ask Ogre, "Who can enchant Crusader?", '
-            '"Who can make Arcanite Bar?"', header
+            '"Who can make Devilsaur Gauntlets?"', header
         )
         self.assertEqual(
             sum("Ask Ogre" in item for item in blocks), 0
