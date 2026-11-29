@@ -471,7 +471,10 @@ def format_target_announcement(event):
     recipe = discord.utils.escape_mentions(
         discord.utils.escape_markdown(event["recipe_name"])
     )
-    return f"**{character}** has learned **{recipe}**. Nice work!"
+    url = ("https://www.wowhead.com/forever/search?q="
+           + quote(event["recipe_name"], safe=""))
+    return (f"**{character}** has learned **{recipe}**. Nice work! "
+            f"[Wowhead](<{url}>)")
 
 
 class ProfessionBoard(commands.GroupCog, group_name="professions",

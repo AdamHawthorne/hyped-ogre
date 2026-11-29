@@ -165,7 +165,8 @@ class TargetAnnouncementMessageTests(unittest.IsolatedAsyncioTestCase):
         text = board.format_target_announcement(event)
         self.assertEqual(
             text,
-            "**Guild Alchemist** has learned **Flask of the Titans**. Nice work!",
+            "**Guild Alchemist** has learned **Flask of the Titans**. Nice work! "
+            "[Wowhead](<https://www.wowhead.com/forever/search?q=Flask%20of%20the%20Titans>)",
         )
         self.assertNotIn("<@", text)
 
