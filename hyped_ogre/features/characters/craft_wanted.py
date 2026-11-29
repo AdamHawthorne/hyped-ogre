@@ -119,6 +119,7 @@ def top_ten(path, limit=10):
             "name": entry["name"], "profession": entry["profession"],
             "requests": entry["requests"], "requesters": entry["users"],
             "score": entry["points"], "purpose": entry["purpose"],
+            "recipe_ids": tuple(sorted(set(entry["ids"]))),
         })
     # Any real chat request outranks every unrequested curated item.
     # Rank real demand by distinct people, then messages, then raid usefulness.
