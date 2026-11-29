@@ -114,7 +114,7 @@ class GuildCraftTests(unittest.TestCase):
         self.assertNotIn("Lionheart Helm", names)
         message = craft_wanted.format_wanted(top)
         self.assertIn("2 guildie(s) asking", message)
-        self.assertIn("no live auctionator", message.lower())
+        self.assertIn("guild requests always come first", message.lower())
         self.assertIn("isn't proof", message.lower())
         # Archive/expiry of the original Discord request must not erase demand.
         crafting.store_request(
