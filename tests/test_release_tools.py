@@ -158,7 +158,7 @@ class DataFixture(unittest.TestCase):
             sheets.attendance_complete(self.path, 1)
             batch.assert_not_called()
 
-    def test_character_board_preserves_internal_attendance_but_shows_professions(self):
+    def test_character_board_preserves_internal_attendance_but_shows_attunement(self):
         attendance.mirror_rows(self.path, [self.attendance_row(selection="Bench")])
         schedule.raid_status(self.path, 1, "confirm", confirmed_entries=[("42", "Paladin", "Hyjal")])
         schedule.raid_status(self.path, 1, "archive")
@@ -168,7 +168,7 @@ class DataFixture(unittest.TestCase):
         embed = hub.render(values)[0]
         self.assertNotIn("Warcraft Logs", str(embed.to_dict()))
         self.assertNotIn("100%", str(embed.to_dict()))
-        self.assertEqual([field.name for field in embed.fields[1:3]], ["Level (iLvl)", "Professions"])
+        self.assertEqual([field.name for field in embed.fields[1:3]], ["Level (iLvl)", "Ony Attune"])
         self.assertNotIn("N/A", embed.fields[2].value)
 
     def test_hub_shows_all_registered_characters_without_pagination(self):
