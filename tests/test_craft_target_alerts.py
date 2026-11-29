@@ -187,8 +187,8 @@ class TargetAnnouncementMessageTests(unittest.IsolatedAsyncioTestCase):
         marked.assert_called_once()
         self.assertEqual(channel.send.call_count, 1)
         self.assertEqual(
-            channel.send.call_args.kwargs["allowed_mentions"],
-            discord.AllowedMentions.none(),
+            channel.send.call_args.kwargs["allowed_mentions"].to_dict(),
+            discord.AllowedMentions.none().to_dict(),
         )
 
     async def test_discord_failure_does_not_mark_alert_sent(self):
