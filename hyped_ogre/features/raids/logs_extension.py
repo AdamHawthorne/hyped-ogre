@@ -11,6 +11,7 @@ import os
 import sqlite3
 import time
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -228,7 +229,7 @@ class LogsCog(commands.Cog):
                 return record, cached[1], ""
             try:
                 summary = await self.client.fetch(url)
-            except (logs.WCLReportError, asyncio.TimeoutError, OSError) as exc:
+            except (logs.WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 LOG.warning("WCL report fetch failed for raid %s: %s", record[0], exc)
                 if cached:
                     return record, cached[1], ""
