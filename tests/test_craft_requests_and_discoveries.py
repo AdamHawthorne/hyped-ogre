@@ -93,13 +93,19 @@ class CraftRequestTests(unittest.TestCase):
         recent = crafting.latest_high_skill_discoveries(self.path)
         self.assertEqual([r["recipe_name"] for r in recent],
                          ["New 300 Recipe"])
-        view = board.ProfessionsV2({}, new_recipes=recent)
+        # Discovery history remains queryable, but the public V2 board
+        # now reserves its space for targeted recipes.
+        view = board.ProfessionsV2({}, wanted=[
+            {"name": "Flask of the Titans", "requesters": 0}
+        ])
         text = "\n".join(
             getattr(component, "content", "")
             for child in view.children
             for component in getattr(child, "children", [])
         )
-        self.assertIn("https://www.wowhead.com/forever/search?q=New%20300%20Recipe", text)
+        self.assertIn("Targeted Recipes", text)
+        self.assertIn("Flask of the Titans", text)
+        self.assertNotIn("New 300 Recipe", text)
         self.assertNotIn("New 225 Recipe", text)
 
     def _catalog(self, ident, name, required):

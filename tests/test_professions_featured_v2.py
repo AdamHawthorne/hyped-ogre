@@ -134,7 +134,8 @@ class ProfessionsV2Tests(unittest.TestCase):
         )
         self.assertIn("Primary professions", contents)
         self.assertIn("Gathering", contents)
-        self.assertIn("New recipes", contents)
+        self.assertIn("Targeted Recipes", contents)
+        self.assertNotIn("New recipes", contents)
         # The example moved into the header Section.
         self.assertNotIn("Ask Ogre", contents)
         self.assertNotIn("Secondary professions", contents)
@@ -143,74 +144,99 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertNotIn("Private pilot", contents)
         self.assertNotIn("Skill 200+", contents)
 
-    def test_new_recipes_empty_message_and_five_links(self):
-        from urllib.parse import quote
-        empty = p.ProfessionsV2({}, SimpleNamespace(emojis=[]))
-        def content(view):
-            return "\\n".join(
-                getattr(component, "content", "")
-                for child in view.children
-                for component in getattr(child, "children", [])
-            )
-        self.assertIn(
-            "Newly learned Artisan recipes will appear here.", content(empty)
-        )
-        recipes = [
-            {"recipe_name": f"High-level Recipe {i}",
-             "character_name": "Guild Crafter"}
-            for i in range(1, 7)
-        ]
-        full = content(p.ProfessionsV2(
-            {}, SimpleNamespace(emojis=[]), new_recipes=recipes
-        ))
-        for i in range(1, 6):
-            self.assertIn(
-                "https://www.wowhead.com/forever/search?q="
-                + quote(f"High-level Recipe {i}", safe=""),
-                full,
-            )
-        self.assertNotIn("High-level Recipe 6", full)
-        self.assertNotIn("Newly learned Artisan recipes", full)
-
-    def test_wanted_top_ten_is_below_new_recipes_and_truncates_to_available_space(self):
-        recipes = [{"recipe_name": "Latest Flask",
-                    "character_name": "Guildie"}]
-        wanted = [
-            {"name": f"Wanted Pattern {i}", "requesters": 1 if i == 1 else 0}
-            for i in range(1, 12)
-        ]
-        view = p.ProfessionsV2(
-            {}, SimpleNamespace(emojis=[]),
-            new_recipes=recipes, wanted=wanted,
-        )
-        contents = "\n".join(
+    @staticmethod
+    def content(view):
+        return "\n".join(
             getattr(component, "content", "")
             for child in view.children
             for component in getattr(child, "children", [])
         )
-        self.assertLess(contents.index("New recipes"), contents.index("Most wanted"))
-        for n in range(1, 11):
-            self.assertIn(f"Wanted Pattern {n}", contents)
-        self.assertNotIn("Wanted Pattern 11", contents)
-        self.assertIn("1 asking", contents)
-        self.assertLess(len(contents), 3900)
 
-    def test_updates_note_heading_displays_uploaded_discord_emoji(self):
+    def test_new_recipe_feed_is_gone_and_targeted_heading_exists(self):
+        view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]))
+        contents = self.content(view)
+        self.assertIn("Targeted Recipes", contents)
+        self.assertNotIn("New recipes", contents)
+        self.assertNotIn("Newly learned Artisan recipes", contents)
+        self.assertIn("Ogre's still checking the recipe book", contents)
+
+    def test_wanted_twenty_items_render_with_wowhead_links_and_no_twenty_first(self):
+        from urllib.parse import quote
+        wanted = [
+            {"name": f"Wanted Pattern {i}", "requesters": 2 if i == 1 else 0}
+            for i in range(1, 22)
+        ]
+        view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]), wanted=wanted)
+        contents = self.content(view)
+        self.assertIn("### Targeted Recipes", contents)
+        for i in range(1, 21):
+            self.assertIn(f"Wanted Pattern {i}", contents)
+            self.assertIn(
+                "https://www.wowhead.com/forever/search?q="
+                + quote(f"Wanted Pattern {i}", safe=""), contents,
+            )
+        self.assertNotIn("Wanted Pattern 21", contents)
+        self.assertIn("2 asking", contents)
+        self.assertLessEqual(view.content_length(), 4000)
+
+    def test_gathering_compact_counts_uses_uploaded_emoji_identifiers(self):
+        grouped = {
+            "Herbalism": [
+                {"name": "Herbalist", "skill": 300},
+                {"name": "Herbalist Two", "skill": 250},
+            ],
+            "Mining": [{"name": "Miner", "skill": 300}],
+            "Skinning": [{"name": "Skinner", "skill": 300}] * 3,
+        }
+        view = p.ProfessionsV2(grouped, SimpleNamespace(emojis=[]))
+        contents = self.content(view)
+        self.assertIn("### Gathering", contents)
+        for line in (
+            "<:herbalism:1574519484604088411> Herbalism (2)",
+            "<:mining:1574519523355140107> Mining (1)",
+            "<:skinning:1574519544943214592> Skinning (3)",
+        ):
+            self.assertIn(line, contents)
+        self.assertNotIn("Herbalist Two", contents)
+        self.assertNotIn("Miner · 300 skill", contents)
+        self.assertNotIn("Skinner · 300 skill", contents)
+        self.assertNotIn("New recipes", contents)
+
+    def test_twenty_targets_are_prioritised_when_crafters_fill_the_board(self):
+        grouped = {
+            profession: [{
+                "name": f"{profession} Character With Long Player Name {i}",
+                "discord_id": 10**17 + i,
+                "skill": 300,
+            } for i in range(1, 4)]
+            for profession in crafting.CRAFTING_PROFESSIONS
+        }
+        wanted = [
+            {"name": f"Enchant Weapon - Sought After Raid Recipe Number {i:02d}",
+             "requesters": 1 if i == 1 else 0}
+            for i in range(1, 21)
+        ]
+        view = p.ProfessionsV2(
+            grouped, SimpleNamespace(emojis=[]), wanted=wanted,
+        )
+        contents = self.content(view)
+        self.assertIn("Enchant Weapon - Sought After Raid Recipe Number 20",
+                      contents)
+        self.assertIn("### Primary professions", contents)
+        self.assertIn("### Gathering", contents)
+        self.assertLessEqual(view.content_length(), 4000)
+
+    def test_updates_note_emoji_reused_for_targeted_section(self):
         class TestEmoji:
             name = "updates_note"
             def __str__(self):
                 return "<:updates_note:123456>"
         guild = SimpleNamespace(emojis=[TestEmoji()])
         view = p.ProfessionsV2({}, guild)
-        blocks = [
-            getattr(component, "content", "")
-            for child in view.children
-            for component in getattr(child, "children", [])
-        ]
-        self.assertTrue(any(
-            "### <:updates_note:123456> New recipes" in block
-            for block in blocks
-        ))
+        contents = self.content(view)
+        self.assertIn("### <:updates_note:123456> Targeted Recipes",
+                      contents)
+        self.assertNotIn("New recipes", contents)
 
     def test_tailoring_icon_alias_and_no_fake_emoji(self):
         self.assertEqual(
