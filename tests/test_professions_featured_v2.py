@@ -144,6 +144,30 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertNotIn("a-alt", contents)
         self.assertNotIn("**d**", contents)
 
+    def test_leadership_role_prioritises_contacts_in_each_profession(self):
+        guild = SimpleNamespace(
+            emojis=[],
+            get_role=lambda role_id: SimpleNamespace(
+                members=[SimpleNamespace(id=40)]
+            ) if role_id == p.LEADERSHIP_ROLE_ID else None,
+        )
+        people = [
+            {"name": "First", "discord_id": 10, "artisan_count": 20},
+            {"name": "Second", "discord_id": 20, "artisan_count": 15},
+            {"name": "Third", "discord_id": 30, "artisan_count": 10},
+            {"name": "Fu Ming", "discord_id": 40, "artisan_count": 0},
+        ]
+        for profession in ("Enchanting", "Tailoring"):
+            contents = self.content(p.ProfessionsV2({profession: people}, guild))
+            self.assertLess(contents.index("**Fu Ming**"), contents.index("**First**"))
+            self.assertLess(contents.index("**First**"), contents.index("**Second**"))
+            self.assertNotIn("**Third**", contents)
+            self.assertNotIn("Artisan recipe", contents)
+        self.assertEqual(
+            [r["name"] for r in p.featured_selection("Enchanting", people, {20, 40})],
+            ["Second", "Fu Ming", "First"],
+        )
+
     def test_header_prompt_and_crafter_discord_handles(self):
         guild = SimpleNamespace(emojis=[])
         grouped = {"Alchemy": [
