@@ -8,6 +8,12 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+GUILD_REPORTS = """query HypedGuildReports($guild: Int!) {
+  reportData { reports(guildID: $guild, limit: 25) {
+    data { code title startTime endTime }
+  } }
+}"""
+FOREVER_HOST = "forever.warcraftlogs.com"
 WCL_IMAGE = "https://i.vgy.me/0GNJYq.png"
 ACCENT = 0xB84A3A
 UK = ZoneInfo("Europe/London")
@@ -202,3 +208,25 @@ class WarcraftLogsClient:
         if not report:
             raise WCLReportError("This report is missing, private, or inaccessible.")
         return summarize_report(report, canonical)
+
+    async def discover(self, guild_id: int) -> list[dict]:
+        import aiohttp
+        if not self.configured:
+            return []
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            token = await self._authorise(session)
+            async with session.post(
+                f"https://{FOREVER_HOST}/api/v2/client",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"query": GUILD_REPORTS, "variables": {"guild": guild_id}},
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    raise WCLReportError(f"Guild report discovery failed ({response.status}).")
+                payload = await response.json()
+        if payload.get("errors"):
+            raise WCLReportError("Guild report discovery query rejected.")
+        page = ((payload.get("data") or {}).get("reportData") or {}).get("reports")
+        if not isinstance(page, dict):
+            raise WCLReportError("Guild report list unavailable.")
+        return page.get("data") or []
