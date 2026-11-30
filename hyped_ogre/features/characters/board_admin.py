@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from cogs import raid_signup as raid
 from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
-from . import board_overrides
+from . import board_overrides, mutations
 
 LOG = logging.getLogger(__name__)
 
@@ -45,6 +45,24 @@ async def choose_character(interaction: discord.Interaction, current: str):
             label += " [hidden]"
         output.append(app_commands.Choice(name=label[:100], value=str(character_id)))
     return output
+
+
+async def choose_registered_character(interaction: discord.Interaction, current: str):
+    if not allowed(interaction):
+        return []
+    def query():
+        with raid.database(raid.RAID_DB) as con:
+            return con.execute(
+                "SELECT character_id,name,class_name FROM characters WHERE roster_visible=1 "
+                "AND LOWER(name) LIKE ? ORDER BY LOWER(name),character_id LIMIT 25",
+                ("%" + current.strip().lower() + "%",),
+            ).fetchall()
+    try:
+        records = await asyncio.to_thread(query)
+    except sqlite3.Error:
+        return []
+    return [app_commands.Choice(name=f"{name} ({klass}, ID {number})"[:100], value=str(number))
+            for number, name, klass in records]
 
 
 @app_commands.guilds(discord.Object(id=GUILD_ID))
@@ -125,6 +143,62 @@ class RosterAdmin(commands.GroupCog, group_name="roster",
         await interaction.followup.send(
             label, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
         )
+
+    @app_commands.command(name="rename", description="Rename an actual registered character, retaining its history")
+    @app_commands.autocomplete(character=choose_registered_character)
+    async def registered_rename(self, interaction: discord.Interaction, character: str, new_name: str):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            number = int(character)
+            def save():
+                with raid.database(raid.RAID_DB) as con:
+                    con.execute("BEGIN IMMEDIATE")
+                    row = con.execute("SELECT discord_id,name FROM characters WHERE character_id=? AND roster_visible=1", (number,)).fetchone()
+                    if row is None:
+                        raise ValueError("Choose a registered roster character.")
+                    name = " ".join(new_name.split())
+                    if con.execute("SELECT 1 FROM characters WHERE name=? COLLATE NOCASE AND character_id<>?", (name, number)).fetchone():
+                        raise ValueError("That name is already registered.")
+                    changed = mutations.rename_character(con, row[0], number, name)
+                    if changed:
+                        con.execute("UPDATE character_board_overrides SET display_name='' WHERE character_id=?", (number,))
+                    return row[0], row[1], name, changed
+            owner, old, name, changed = await asyncio.to_thread(save)
+        except (ValueError, TypeError) as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+        except sqlite3.Error:
+            LOG.exception("Registered rename failed")
+            await interaction.followup.send("Database rename failed; no change saved.", ephemeral=True)
+            return
+        if not changed:
+            await interaction.followup.send("Character already has that name.", ephemeral=True)
+            return
+        LOG.info("Character rename actor=%s character=%s old=%s new=%s", interaction.user.id, number, old, name)
+        delayed = []
+        async def attempt(label, action):
+            try:
+                if await action() is False:
+                    delayed.append(label)
+            except Exception:
+                LOG.exception("Rename refresh failed: %s", label)
+                delayed.append(label)
+        await attempt("Characters", self.refresh_public)
+        await attempt("raid panels", lambda: raid.refresh_character_signups(interaction, owner, number))
+        await attempt("LFG", lambda: raid.refresh_lfg_for_member(interaction, owner))
+        raid_cog = self.bot.get_cog("RaidPrototype")
+        if raid_cog:
+            await attempt("raid Sheets", raid_cog.sync_raid_sheets)
+        professions = self.bot.get_cog("ProfessionBoard")
+        if professions:
+            await attempt("Professions", professions.publish_panel)
+        await attempt("private Characters", lambda: raid.refresh_private_character_board(interaction))
+        from hyped_ogre.integrations import website_roster
+        await attempt("website roster", lambda: asyncio.to_thread(website_roster.sync_once, raid.RAID_DB))
+        message = f"Renamed {old} to {name} in the shared database. Character ID and history retained."
+        if delayed:
+            message += " Refresh delayed: " + ", ".join(delayed)
+        await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="name", description="Change a character's name only on the public board")
     @app_commands.describe(character="Select a registered main", display_name="New board display name (40 characters maximum)")
