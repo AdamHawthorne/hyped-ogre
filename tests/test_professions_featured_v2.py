@@ -240,7 +240,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         )
         self.assertIn("Primary professions", contents)
         self.assertIn("Gathering", contents)
-        self.assertIn("Requested recipes with no guild crafter:", contents)
+        self.assertNotIn("Requested recipes with no guild crafter:", contents)
         self.assertNotIn("New recipes", contents)
         # The example moved into the header Section.
         self.assertNotIn("Ask Ogre", contents)
@@ -272,7 +272,7 @@ class ProfessionsV2Tests(unittest.TestCase):
             {"name": f"Wanted Pattern {i}", "requesters": 2 if i == 1 else 0}
             for i in range(1, 22)
         ]
-        view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]), wanted=wanted)
+        view = p.RequestedRecipesV2(wanted, SimpleNamespace(emojis=[]))
         contents = self.content(view)
         self.assertIn("### Requested recipes with no guild crafter:", contents)
         for i in range(1, 11):
@@ -324,11 +324,15 @@ class ProfessionsV2Tests(unittest.TestCase):
             for i in range(1, 21)
         ]
         view = p.ProfessionsV2(
-            grouped, SimpleNamespace(emojis=[]), wanted=wanted,
+            grouped, SimpleNamespace(emojis=[]),
         )
         contents = self.content(view)
-        self.assertIn("Enchant Weapon - Sought After Raid Recipe Number 10",
-                      contents)
+        requested = p.RequestedRecipesV2(wanted, SimpleNamespace(emojis=[]))
+        self.assertIn("Enchant Weapon - Sought After Raid Recipe Number 10", self.content(requested))
+        self.assertLessEqual(requested.content_length(), 4000)
+        for people in grouped.values():
+            for person in people:
+                self.assertIn(person["name"], contents)
         self.assertIn("### Primary professions", contents)
         self.assertIn("### Gathering", contents)
         self.assertLessEqual(view.content_length(), 4000)
@@ -339,7 +343,7 @@ class ProfessionsV2Tests(unittest.TestCase):
             def __str__(self):
                 return "<:updates_note:123456>"
         guild = SimpleNamespace(emojis=[TestEmoji()])
-        view = p.ProfessionsV2({}, guild)
+        view = p.RequestedRecipesV2([], guild)
         contents = self.content(view)
         self.assertIn("### <:updates_note:123456> Requested recipes with no guild crafter:",
                       contents)
