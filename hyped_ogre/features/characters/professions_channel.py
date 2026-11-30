@@ -235,20 +235,19 @@ class ProfessionsV2(discord.ui.LayoutView):
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Preserve clickable Wowhead links and three featured crafters.
-        # In exceptional oversized boards, remove the lowest-priority
-        # requested recipe rows before reducing the featured contacts.
+        # Keep the ten requested recipes clickable. Exceptionally large
+        # boards use fewer featured contacts before dropping recipe rows.
         target_lines = targeted_text().splitlines()
-        primary = primary_text(3)
         def fits(primary, target_lines):
             return sum(map(len, (header_text, primary, gathering_text,
                                  "\n".join(target_lines), footer))) <= BOARD_TEXT_BUDGET
-        while len(target_lines) > 1 and not fits(primary, target_lines):
-            target_lines.pop()
+        primary = primary_text(3)
         for featured in (2, 1, 0):
             if fits(primary, target_lines):
                 break
             primary = primary_text(featured)
+        while len(target_lines) > 1 and not fits(primary, target_lines):
+            target_lines.pop()
         selection = (primary, "\n".join(target_lines))
 
         primary, target = selection
