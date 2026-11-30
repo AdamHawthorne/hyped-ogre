@@ -135,7 +135,7 @@ BOARD_TEXT_BUDGET = 3900  # Discord limits combined V2 text to 4,000.
 
 
 class ProfessionsV2(discord.ui.LayoutView):
-    """Pinned board: registered crafters, compact gathering and 20 targets."""
+    """Pinned board: registered crafters, compact gathering and 10 requested recipes."""
 
     def __init__(self, grouped, guild=None, *, camp_owners=None,
                  wanted=(), updated_at=None):
@@ -170,12 +170,10 @@ class ProfessionsV2(discord.ui.LayoutView):
             guild.emojis, name="updates_note"
         ) if guild else None
         note_emoji = str(note) + " " if note else ""
-        targeted_heading = f"### {note_emoji}Targeted Recipes"
-        targeted_intro = "-# Guild requests first · then raid priorities"
-        # Build all 20 first; preserve links where the combined board fits.
-        wanted = list(wanted[:20])
-        def targeted_text(*, with_links=True):
-            lines = [targeted_heading, targeted_intro]
+        targeted_heading = f"### {note_emoji}Requested recipes with no guild crafter:"
+        wanted = list(wanted[:10])
+        def targeted_text():
+            lines = [targeted_heading]
             for index, recipe in enumerate(wanted, 1):
                 raw_name = str(recipe["name"])[:100]
                 name = discord.utils.escape_mentions(
@@ -183,7 +181,7 @@ class ProfessionsV2(discord.ui.LayoutView):
                 )
                 url = ("https://www.wowhead.com/forever/search?q="
                        + quote(str(recipe["name"]), safe=""))
-                title = f"[{name}](<{url}>)" if with_links else name
+                title = f"[{name}](<{url}>)"
                 asked = (f" · {recipe['requesters']} asking"
                          if recipe.get("requesters") else "")
                 lines.append(f"-# {index}. {title}{asked}")
@@ -223,35 +221,35 @@ class ProfessionsV2(discord.ui.LayoutView):
                     name = discord.utils.escape_mentions(
                         discord.utils.escape_markdown(person["name"])
                     )
-                    lines.append(f"-# **{name}** · <@{person['discord_id']}>")
+                    skill = person.get("skill")
+                    skill_text = f"{skill} skill" if type(skill) is int and skill >= 0 else "skill unverified"
+                    count = person.get("recipe_count")
+                    if type(count) is int and count >= 0:
+                        recipe_text = f"{count} recipe" + ("" if count == 1 else "s")
+                    else:
+                        recipe_text = "recipes unverified"
+                    lines.append(
+                        f"- **{name}** · <@{person['discord_id']}> - "
+                        f"{skill_text}, {recipe_text}"
+                    )
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Preserve three ranked, registered crafters wherever space permits;
-        # shorten links before dropping featured crafters.
-        # Keep the entire message below Discord's 4,000 text-character limit.
-        selection = None
-        for featured in (3, 2, 1, 0):
-            primary = primary_text(featured)
-            for linked in (True, False):
-                target = targeted_text(with_links=linked)
-                length = sum(map(len, (header_text, primary, gathering_text,
-                                       target, footer)))
-                if length <= BOARD_TEXT_BUDGET:
-                    selection = (primary, target)
-                    break
-            if selection is not None:
+        # Preserve clickable Wowhead links and three featured crafters.
+        # In exceptional oversized boards, remove the lowest-priority
+        # requested recipe rows before reducing the featured contacts.
+        target_lines = targeted_text().splitlines()
+        primary = primary_text(3)
+        def fits(primary, target_lines):
+            return sum(map(len, (header_text, primary, gathering_text,
+                                 "\n".join(target_lines), footer))) <= BOARD_TEXT_BUDGET
+        while len(target_lines) > 1 and not fits(primary, target_lines):
+            target_lines.pop()
+        for featured in (2, 1, 0):
+            if fits(primary, target_lines):
                 break
-        if selection is None:
-            # Defensive fallback for exceptional recipe names. Normal guild
-            # catalogue names comfortably fit 20 rows with Wowhead links.
-            primary = primary_text(3)
-            target_lines = targeted_text(with_links=False).splitlines()
-            while (len(header_text) + len(primary) + len(gathering_text)
-                   + len("\n".join(target_lines)) + len(footer)
-                   > BOARD_TEXT_BUDGET and len(target_lines) > 2):
-                target_lines.pop()
-            selection = (primary, "\n".join(target_lines))
+            primary = primary_text(featured)
+        selection = (primary, "\n".join(target_lines))
 
         primary, target = selection
         elements = [header]
@@ -620,7 +618,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                 crafting.channel, raid.RAID_DB, GUILD_ID)
             grouped = await asyncio.to_thread(crafting.board_rows, raid.RAID_DB)
             wanted = await asyncio.to_thread(
-                craft_wanted.top_ten, raid.RAID_DB, 20
+                craft_wanted.top_ten, raid.RAID_DB, 10
             )
             learned_tools = await asyncio.to_thread(
                 camp_tools.owners, raid.RAID_DB
