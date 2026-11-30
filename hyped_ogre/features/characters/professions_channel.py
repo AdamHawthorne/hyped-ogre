@@ -135,10 +135,10 @@ BOARD_TEXT_BUDGET = 3900  # Discord limits combined V2 text to 4,000.
 
 
 class ProfessionsV2(discord.ui.LayoutView):
-    """Pinned board: registered crafters, compact gathering and 10 requested recipes."""
+    """Pinned board: registered crafters, compact gathering."""
 
     def __init__(self, grouped, guild=None, *, camp_owners=None,
-                 wanted=(), updated_at=None):
+                 updated_at=None):
         super().__init__(timeout=None)
         from . import roster
         updated_at = int(time.time() if updated_at is None else updated_at)
@@ -165,29 +165,6 @@ class ProfessionsV2(discord.ui.LayoutView):
                 f"**{icon} {profession} ({len(grouped.get(profession, []))})**"
             )
         gathering_text = "### Gathering\n" + "  ".join(gather_lines)
-
-        note = discord.utils.get(
-            guild.emojis, name="updates_note"
-        ) if guild else None
-        note_emoji = str(note) + " " if note else ""
-        targeted_heading = f"### {note_emoji}Requested recipes with no guild crafter:"
-        wanted = list(wanted[:10])
-        def targeted_text():
-            lines = [targeted_heading]
-            for index, recipe in enumerate(wanted, 1):
-                raw_name = str(recipe["name"])[:100]
-                name = discord.utils.escape_mentions(
-                    discord.utils.escape_markdown(raw_name)
-                )
-                url = ("https://www.wowhead.com/forever/search?q="
-                       + quote(str(recipe["name"]), safe=""))
-                title = f"[{name}](<{url}>)"
-                asked = (f" · {recipe['requesters']} asking"
-                         if recipe.get("requesters") else "")
-                lines.append(f"-# {index}. {title}{asked}")
-            if not wanted:
-                lines.append("-# Ogre's still checking the recipe book.")
-            return "\n".join(lines)
 
         # Use the actual Discord role, not hard-coded character names.
         leadership_ids = set()
@@ -235,22 +212,11 @@ class ProfessionsV2(discord.ui.LayoutView):
                 blocks.append("\n".join(lines))
             return "### Primary professions\n" + "\n\n".join(blocks) if blocks else ""
 
-        # Keep the ten requested recipes clickable. Exceptionally large
-        # boards use fewer featured contacts before dropping recipe rows.
-        target_lines = targeted_text().splitlines()
-        def fits(primary, target_lines):
-            return sum(map(len, (header_text, primary, gathering_text,
-                                 "\n".join(target_lines), footer))) <= BOARD_TEXT_BUDGET
         primary = primary_text(3)
         for featured in (2, 1, 0):
-            if fits(primary, target_lines):
+            if sum(map(len, (header_text, primary, gathering_text, footer))) <= BOARD_TEXT_BUDGET:
                 break
             primary = primary_text(featured)
-        while len(target_lines) > 1 and not fits(primary, target_lines):
-            target_lines.pop()
-        selection = (primary, "\n".join(target_lines))
-
-        primary, target = selection
         elements = [header]
         if primary:
             elements.append(discord.ui.TextDisplay(primary))
@@ -259,9 +225,57 @@ class ProfessionsV2(discord.ui.LayoutView):
                 "-# No eligible guild crafters found yet."
             ))
         elements.append(discord.ui.TextDisplay(gathering_text))
-        elements.append(discord.ui.TextDisplay(target))
         elements.append(discord.ui.TextDisplay(footer))
         self.add_item(discord.ui.Container(*elements, accent_color=COLOUR))
+
+
+REQUESTED_HEADING = "Requested recipes with no guild crafter:"
+
+
+class RequestedRecipesV2(discord.ui.LayoutView):
+    """Independent persistent board with ten clickable recipe searches."""
+
+    def __init__(self, wanted, guild=None):
+        super().__init__(timeout=None)
+        note = discord.utils.get(
+            guild.emojis, name="updates_note"
+        ) if guild else None
+        note_emoji = str(note) + " " if note else ""
+        targeted_heading = f"### {note_emoji}{REQUESTED_HEADING}"
+        wanted = list(wanted[:10])
+        def targeted_text():
+            lines = [targeted_heading]
+            for index, recipe in enumerate(wanted, 1):
+                raw_name = str(recipe["name"])[:100]
+                name = discord.utils.escape_mentions(
+                    discord.utils.escape_markdown(raw_name)
+                )
+                url = ("https://www.wowhead.com/forever/search?q="
+                       + quote(str(recipe["name"]), safe=""))
+                title = f"[{name}](<{url}>)"
+                asked = (f" · {recipe['requesters']} asking"
+                         if recipe.get("requesters") else "")
+                lines.append(f"-# {index}. {title}{asked}")
+            if not wanted:
+                lines.append("-# Ogre's still checking the recipe book.")
+            return "\n".join(lines)
+
+        lines = targeted_text().splitlines()
+        while len(lines) > 1 and len("\n".join(lines)) > BOARD_TEXT_BUDGET:
+            lines.pop()
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay("\n".join(lines)), accent_color=COLOUR,
+        ))
+
+
+def is_requested_panel(message):
+    """Recognise our separate V2 panel for recovery after an interrupted send."""
+    for container in getattr(message, "components", ()):
+        for component in getattr(container, "children", ()):
+            if REQUESTED_HEADING in (getattr(component, "content", "") or ""):
+                return True
+    return False
+
 
 def extract_question(content):
     """Recognise common crafting requests without replying to general chat.
@@ -624,7 +638,7 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             )
             panel = ProfessionsV2(
                 grouped, channel.guild,
-                wanted=wanted["recipes"], camp_owners=learned_tools,
+                camp_owners=learned_tools,
             )
             prior = None
             if record and record[1]:
@@ -662,19 +676,55 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
                         crafting.set_panel, raid.RAID_DB, GUILD_ID,
                         channel.id, prior.id,
                     )
-                await self.announce_target_learnings(channel, wanted["recipes"])
-                return True
-            new = await channel.send(
-                view=panel, allowed_mentions=discord.AllowedMentions.none()
-            )
-            try:
-                await new.pin(reason="Hyped crafting reference board")
-            except discord.HTTPException:
-                LOG.warning("Could not pin crafter board")
-            await asyncio.to_thread(
-                crafting.set_panel, raid.RAID_DB, GUILD_ID, channel.id, new.id)
+            else:
+                new = await channel.send(
+                    view=panel, allowed_mentions=discord.AllowedMentions.none()
+                )
+                await asyncio.to_thread(
+                    crafting.set_panel, raid.RAID_DB, GUILD_ID, channel.id, new.id)
+                try:
+                    await new.pin(reason="Hyped crafting reference board")
+                except discord.HTTPException:
+                    LOG.warning("Could not pin crafter board")
+            await self.publish_requested_panel(channel, wanted["recipes"])
             await self.announce_target_learnings(channel, wanted["recipes"])
         return True
+
+    async def publish_requested_panel(self, channel, wanted):
+        """Called under the board lock; reuse a tracked or recovered message."""
+        saved = await asyncio.to_thread(
+            crafting.requested_panel, raid.RAID_DB, GUILD_ID, channel.id)
+        prior = None
+        if saved:
+            try:
+                prior = await channel.fetch_message(saved)
+            except discord.NotFound:
+                pass
+        if prior is not None and (
+            not self.bot.user or prior.author.id != self.bot.user.id
+            or not is_requested_panel(prior)
+        ):
+            raise ValueError("Saved requested recipes panel is not Ogre's board")
+        if prior is None:
+            candidates = [
+                item async for item in channel.history(limit=50)
+                if self.bot.user and item.author.id == self.bot.user.id
+                and is_requested_panel(item)
+            ]
+            if len(candidates) > 1:
+                raise ValueError("Multiple requested recipe boards; refusing duplicate")
+            prior = candidates[0] if candidates else None
+        view = RequestedRecipesV2(wanted, channel.guild)
+        if prior is None:
+            prior = await channel.send(
+                view=view, allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await prior.edit(content=None, embed=None, view=view,
+                             allowed_mentions=discord.AllowedMentions.none())
+        await asyncio.to_thread(
+            crafting.set_requested_panel, raid.RAID_DB, GUILD_ID, channel.id, prior.id)
+        if not prior.pinned:
+            await prior.pin(reason="Hyped requested recipes reference board")
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -831,8 +881,20 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             if (board.author.id != self.bot.user.id or not board.pinned
                     or board.channel.id != channel.id):
                 return {"ok": False, "message": "Pinned board check failed; nothing deleted."}
+            requested_id = await asyncio.to_thread(
+                crafting.requested_panel, raid.RAID_DB, GUILD_ID, channel.id)
+            if not requested_id or requested_id == board.id:
+                return {"ok": False, "message": "Requested recipes board not saved; nothing deleted."}
+            try:
+                requested = await channel.fetch_message(requested_id)
+            except discord.HTTPException:
+                return {"ok": False, "message": "Cannot verify requested recipes board; nothing deleted."}
+            if (requested.author.id != self.bot.user.id or not requested.pinned
+                    or requested.channel.id != channel.id or not is_requested_panel(requested)):
+                return {"ok": False, "message": "Requested recipes board check failed; nothing deleted."}
+            protected = {board.id, requested.id}
             deleted = await channel.purge(
-                limit=None, check=lambda message: message.id != board.id,
+                limit=None, check=lambda message: message.id not in protected,
                 bulk=True, reason=reason,
             )
             return {"ok": True, "deleted": len(deleted)}
