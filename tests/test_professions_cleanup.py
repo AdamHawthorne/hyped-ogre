@@ -22,12 +22,18 @@ class ProfessionsCleanupTests(unittest.IsolatedAsyncioTestCase):
             id=999, author=SimpleNamespace(id=777), pinned=True,
             channel=SimpleNamespace(id=456),
         )
-        self.channel.fetch_message.return_value = self.saved
+        self.requested = SimpleNamespace(id=998, author=SimpleNamespace(id=777), pinned=True,
+            channel=SimpleNamespace(id=456), components=[SimpleNamespace(children=[
+                SimpleNamespace(content=professions.REQUESTED_HEADING)])])
+        self.channel.fetch_message.side_effect = lambda ident: self.saved if ident == 999 else self.requested
+        lookup = patch.object(professions.crafting, "requested_panel", return_value=998)
+        lookup.start()
+        self.addCleanup(lookup.stop)
         self.board._channel = AsyncMock(return_value=self.channel)
 
     async def test_manual_cleanup_preserves_only_tracked_pinned_board(self):
         seen = [
-            self.saved,
+            self.saved, self.requested,
             SimpleNamespace(id=100, pinned=True),  # Other pinned messages go.
             SimpleNamespace(id=101, pinned=False),
             SimpleNamespace(id=102, pinned=False),
@@ -44,7 +50,7 @@ class ProfessionsCleanupTests(unittest.IsolatedAsyncioTestCase):
                 reason="Manual guild owner cleanup"
             )
         self.assertEqual(result, {"ok": True, "deleted": 3})
-        self.channel.fetch_message.assert_awaited_once_with(999)
+        self.assertEqual([c.args[0] for c in self.channel.fetch_message.await_args_list], [999, 998])
         self.channel.purge.assert_awaited_once()
 
     async def test_missing_board_blocks_all_deletion(self):
@@ -65,7 +71,7 @@ class ProfessionsCleanupTests(unittest.IsolatedAsyncioTestCase):
                 )
                 for key, value in changes.items():
                     setattr(board, key, value)
-                self.channel.fetch_message.return_value = board
+                self.saved = board
                 with patch.object(professions.crafting, "channel",
                                   return_value=(456, 999)):
                     result = await self.board.clean_professions(reason="test")

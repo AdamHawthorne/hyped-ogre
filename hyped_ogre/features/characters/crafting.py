@@ -60,6 +60,9 @@ def initialise(path):
             CREATE TABLE IF NOT EXISTS craft_channel (
                 guild_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL,
                 panel_id INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS craft_requested_panel (
+                guild_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL,
+                panel_id INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS craft_state (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS craft_discoveries (
@@ -911,3 +914,19 @@ def set_panel(path, guild_id, channel_id, panel_id):
         con.execute(
             "UPDATE craft_channel SET panel_id=? WHERE guild_id=? AND channel_id=?",
             (panel_id, guild_id, channel_id))
+
+
+def requested_panel(path, guild_id, channel_id):
+    with closing(connect(path)) as con:
+        row = con.execute(
+            "SELECT panel_id FROM craft_requested_panel WHERE guild_id=? AND channel_id=?",
+            (guild_id, channel_id)).fetchone()
+    return row[0] if row else None
+
+
+def set_requested_panel(path, guild_id, channel_id, panel_id):
+    with closing(connect(path)) as con, con:
+        con.execute(
+            "INSERT INTO craft_requested_panel VALUES (?,?,?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id,"
+            "panel_id=excluded.panel_id", (guild_id, channel_id, panel_id))
