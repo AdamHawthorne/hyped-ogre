@@ -259,7 +259,10 @@ class ProfessionsV2Tests(unittest.TestCase):
         )
 
     def test_new_recipe_feed_is_gone_and_targeted_heading_exists(self):
-        view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]))
+        guild = SimpleNamespace(emojis=[])
+        main = self.content(p.ProfessionsV2({}, guild))
+        self.assertNotIn("Requested recipes with no guild crafter:", main)
+        view = p.RequestedRecipesV2([], guild)
         contents = self.content(view)
         self.assertIn("Requested recipes with no guild crafter:", contents)
         self.assertNotIn("New recipes", contents)
