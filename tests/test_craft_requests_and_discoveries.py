@@ -103,7 +103,7 @@ class CraftRequestTests(unittest.TestCase):
             for child in view.children
             for component in getattr(child, "children", [])
         )
-        self.assertIn("Targeted Recipes", text)
+        self.assertIn("Requested recipes with no guild crafter:", text)
         self.assertIn("Flask of the Titans", text)
         self.assertNotIn("New 300 Recipe", text)
         self.assertNotIn("New 225 Recipe", text)
