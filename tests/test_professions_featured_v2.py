@@ -57,7 +57,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertEqual(people[1]["artisan_count"], 0)
         self.assertNotIn("featured_count", people[0])
 
-    def test_artisan_counts_rank_three_contacts_without_showing_totals(self):
+    def test_artisan_counts_rank_three_contacts_with_total_recipe_counts(self):
         with closing(sqlite3.connect(self.path)) as con, con:
             con.executemany("INSERT INTO characters VALUES (?,?,?,?,?)", [
                 (3, 3, "Third Crafter", 1, 1),
@@ -103,15 +103,15 @@ class ProfessionsV2Tests(unittest.TestCase):
         view = p.ProfessionsV2({"Alchemy": people},
                                 SimpleNamespace(emojis=[]))
         text = self.content(view)
-        self.assertIn("**First Crafter** · <@1>", text)
-        self.assertIn("**Third Crafter** · <@3>", text)
-        self.assertIn("**Second Crafter** · <@2>", text)
+        self.assertIn("- **First Crafter** · <@1> - 300 skill, 3 recipes", text)
+        self.assertIn("- **Third Crafter** · <@3> - 350 skill, 2 recipes", text)
+        self.assertIn("- **Second Crafter** · <@2> - 325 skill, 1 recipe", text)
         self.assertLess(text.index("**First Crafter**"), text.index("**Third Crafter**"))
         self.assertLess(text.index("**Third Crafter**"), text.index("**Second Crafter**"))
         self.assertNotIn("**Fourth Crafter**", text)
         self.assertNotIn("Artisan recipe", text)
 
-    def test_unverified_and_zero_recipe_crafters_have_no_visible_counts(self):
+    def test_unverified_and_zero_recipe_crafters_have_distinct_counts(self):
         sample = [
             {"name": "WoWSims-only", "skill": 350, "discord_id": 1,
              "recipe_count": -1, "artisan_count": None},
@@ -121,10 +121,10 @@ class ProfessionsV2Tests(unittest.TestCase):
         board = p.ProfessionsV2({"Blacksmithing": sample},
                                 SimpleNamespace(emojis=[]))
         contents = self.content(board)
-        self.assertIn("**WoWSims-only** · <@1>", contents)
-        self.assertIn("**Verified zero** · <@2>", contents)
+        self.assertIn("- **WoWSims-only** · <@1> - 350 skill, recipes unverified", contents)
+        self.assertIn("- **Verified zero** · <@2> - 300 skill, 0 recipes", contents)
         self.assertNotIn("Artisan recipe", contents)
-        self.assertNotIn("recipes unverified", contents)
+        self.assertNotIn("350 skill, 0 recipes", contents)
 
     def test_only_three_distinct_registered_discord_members(self):
         candidates = [
@@ -240,7 +240,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         )
         self.assertIn("Primary professions", contents)
         self.assertIn("Gathering", contents)
-        self.assertIn("Targeted Recipes", contents)
+        self.assertIn("Requested recipes with no guild crafter:", contents)
         self.assertNotIn("New recipes", contents)
         # The example moved into the header Section.
         self.assertNotIn("Ask Ogre", contents)
@@ -261,12 +261,12 @@ class ProfessionsV2Tests(unittest.TestCase):
     def test_new_recipe_feed_is_gone_and_targeted_heading_exists(self):
         view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]))
         contents = self.content(view)
-        self.assertIn("Targeted Recipes", contents)
+        self.assertIn("Requested recipes with no guild crafter:", contents)
         self.assertNotIn("New recipes", contents)
         self.assertNotIn("Newly learned Artisan recipes", contents)
         self.assertIn("Ogre's still checking the recipe book", contents)
 
-    def test_wanted_twenty_items_render_with_wowhead_links_and_no_twenty_first(self):
+    def test_wanted_ten_items_render_with_wowhead_links_and_no_eleventh(self):
         from urllib.parse import quote
         wanted = [
             {"name": f"Wanted Pattern {i}", "requesters": 2 if i == 1 else 0}
@@ -274,14 +274,15 @@ class ProfessionsV2Tests(unittest.TestCase):
         ]
         view = p.ProfessionsV2({}, SimpleNamespace(emojis=[]), wanted=wanted)
         contents = self.content(view)
-        self.assertIn("### Targeted Recipes", contents)
-        for i in range(1, 21):
+        self.assertIn("### Requested recipes with no guild crafter:", contents)
+        for i in range(1, 11):
             self.assertIn(f"Wanted Pattern {i}", contents)
             self.assertIn(
                 "https://www.wowhead.com/forever/search?q="
                 + quote(f"Wanted Pattern {i}", safe=""), contents,
             )
-        self.assertNotIn("Wanted Pattern 21", contents)
+        self.assertNotIn("Wanted Pattern 11", contents)
+        self.assertNotIn("Guild requests first", contents)
         self.assertIn("2 asking", contents)
         self.assertLessEqual(view.content_length(), 4000)
 
@@ -308,7 +309,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         self.assertNotIn("Skinner · 300 skill", contents)
         self.assertNotIn("New recipes", contents)
 
-    def test_twenty_targets_are_prioritised_when_crafters_fill_the_board(self):
+    def test_ten_linked_targets_and_crafters_fit_the_board(self):
         grouped = {
             profession: [{
                 "name": f"{profession} Character With Long Player Name {i}",
@@ -326,7 +327,7 @@ class ProfessionsV2Tests(unittest.TestCase):
             grouped, SimpleNamespace(emojis=[]), wanted=wanted,
         )
         contents = self.content(view)
-        self.assertIn("Enchant Weapon - Sought After Raid Recipe Number 20",
+        self.assertIn("Enchant Weapon - Sought After Raid Recipe Number 10",
                       contents)
         self.assertIn("### Primary professions", contents)
         self.assertIn("### Gathering", contents)
@@ -340,7 +341,7 @@ class ProfessionsV2Tests(unittest.TestCase):
         guild = SimpleNamespace(emojis=[TestEmoji()])
         view = p.ProfessionsV2({}, guild)
         contents = self.content(view)
-        self.assertIn("### <:updates_note:123456> Targeted Recipes",
+        self.assertIn("### <:updates_note:123456> Requested recipes with no guild crafter:",
                       contents)
         self.assertNotIn("New recipes", contents)
 
