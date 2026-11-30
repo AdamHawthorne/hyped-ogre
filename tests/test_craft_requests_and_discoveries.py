@@ -95,7 +95,7 @@ class CraftRequestTests(unittest.TestCase):
                          ["New 300 Recipe"])
         # Discovery history remains queryable, but the public V2 board
         # now reserves its space for targeted recipes.
-        view = board.ProfessionsV2({}, wanted=[
+        view = board.RequestedRecipesV2([
             {"name": "Flask of the Titans", "requesters": 0}
         ])
         text = "\n".join(
