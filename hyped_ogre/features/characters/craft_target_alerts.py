@@ -1,7 +1,7 @@
 """One-time announcements for newly learned recipes on Ogre's targeted list.
 
 Use Blizzard known_recipes deltas only, never initial character imports.
-Watch the public 20-target selection across refreshes; queue events before
+Watch the public target selection and all explicitly requested recipes; queue events before
 changing that selection so confirmation removes the recipe without losing
 the announcement. All state is durable in Ogre's existing SQLite database.
 """
@@ -48,8 +48,8 @@ def _connect(path):
 def sync_targets(path, targeted, *, now=None, limit=5):
     """Queue newly learned watched recipes; then update the watch selection.
 
-    A first scan establishes a baseline and never sends historical discovery
-    records. An event is queued before a confirmed owner removes the target
+    A first scan establishes a baseline for curated targets. Explicit requests
+    can recover verified discoveries after the request timestamp. An event is queued before a confirmed owner removes the target
     from the published list. Repeated scans cannot queue it twice.
     """
     stamp = int(time.time() if now is None else now)
@@ -67,7 +67,7 @@ def sync_targets(path, targeted, *, now=None, limit=5):
                    COALESCE(c.name,m.name) AS character_name,
                    r.name AS recipe_name
             FROM craft_discoveries d
-            JOIN craft_target_watch w ON w.recipe_id=d.recipe_id
+            LEFT JOIN craft_target_watch w ON w.recipe_id=d.recipe_id
             JOIN craft_known k ON k.character_id=d.character_id
                 AND k.profession=d.profession AND k.recipe_id=d.recipe_id
             JOIN craft_catalog r ON r.recipe_id=d.recipe_id
@@ -76,7 +76,12 @@ def sync_targets(path, targeted, *, now=None, limit=5):
                 ON h.character_id=c.character_id
             LEFT JOIN craft_guild_members m
                 ON d.character_id=-m.blizzard_id
-            WHERE d.detected_at > w.watched_at AND """ + VISIBLE + """
+            WHERE (d.detected_at > w.watched_at OR EXISTS (
+                SELECT 1 FROM craft_desires request
+                LEFT JOIN craft_desire_links link ON link.request_id=request.request_id
+                WHERE COALESCE(link.recipe_id,request.recipe_id)=d.recipe_id
+                  AND request.requested_at <= d.detected_at
+            )) AND """ + VISIBLE + """
             ORDER BY d.detected_at,d.character_id,d.recipe_id
             """
         ).fetchall()
@@ -100,7 +105,8 @@ def sync_targets(path, targeted, *, now=None, limit=5):
                  row["character_name"],row["recipe_name"],row["detected_at"]),
             )
         # Retain watches across normal refreshes, but stop watching recipes
-        # that are no longer in the actual public top twenty.
+        # that are no longer in the public selection. Explicit requests remain
+        # eligible independently through their durable request records.
         if current:
             con.execute(
                 "DELETE FROM craft_target_watch WHERE recipe_id NOT IN ("
