@@ -103,6 +103,43 @@ class TargetAlertsTests(unittest.TestCase):
             announced_at=1450,
         ))
 
+    def test_requested_low_skill_recipe_alert_outside_display_and_before_next_sync(self):
+        crafting.save_catalog(self.path, [
+            {"id": 91950, "name": "Enchant Shield - Lesser Block",
+             "profession": "Enchanting", "skill_required": 195},
+        ])
+        def profile(learned):
+            return {"primaries": [{
+                "profession": {"name": "Enchanting"}, "skill_points": 195,
+                "known_recipes": [{"id": 91950, "name": "Enchant Shield - Lesser Block"}]
+                    if learned else [],
+            }], "secondaries": []}
+        crafting.save_profile(self.path, 1, profile(False), observed_at=1000)
+        craft_target_alerts.sync_targets(self.path, [], now=1000)
+        crafting.store_desire(self.path, request_id=1, guild_id=1, user_id=100,
+                             term="lesser block", recipe_ids=[91950], requested_at=1050)
+        crafting.save_profile(self.path, 1, profile(True), observed_at=1100)
+        self.assertNotIn(91950, [i for r in self.targeted() for i in r["recipe_ids"]])
+        events = craft_target_alerts.sync_targets(self.path, [], now=1200)
+        self.assertEqual([e["recipe_id"] for e in events], [91950])
+        craft_target_alerts.mark_announced(
+            self.path, character_id=1, profession="Enchanting", recipe_id=91950,
+            announced_at=1250)
+        self.assertEqual(craft_target_alerts.sync_targets(self.path, [], now=1300), [])
+
+    def test_request_after_discovery_does_not_announce_old_recipe(self):
+        crafting.save_profile(self.path, 1, self.profile(), observed_at=1000)
+        crafting.save_profile(self.path, 1, self.profile((91200,)), observed_at=1100)
+        crafting.store_desire(self.path, request_id=1, guild_id=1, user_id=100,
+                             term="flask", recipe_id=91200, requested_at=1150)
+        self.assertEqual(craft_target_alerts.sync_targets(self.path, [], now=1200), [])
+
+    def test_requested_first_import_is_not_announced(self):
+        crafting.store_desire(self.path, request_id=1, guild_id=1, user_id=100,
+                             term="flask", recipe_id=91200, requested_at=1000)
+        crafting.save_profile(self.path, 1, self.profile((91200,)), observed_at=1100)
+        self.assertEqual(craft_target_alerts.sync_targets(self.path, [], now=1200), [])
+
     def test_first_profile_import_is_not_a_new_recipe_alert(self):
         original = self.targeted()
         craft_target_alerts.sync_targets(self.path, original, now=1000)
