@@ -16,6 +16,56 @@ LOG = logging.getLogger(__name__)
 CHANNEL_ID = 1564086170315395164
 
 
+def summary_view(event):
+    marker = f"Raid #{event['raid_id']} · Sign-up summary"
+    rows = event["rows"]
+    available = [r for r in rows if r["status"] == "Available"]
+    absent = [r for r in rows if r["status"] != "Available"]
+    def esc(value):
+        return discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
+    header = f"## {marker}\n**{esc(event['title'])}** · {esc(event['raid_at'])}"
+    if event.get("panel_channel_id") and event.get("panel_message_id"):
+        header += (f"\n[Open raid](https://discord.com/channels/{GUILD_ID}/"
+                   f"{event['panel_channel_id']}/{event['panel_message_id']})")
+    def render(group, label, note_limit):
+        lines = [f"### {label} ({len(group)})"]
+        for row in group:
+            character = esc(row["character_name"] or "No registered character")
+            line = f"- <@{row['discord_id']}> · **{character}**"
+            notes = []
+            for key, prefix in (("signup_note", "Sign-up"), ("absence_note", "Absence")):
+                if row[key]:
+                    value = esc(" ".join(row[key].split()))
+                    notes.append(f"{prefix}: {value[:note_limit]}" +
+                                 ("…" if len(value) > note_limit else ""))
+            if notes:
+                line += "\n  " + " · ".join(notes)
+            lines.append(line)
+        return "\n".join(lines)
+    for limit in (500, 250, 120, 60, 20, 0):
+        blocks = [header, render(available, "Attending", limit),
+                  render(absent, "Absent / unavailable", limit)]
+        if sum(map(len, blocks)) <= 3900:
+            break
+    else:
+        raise ValueError("Raid summary exceeds Discord message limit")
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.Container(
+        *(discord.ui.TextDisplay(block) for block in blocks),
+        accent_color=0xB84A3A))
+    return view
+
+
+def summary_marker(message):
+    for container in getattr(message, "components", ()):
+        for item in getattr(container, "children", ()):
+            content = getattr(item, "content", "") or ""
+            first = content.split("\n", 1)[0]
+            if first.startswith("## Raid #") and first.endswith(" · Sign-up summary"):
+                return first[3:]
+    return None
+
+
 class RaidNotifications(commands.Cog):
     def __init__(self, bot):
         self.bot, self.lock = bot, asyncio.Lock()
@@ -46,8 +96,6 @@ class RaidNotifications(commands.Cog):
         from cogs import raid_signup as raid
         async with self.lock:
             events = await asyncio.to_thread(self.read_pending)
-            if not events:
-                return 0
             channel = self.bot.get_channel(CHANNEL_ID) or await self.bot.fetch_channel(CHANNEL_ID)
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
                 raise ValueError("Leadership notification channel is not in Hyped.")
@@ -67,6 +115,10 @@ class RaidNotifications(commands.Cog):
             if not all(getattr(permissions, p) for p in (
                     "view_channel", "send_messages", "read_message_history", "embed_links")):
                 raise ValueError("Leadership alerts need View, Send, History and Embed Links.")
+            await self.refresh_summaries(channel, raid, events)
+            events = [e for e in events if e.get("scope") == "character"]
+            if not events:
+                return 0
             if not leader.mentionable and not permissions.mention_everyone:
                 raise ValueError("Ogre cannot ping the Leadership role in this channel.")
             recent = {}
@@ -117,6 +169,68 @@ class RaidNotifications(commands.Cog):
                 recent[marker] = message.id
                 count += 1
             return count
+
+    async def refresh_summaries(self, channel, raid, events):
+        def snapshot():
+            with raid.database(raid.RAID_DB) as con:
+                return activity.summaries(con), activity.summary_ids(con)
+        def save(raid_id, message_id):
+            with raid.database(raid.RAID_DB) as con:
+                activity.save_summary(con, raid_id, message_id)
+        def forget(raid_id):
+            with raid.database(raid.RAID_DB) as con:
+                activity.forget_summary(con, raid_id)
+        active, saved = await asyncio.to_thread(snapshot)
+        active_ids = {r["raid_id"] for r in active}
+        recent = {}
+        async for message in channel.history(limit=100):
+            if message.author.id == self.bot.user.id:
+                marker = summary_marker(message)
+                if marker:
+                    recent[marker] = message
+        for event in active:
+            ident = event["raid_id"]
+            marker = f"Raid #{ident} · Sign-up summary"
+            prior = None
+            if ident in saved:
+                try:
+                    prior = await channel.fetch_message(saved[ident])
+                except discord.NotFound:
+                    pass
+                if prior and (prior.author.id != self.bot.user.id
+                              or summary_marker(prior) != marker):
+                    raise ValueError("Saved raid summary is not Ogre's message")
+            prior = prior or recent.get(marker)
+            view = summary_view(event)
+            if prior:
+                old = [getattr(x, "content", None) for c in prior.components
+                       for x in getattr(c, "children", ())]
+                new = [getattr(x, "content", None) for c in view.children
+                       for x in c.children]
+                if old != new:
+                    await prior.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                prior = await channel.send(view=view,
+                    allowed_mentions=discord.AllowedMentions.none())
+            if saved.get(ident) != prior.id:
+                await asyncio.to_thread(save, ident, prior.id)
+            for item in events:
+                if item.get("scope") == "raid" and item["raid_id"] == ident:
+                    await asyncio.to_thread(self.record, item["event_id"], prior.id)
+        for ident, message_id in saved.items():
+            if ident in active_ids:
+                continue
+            try:
+                message = await channel.fetch_message(message_id)
+                if (message.author.id == self.bot.user.id and
+                    summary_marker(message) == f"Raid #{ident} · Sign-up summary"):
+                    await message.delete()
+            except discord.NotFound:
+                pass
+            await asyncio.to_thread(forget, ident)
+        for item in events:
+            if item.get("scope") == "raid" and item["raid_id"] not in active_ids:
+                await asyncio.to_thread(self.record, item["event_id"], 0)
 
     @commands.Cog.listener()
     async def on_raid_activity_changed(self, guild_id):
