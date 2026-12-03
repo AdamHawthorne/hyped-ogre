@@ -47,6 +47,9 @@ async def run():
                     row = db.execute("SELECT next_page,done FROM forever_news WHERE key=?", (item.key,)).fetchone()
                     if row == (0, 1):
                         item = replace(item, key=f"backfill:{day}:{item.key}")
+                    if item.url in {"https://eu.forums.blizzard.com/en/wow/t/647931/1",
+                                    "https://us.forums.blizzard.com/en/wow/t/2437758/1"}:
+                        item = replace(item, body="Blizzard shared Episode 9 of the WoW: Forever Podcast, Get Ready for Raiding, featuring Joardee. [Watch the episode on YouTube](https://www.youtube.com/watch?v=dHjbjHEVsCQ).")
                     try:
                         await cog.publish(db, session, channel, item)
                     except ValueError as exc:
