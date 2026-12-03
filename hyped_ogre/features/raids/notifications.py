@@ -42,9 +42,17 @@ def summary_view(event):
                 line += "\n  " + " · ".join(notes)
             lines.append(line)
         return "\n".join(lines)
+    from .schedule import signup_role_group
+    counts = dict.fromkeys(("Tanks", "Healers", "Melee", "Ranged"), 0)
+    for row in available:
+        counts[signup_role_group(row["class_name"], row["spec"], row["role"])] += 1
+    attendance = (f"### Attending ({len(available)})\n"
+                  + " · ".join(f"{label}: {count}" for label, count in counts.items()))
+    noted = [row for row in available if row["signup_note"] or row["absence_note"]]
     for limit in (500, 250, 120, 60, 20, 0):
-        blocks = [header, render(available, "Attending", limit),
-                  render(absent, "Absent / unavailable", limit)]
+        blocks = [header, attendance, render(absent, "Absent / unavailable", limit)]
+        if noted:
+            blocks.append(render(noted, "Sign-up notes", limit))
         if sum(map(len, blocks)) <= 3900:
             break
     else:
