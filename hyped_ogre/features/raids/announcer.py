@@ -284,6 +284,12 @@ async def refresh(bot, path, raid_id, guild_id):
             content=content, embeds=embeds,
             allowed_mentions=discord.AllowedMentions.none(),
         )
+    # Keep the seed reaction until two rostered players have acknowledged.
+    # Remove only Ogre's own reaction, never any player's reaction.
+    if len(entries) - len(waiting) >= 2 and bot.user is not None:
+        if any(str(r.emoji) == store.ACK_EMOJI and r.me
+               for r in getattr(message, "reactions", ())):
+            await message.remove_reaction(store.ACK_EMOJI, bot.user)
     # Keep the Sheet tick in the same retry boundary as the public message.
     # A configured but temporarily unavailable Sheet leaves needs_refresh set.
     await asyncio.to_thread(raid_sheets_v3.sync_acknowledgements, path, raid_id)
