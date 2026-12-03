@@ -27,9 +27,14 @@ def fly(*args, json_output=False):
     if json_output:
         command.append("--json")
     # Consume all output; early-closing grep pipes previously caused exit 141.
-    result = subprocess.run(
-        command, check=True, capture_output=True, text=True, timeout=90
-    )
+    try:
+        result = subprocess.run(
+            command, check=True, capture_output=True, text=True, timeout=90
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.stderr:
+            print(exc.stderr.strip(), file=sys.stderr)
+        raise
     return json.loads(result.stdout) if json_output else result.stdout
 
 
