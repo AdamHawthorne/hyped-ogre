@@ -1,0 +1,37 @@
+import sqlite3
+import unittest
+from hyped_ogre.features.raids import activity, notifications
+
+
+class RaidSummaryTests(unittest.TestCase):
+    def test_current_responses_and_archive_filter(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.executescript("""
+            CREATE TABLE raids(raid_id,title,raid_at,panel_channel_id,panel_message_id,archived_at);
+            CREATE TABLE characters(character_id,discord_id,name,is_main);
+            CREATE TABLE signups(raid_id,discord_id,character_id,availability,note);
+            CREATE TABLE raid_absences(raid_id,discord_id,note);
+            INSERT INTO raids VALUES(1,'Hyjal','2026-12-09',10,20,NULL);
+            INSERT INTO raids VALUES(2,'Old','2026-11-29',10,21,'done');
+            INSERT INTO characters VALUES(1,101,'Main',1),(2,101,'Alt',0),(3,102,'Other',1);
+            INSERT INTO signups VALUES(1,101,2,'Available','Ready');
+            INSERT INTO raid_absences VALUES(1,102,'Working'),(1,103,'Away');
+        """)
+        raids = activity.summaries(con)
+        self.assertEqual(len(raids), 1)
+        rows = {r["discord_id"]: r for r in raids[0]["rows"]}
+        self.assertEqual(rows[101]["character_name"], "Alt")
+        self.assertEqual(rows[102]["character_name"], "Other")
+        self.assertIsNone(rows[103]["character_name"])
+        self.assertEqual(rows[102]["status"], "Absent")
+        view = notifications.summary_view(raids[0])
+        content = "\n".join(x.content for c in view.children for x in c.children)
+        for value in ("<@101>", "<@102>", "<@103>", "Alt", "Other", "Ready", "Working", "Away"):
+            self.assertIn(value, content)
+        self.assertLessEqual(view.content_length(), 4000)
+        self.assertEqual(activity.summary_ids(con), {})
+        activity.save_summary(con, 1, 99)
+        self.assertEqual(activity.summary_ids(con), {1: 99})
+        activity.forget_summary(con, 1)
+        self.assertEqual(activity.summary_ids(con), {})
