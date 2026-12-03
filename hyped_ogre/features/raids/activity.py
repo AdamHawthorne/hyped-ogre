@@ -35,6 +35,9 @@ def summaries(con):
                        ORDER BY m.character_id LIMIT 1)) AS character_name,
                    CASE WHEN a.discord_id IS NOT NULL THEN 'Absent'
                         ELSE COALESCE(s.availability,'Absent') END AS status,
+                   COALESCE(c.class_name,'') AS class_name,
+                   COALESCE(c.spec,'') AS spec,
+                   COALESCE(c.role,'') AS role,
                    COALESCE(s.note,'') AS signup_note,
                    COALESCE(a.note,'') AS absence_note
             FROM (SELECT discord_id FROM signups WHERE raid_id=?
