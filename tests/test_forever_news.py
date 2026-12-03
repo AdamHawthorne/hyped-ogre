@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-from hyped_ogre.features.forever.news import Story, ForeverNews, WOWHEAD, stories, forum_stories
+from hyped_ogre.features.forever.news import Story, ForeverNews, WOWHEAD, stories, forum_stories, story_embed
 
 
 class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
@@ -31,10 +31,10 @@ class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(s.key, s.body) for s in result],
                          [("https://eu.forums.blizzard.com/en/wow/t/123/4", "Updated")])
 
-    async def test_delivery_resumes_after_second_page_fails(self):
+    async def test_long_story_retries_as_one_embed(self):
         cog = ForeverNews(None)
         channel = AsyncMock()
-        channel.send.side_effect = [None, RuntimeError("unavailable")]
+        channel.send.side_effect = RuntimeError("unavailable")
         story = Story("id", "Raid changes", "https://www.wowhead.com/news=123",
                       datetime.now(timezone.utc), "Wowhead", "a" * 3700 + "\n" + "b" * 800, "")
         with sqlite3.connect(":memory:") as db:
@@ -46,5 +46,12 @@ class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
             await cog.publish(db, None, channel, story)
             channel.send.assert_awaited_once()
             embed = channel.send.await_args.kwargs["embed"]
-            self.assertEqual(embed.description, "b" * 800)
-            self.assertIn("2/2", embed.footer.text)
+            self.assertLessEqual(len(embed.description), 700)
+            self.assertEqual(embed.footer.text, "Wowhead")
+
+    def test_lockout_summary_keeps_eu_time_and_drops_attunement_guide(self):
+        story = Story("id", "Weekly lockouts confirmed", "https://www.wowhead.com/news=123",
+                      datetime.now(timezone.utc), "Wowhead", "", "", "Raids reset weekly.")
+        body = "Region\nEurope\nWednesdays at 04:00 GMT\nGet Attuned to Onyxia"
+        self.assertEqual(story_embed(story, body).description,
+                         "Raids reset weekly.\n\n**EU reset** · Wednesdays at 04:00 GMT")
