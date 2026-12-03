@@ -1,10 +1,12 @@
 """Publish Forever gameplay news from the publishers' feeds."""
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +25,11 @@ WOWHEAD = "https://www.wowhead.com/news/rss/forever"
 PROMO = re.compile(r"sponsored|affiliate|promo code|paid partnership|giveaway|black friday|celebration pass|shop now", re.I)
 MIXED = re.compile(r"wow weekly|midnight|trading post|the war within", re.I)
 GAMEPLAY = re.compile(r"raid|dungeon|quest|reputation|profession|craft|attune|boss|loot|class|talent|pvp|battleground|alterac|darkmoon|biome|unlock|release|launch|gear|season|event", re.I)
+ANNOUNCEMENT = re.compile(r"announc|patch|hotfix|blue post|maintenance|downtime|opens? on|coming|goes live", re.I)
+FORUM_FEEDS = {
+    "https://us.forums.blizzard.com/en/wow/posts.json": 347,
+    "https://eu.forums.blizzard.com/en/wow/posts.json": 360,
+}
 FORUMS = {"eu.forums.blizzard.com", "us.forums.blizzard.com"}
 DATE = re.compile(r"^(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$")
 
@@ -80,6 +87,23 @@ class Story:
     image: str
 
 
+def forum_stories(payload, feed):
+    result = []
+    for post in json.loads(payload)["latest_posts"]:
+        if not post.get("staff") or post.get("category_id") != FORUM_FEEDS[feed]:
+            continue
+        if post.get("hidden") or post.get("deleted_at"):
+            continue
+        title = post["topic_title"]
+        if MIXED.search(title) or PROMO.search(title):
+            continue
+        url = f"{feed.rsplit('/', 1)[0]}/t/{int(post['topic_id'])}/{int(post['post_number'])}"
+        source = "Blizzard hotfixes" if "hotfix" in title.lower() else "Blizzard blue post"
+        body = "" if post.get("truncated") else clean(post["cooked"])
+        result.append(Story(url, title, url, datetime.fromisoformat(post["created_at"]), source, body, ""))
+    return sorted(result, key=lambda story: story.published)
+
+
 def stories(xml, feed):
     channel = ET.fromstring(xml).find("channel")
     if channel is None or channel.find("item") is None:
@@ -97,7 +121,7 @@ def stories(xml, feed):
                 continue
             if "forever" not in {c.text.lower() for c in item.findall("category") if c.text}:
                 continue
-            if not GAMEPLAY.search(title) or re.search(r"hotfix|patch notes|blue post", title, re.I):
+            if not (GAMEPLAY.search(title) or ANNOUNCEMENT.search(title)):
                 continue
             source = "Wowhead"
             body = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or item.findtext("description", "")
@@ -133,7 +157,7 @@ async def read(session, url):
 
 
 async def article(session, story):
-    if story.source == "Wowhead":
+    if story.body or story.source == "Wowhead":
         return story.body
     if urlsplit(story.url).netloc in FORUMS:
         topic = json.loads(await read(session, story.url + ".json"))
@@ -162,6 +186,9 @@ def pages(body):
 class ForeverNews(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.next_fetch = {}
+        self.validators = {}
+        self.delivery = asyncio.Lock()
         self.channel_id = int(os.getenv("FOREVER_NEWS_CHANNEL_ID") or 0)
         self.db_path = os.getenv("DB_PATH", "bot.db")
 
@@ -172,29 +199,71 @@ class ForeverNews(commands.Cog):
     async def cog_unload(self):
         self.poll.cancel()
 
-    @tasks.loop(minutes=10)
+    @tasks.loop(seconds=30)
     async def poll(self):
         channel = self.bot.get_channel(self.channel_id)
         if channel is None:
             LOG.warning("Forever news channel %s unavailable", self.channel_id)
             return
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
             with closing(sqlite3.connect(self.db_path)) as db:
                 db.execute("CREATE TABLE IF NOT EXISTS forever_news (key TEXT PRIMARY KEY, next_page INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
-                for feed in (BLUE, WOWHEAD):
-                    try:
-                        items = stories(await read(session, feed), feed)
-                        if not db.execute("SELECT 1 FROM forever_news WHERE key=?", (feed,)).fetchone():
+                await asyncio.gather(*(self.check_feed(db, session, channel, feed)
+                                       for feed in (*FORUM_FEEDS, WOWHEAD, BLUE)))
+
+    async def check_feed(self, db, session, channel, feed):
+        now = time.monotonic()
+        if now < self.next_fetch.get(feed, 0):
+            return
+        if feed == BLUE:
+            self.next_fetch[feed] = now + 600
+        try:
+            async with session.get(feed, headers=self.validators.get(feed, {})) as response:
+                if response.status == 304:
+                    return
+                if response.status in (429, 503):
+                    retry = response.headers.get("Retry-After", "")
+                    if retry.isdigit():
+                        delay = int(retry)
+                    else:
+                        delay = max(60, parsedate_to_datetime(retry).timestamp() - time.time()) if retry else 60
+                    self.next_fetch[feed] = now + max(delay, 30)
+                    return
+                response.raise_for_status()
+                payload = await response.text()
+                validators = {request: response.headers[header] for request, header in
+                              (("If-None-Match", "ETag"), ("If-Modified-Since", "Last-Modified"))
+                              if header in response.headers}
+            items = forum_stories(payload, feed) if feed in FORUM_FEEDS else stories(payload, feed)
+            async with self.delivery:
+                if not db.execute("SELECT 1 FROM forever_news WHERE key=?", (feed,)).fetchone():
+                    with db:
+                        db.executemany("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", [(feed,)] + [(s.key,) for s in items])
+                    if feed == WOWHEAD:
+                        with db:
+                            db.execute("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", (feed + "#announcements",))
+                else:
+                    if feed == WOWHEAD:
+                        # Seed previously excluded announcement types once when upgrading.
+                        marker = feed + "#announcements"
+                        if not db.execute("SELECT 1 FROM forever_news WHERE key=?", (marker,)).fetchone():
                             with db:
-                                db.executemany("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", [(feed,)] + [(s.key,) for s in items])
-                            continue
-                        for story in items:
-                            try:
-                                await self.publish(db, session, channel, story)
-                            except Exception:
-                                LOG.exception("Forever news delivery failed for %s", story.url)
-                    except Exception:
-                        LOG.exception("Forever news poll failed for %s", feed)
+                                old = [(s.key,) for s in items if not GAMEPLAY.search(s.title)
+                                       or re.search(r"hotfix|patch notes|blue post", s.title, re.I)]
+                                db.executemany("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", old + [(marker,)])
+                    delivered = True
+                    for story in items:
+                        try:
+                            await self.publish(db, session, channel, story)
+                        except Exception:
+                            delivered = False
+                            LOG.exception("Forever news delivery failed for %s", story.url)
+                    if not delivered:
+                        self.validators.pop(feed, None)
+                        return
+            self.validators[feed] = validators
+        except Exception:
+            LOG.exception("Forever news poll failed for %s", feed)
 
     @poll.before_loop
     async def wait_ready(self):
