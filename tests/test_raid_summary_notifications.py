@@ -9,13 +9,13 @@ class RaidSummaryTests(unittest.TestCase):
         self.addCleanup(con.close)
         con.executescript("""
             CREATE TABLE raids(raid_id,title,raid_at,panel_channel_id,panel_message_id,archived_at);
-            CREATE TABLE characters(character_id,discord_id,name,is_main);
+            CREATE TABLE characters(character_id,discord_id,name,is_main,class_name,spec,role);
             CREATE TABLE signups(raid_id,discord_id,character_id,availability,note);
             CREATE TABLE raid_absences(raid_id,discord_id,note);
             INSERT INTO raids VALUES(1,'Hyjal','2026-12-09',10,20,NULL);
             INSERT INTO raids VALUES(2,'Old','2026-11-29',10,21,'done');
-            INSERT INTO characters VALUES(1,101,'Main',1),(2,101,'Alt',0),(3,102,'Other',1);
-            INSERT INTO signups VALUES(1,101,2,'Available','Ready');
+            INSERT INTO characters VALUES(1,101,'Main',1,'Warrior','Fury','DPS'),(2,101,'Alt',0,'Warrior','Protection','Tank'),(3,102,'Other',1,'Priest','Holy','Healer'),(4,104,'Quiet Player',1,'Hunter','Survival','DPS');
+            INSERT INTO signups VALUES(1,101,2,'Available','Ready'),(1,104,4,'Available','');
             INSERT INTO raid_absences VALUES(1,102,'Working'),(1,103,'Away');
         """)
         raids = activity.summaries(con)
@@ -29,6 +29,11 @@ class RaidSummaryTests(unittest.TestCase):
         content = "\n".join(x.content for c in view.children for x in c.children)
         for value in ("<@101>", "<@102>", "<@103>", "Alt", "Other", "Ready", "Working", "Away"):
             self.assertIn(value, content)
+        self.assertIn('Attending (2)', content)
+        self.assertIn('Tanks: 1 · Healers: 0 · Melee: 1 · Ranged: 0', content)
+        self.assertIn('Sign-up notes (1)', content)
+        self.assertNotIn('<@104>', content)
+        self.assertNotIn('Quiet Player', content)
         self.assertLessEqual(view.content_length(), 4000)
         self.assertEqual(activity.summary_ids(con), {})
         activity.save_summary(con, 1, 99)
