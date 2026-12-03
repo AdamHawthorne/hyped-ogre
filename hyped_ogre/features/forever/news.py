@@ -85,6 +85,7 @@ class Story:
     source: str
     body: str
     image: str
+    summary: str = ""
 
 
 def forum_stories(payload, feed):
@@ -116,6 +117,7 @@ def stories(xml, feed):
         if link.scheme != "https" or PROMO.search(title) or MIXED.search(title):
             continue
         source, body, image, key = "Blizzard blue post", "", "", url
+        summary = ""
         if feed == WOWHEAD:
             if link.netloc != "www.wowhead.com" or not re.fullmatch(r"/news(?:=|/)[\w/-]+", link.path):
                 continue
@@ -127,6 +129,7 @@ def stories(xml, feed):
             body = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or item.findtext("description", "")
             if PROMO.search(body):
                 continue
+            summary = clean(item.findtext("description", ""))
             body = clean(body)
             media = item.find("{http://search.yahoo.com/mrss/}content")
             if media is not None:
@@ -146,7 +149,7 @@ def stories(xml, feed):
             key = url + "#" + title
         else:
             continue
-        result.append(Story(key, title, url, parsedate_to_datetime(item.findtext("pubDate")), source, body, image))
+        result.append(Story(key, title, url, parsedate_to_datetime(item.findtext("pubDate")), source, body, image, summary))
     return sorted(result, key=lambda s: s.published)
 
 
@@ -169,18 +172,46 @@ async def article(session, story):
     return clean(await read(session, story.url), blog=True)
 
 
-def pages(body):
-    result = []
-    while len(body) > 3800:
-        cut = body.rfind("\n", 0, 3801)
-        if cut < 1:
-            cut = body.rfind(" ", 0, 3801)
-        cut = cut if cut > 0 else 3800
-        result.append(body[:cut])
-        body = body[cut:].lstrip()
-    if body:
-        result.append(body)
-    return result
+def story_embed(story, body):
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    title = story.title
+    if story.source == "Blizzard hotfixes" and lines and DATE.fullmatch(lines[0]):
+        title = "WoW: Forever Hotfixes · " + lines.pop(0)
+    if story.summary:
+        description = " ".join(story.summary.split())
+    else:
+        # Keep short section headings with the first change they describe.
+        blocks = []
+        heading = ""
+        for line in lines:
+            if len(line) <= 50 and not line.endswith((".", "!", "?")) and not line.startswith("•"):
+                heading = line
+                continue
+            blocks.append(f"**{heading}**\n{line}" if heading else line)
+            heading = ""
+            if len(blocks) == 3:
+                break
+        description = "\n\n".join(blocks) or " ".join(lines) or title
+    # Region tables in the feed flatten to one label/value per line.
+    if re.search(r"lockout|reset", title, re.I):
+        match = re.search(r"^Europe\s*\n((?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)days? at [^\n]{1,40})$", body, re.M)
+        if match and match[1] not in description:
+            description += "\n\n**EU reset** · " + match[1]
+    if len(description) > 700:
+        end = max(description.rfind(mark, 0, 700) for mark in (". ", "! ", "? ", ".\n"))
+        if end >= 120:
+            description = description[:end + 1]
+        else:
+            cut = description.rfind(" ", 0, 700)
+            description = description[:cut if cut > 0 else 699].rstrip() + "…"
+    embed = discord.Embed(title=title[:256], url=story.url, description=description,
+                          colour=0xc69b55 if story.source == "Wowhead" else 0x479ee8,
+                          timestamp=story.published)
+    embed.set_author(name="Hyped Ogre • Forever News")
+    embed.set_footer(text=story.source)
+    if story.image:
+        embed.set_thumbnail(url=story.image)
+    return embed
 
 
 class ForeverNews(commands.Cog):
@@ -283,26 +314,10 @@ class ForeverNews(commands.Cog):
             if db.execute("SELECT 1 FROM forever_news WHERE key=? AND done=1", (digest,)).fetchone():
                 db.execute("UPDATE forever_news SET done=1 WHERE key=?", (story.key,))
                 return
-        parts = pages(body)
-        title = story.title
-        if story.source == "Blizzard hotfixes" and DATE.fullmatch(body.splitlines()[0]):
-            title = "WoW: Forever Hotfixes · " + body.splitlines()[0]
-        for idx in range(row[0] if row else 0, len(parts)):
-            embed = discord.Embed(title=title[:256], url=story.url, description=parts[idx],
-                                  colour=0xc69b55 if story.source == "Wowhead" else 0x479ee8,
-                                  timestamp=story.published)
-            embed.set_author(name="Hyped Ogre • Forever News")
-            footer = story.source
-            if len(parts) > 1:
-                footer += f"  •  {idx + 1}/{len(parts)}"
-            embed.set_footer(text=footer)
-            if idx == 0 and story.image:
-                embed.set_thumbnail(url=story.image)
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-            with db:
-                db.execute("UPDATE forever_news SET next_page=? WHERE key=?", (idx + 1, story.key))
+        if not row or row[0] == 0:
+            await channel.send(embed=story_embed(story, body), allowed_mentions=discord.AllowedMentions.none())
         with db:
-            db.execute("UPDATE forever_news SET done=1 WHERE key=?", (story.key,))
+            db.execute("UPDATE forever_news SET next_page=MAX(next_page,1),done=1 WHERE key=?", (story.key,))
             db.execute("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", (digest,))
 
 
