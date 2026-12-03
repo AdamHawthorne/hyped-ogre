@@ -607,6 +607,7 @@ class RosterNotificationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / 'raid.db')
             raid.create_schema(path)
+            schedule.ensure_raid_fields(path)
             availability.save(path, 42, 'Until December', 'Family commitment')
             leader = MagicMock(spec=discord.Role)
             leader.id, leader.mentionable = LEADERSHIP_ROLE_ID, True

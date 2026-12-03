@@ -281,22 +281,53 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             for message in self.sent:
                 yield message
         async def send(**kwargs):
-            message = SimpleNamespace(id=500 + len(self.sent), author=SimpleNamespace(id=200), embeds=[kwargs["embed"]])
+            message = SimpleNamespace(id=500 + len(self.sent), author=SimpleNamespace(id=200),
+                                      embeds=[], components=kwargs["view"].children)
+            async def edit(**changes):
+                message.components = changes["view"].children
+            async def delete():
+                self.sent.remove(message)
+            message.edit = AsyncMock(side_effect=edit)
+            message.delete = AsyncMock(side_effect=delete)
             self.sent.append(message)
             return message
+        async def fetch_message(ident):
+            return next(message for message in self.sent if message.id == ident)
         self.channel.history = history
         self.channel.send = AsyncMock(side_effect=send)
+        self.channel.fetch_message = AsyncMock(side_effect=fetch_message)
         self.bot = SimpleNamespace(user=SimpleNamespace(id=200), get_channel=lambda ident: self.channel)
         self.cog = notifications.RaidNotifications(self.bot)
 
-    async def test_private_alert_pings_only_leadership_and_is_not_resent(self):
-        self.assertEqual(await self.cog.flush(), 1)
-        self.assertEqual(await self.cog.flush(), 0)
+    async def test_private_summary_is_silent_and_updated_in_place(self):
+        await self.cog.flush()
+        await self.cog.flush()
+        self.channel.send.assert_awaited_once()
         call = self.channel.send.call_args.kwargs
-        self.assertIn(str(LEADERSHIP_ROLE_ID), call["content"])
+        self.assertNotIn("content", call)
         self.assertFalse(call["allowed_mentions"].users)
         self.assertFalse(call["allowed_mentions"].everyone)
-        self.assertEqual(call["allowed_mentions"].roles, [self.leader])
+        self.assertFalse(call["allowed_mentions"].roles)
+        message = self.sent[0]
+        message.edit.assert_not_awaited()
+        self.assertIn("Appointment", str(call["view"].to_components()))
+        raid.save_absence(1, 42, "Changed note", self.path)
+        await self.cog.flush()
+        message.edit.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        self.assertIn("Changed note", str(message.edit.call_args.kwargs["view"].to_components()))
+        self.assertEqual(self.cog.read_pending(), [])
+
+    async def test_archive_removes_tracked_summary(self):
+        await self.cog.flush()
+        message = self.sent[0]
+        with raid.database(self.path) as con:
+            con.execute("UPDATE raids SET archived_at='2026-12-10' WHERE raid_id=1")
+        await self.cog.flush()
+        message.delete.assert_awaited_once()
+        self.assertEqual(self.sent, [])
+        await self.cog.flush()
+        self.channel.send.assert_awaited_once()
 
     async def test_failed_delivery_retains_event_and_unknown_send_is_recovered_from_history(self):
         with patch.object(self.cog, "record", side_effect=sqlite3.OperationalError("after-send failure")):
