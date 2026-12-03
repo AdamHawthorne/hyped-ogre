@@ -47,7 +47,11 @@ async def run():
                     row = db.execute("SELECT next_page,done FROM forever_news WHERE key=?", (item.key,)).fetchone()
                     if row == (0, 1):
                         item = replace(item, key=f"backfill:{day}:{item.key}")
-                    await cog.publish(db, session, channel, item)
+                    try:
+                        await cog.publish(db, session, channel, item)
+                    except ValueError as exc:
+                        print("Story failed", item.url, exc, flush=True)
+                        failures.append(item.url)
             urls = {s.url for s in batch.values()}
             confirmed = []
             async for message in channel.history(limit=200):
