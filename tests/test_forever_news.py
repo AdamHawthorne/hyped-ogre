@@ -1,9 +1,10 @@
+import json
 import sqlite3
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-from hyped_ogre.features.forever.news import Story, ForeverNews, WOWHEAD, stories
+from hyped_ogre.features.forever.news import Story, ForeverNews, WOWHEAD, stories, forum_stories
 
 
 class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
@@ -14,9 +15,21 @@ class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
             <pubDate>Thu, 03 Dec 2026 09:00:00 -0600</pubDate></item></channel></rss>"""
 
         self.assertEqual(len(stories(feed("New raid quests"), WOWHEAD)), 1)
+        self.assertEqual(len(stories(feed("New hotfix notes"), WOWHEAD)), 1)
+        self.assertEqual(len(stories(feed("An announcement for Forever"), WOWHEAD)), 1)
         for xml in (feed("Raid preview", "Retail"), feed("WoW Weekly raid roundup"),
-                    feed("Raid preview", body="Sponsored content"), feed("New hotfix notes")):
+                    feed("Raid preview", body="Sponsored content"), feed("Streamer interview")):
             self.assertFalse(stories(xml, WOWHEAD))
+
+    def test_direct_forum_posts_share_tracker_identity(self):
+        post = dict(staff=True, category_id=360, topic_title="New dungeon",
+                    topic_id=123, post_number=4, cooked="<p>Updated</p>",
+                    created_at="2026-12-03T20:00:00Z")
+        payload = json.dumps({"latest_posts": [post, dict(post, staff=False),
+                              dict(post, category_id=12), dict(post, hidden=True)]})
+        result = forum_stories(payload, "https://eu.forums.blizzard.com/en/wow/posts.json")
+        self.assertEqual([(s.key, s.body) for s in result],
+                         [("https://eu.forums.blizzard.com/en/wow/t/123/4", "Updated")])
 
     async def test_delivery_resumes_after_second_page_fails(self):
         cog = ForeverNews(None)
