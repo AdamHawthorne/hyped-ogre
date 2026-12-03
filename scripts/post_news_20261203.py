@@ -17,6 +17,13 @@ async def run():
     async with discord.Client(intents=discord.Intents.none()) as client:
         await client.login(os.environ["DISCORD_TOKEN"])
         channel = await client.fetch_channel(502865940354957312)
+        guild = await client.fetch_guild(channel.guild.id)
+        channel = await guild.fetch_channel(channel.id)
+        member = await guild.fetch_member(client.user.id)
+        permissions = channel.permissions_for(member)
+        print("Channel:", channel.name, "View Channel:", permissions.view_channel,
+              "Send Messages:", permissions.send_messages, "Embed Links:", permissions.embed_links,
+              "Read Message History:", permissions.read_message_history, flush=True)
         cog = ForeverNews(client)
         assert channel.id == cog.channel_id
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
