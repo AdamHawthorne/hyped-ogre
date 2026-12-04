@@ -89,12 +89,10 @@ def rows(path):
         export = exports.get(character["character_id"])
         if export:
             parsed = equipment.parse_export(export["raw_text"])
-            average, known, equipped = equipment.average_item_level(parsed, catalog)
+            average, _, _ = equipment.average_item_level(parsed, catalog)
             if average is not None and 1 <= average <= 250:
                 character["ilvl"] = display_ilvl(average)
                 character["ilvl_source"] = "WoWSims"
-                if known < equipped:
-                    character["ilvl_coverage"] = f"{known}/{equipped} known"
         character["ony_completed"] = live.get("ony_completed")
         character["professions"] = profession_text(live)
         character["professions_source"] = (
@@ -137,12 +135,6 @@ def display_ilvl(value):
     if not math.isfinite(number) or not 1 <= number <= 250:
         return "N/A"
     return str(int(number)) if number.is_integer() else f"{number:.1f}"
-
-
-def roster_ilvl(record):
-    value = display_ilvl(record.get("ilvl"))
-    coverage = record.get("ilvl_coverage")
-    return f"{value}, {coverage}" if coverage and value != "N/A" else value
 
 
 def v1_class_ilvl_sort_key(record):
@@ -196,7 +188,6 @@ def render(characters, guild=None):
             colour=ROSTER_COLOUR,
         )
         if first:
-            result.description = f"Ony Attune ({attuned}/{total_mains})"
             result.set_author(name=f"Characters ({total_mains})", icon_url=ROSTER_IMAGE)
         return result
 
@@ -211,7 +202,7 @@ def render(characters, guild=None):
                 )
             level = row.get("level")
             level_text = str(level) if type(level) is int and 1 <= level <= 60 else ""
-            ilvl_text = roster_ilvl(row)
+            ilvl_text = display_ilvl(row.get("ilvl"))
             if ilvl_text == "N/A":
                 level_and_ilvl = level_text
             else:
@@ -260,7 +251,7 @@ def render(characters, guild=None):
         for index, block in enumerate(blocks):
             heading = f"{label} ({len(members)})" + (" · continued" if index else "")
             values = ["\n".join(row[col] for row in block) for col in range(3)]
-            names = (heading, "Level (iLvl)", "Ony Attune")
+            names = (heading, "Level (iLvl)", f"Ony Attune ({attuned}/{total_mains})")
             addition = sum(map(len, values)) + sum(map(len, names))
             embed = embeds[-1]
             if len(embed.fields) + 3 > 25 or len(embed) + addition > 5900:

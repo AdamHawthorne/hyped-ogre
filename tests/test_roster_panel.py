@@ -96,7 +96,7 @@ class RosterDataTests(unittest.TestCase):
                             (n,42,self.cid,'Attended'))
         self.assertEqual([r['attendance'] for r in roster.rows(self.path)], ['50%', '50%'])
 
-    def test_wowsims_ilvl_includes_coverage_for_partial_gear(self):
+    def test_wowsims_ilvl_displays_average_for_partial_gear(self):
         self.assertEqual(roster.rows(self.path)[0]['ilvl'], 'N/A')
         export = {'name':'Snore','class':'warrior','spec':'protection','version':'v3.2.6',
                   'level':60,'gear':{'items':[{'id':5},{'id':6}]}}
@@ -110,7 +110,7 @@ class RosterDataTests(unittest.TestCase):
             result = roster.rows(self.path)[0]
             self.assertEqual(result['ilvl'], '50')
             self.assertEqual(result['ilvl_source'], 'WoWSims')
-            self.assertIn('50, 1/2 known', roster.render([result])[0].fields[1].value)
+            self.assertEqual(roster.render([result])[0].fields[1].value, '(50)')
 
     def test_public_board_omits_all_unknown_labels_without_breaking_columns(self):
         record = roster.rows(self.path)[0]
@@ -218,7 +218,7 @@ class LayoutTests(unittest.TestCase):
         embeds = roster.render(data)
         self.assertEqual(len(embeds), 1)
         self.assertIsNone(embeds[0].title)
-        self.assertEqual(embeds[0].description, 'Ony Attune (0/40)')
+        self.assertIsNone(embeds[0].description)
         self.assertEqual(embeds[0].author.name, 'Characters (40)')
         self.assertEqual(embeds[0].author.icon_url, roster.ROSTER_IMAGE)
         self.assertIsNone(embeds[0].thumbnail.url)
@@ -238,7 +238,7 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn(f"<@{row['discord_id']}>", content)
         for i in range(0, len(embeds[0].fields), 3):
             fields = embeds[0].fields[i:i+3]
-            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune'])
+            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune (0/40)'])
             self.assertEqual(len(set(len(f.value.splitlines()) for f in fields)), 1)
             self.assertTrue(all(v == '(67.5)' for v in fields[1].value.splitlines()))
             self.assertTrue(all(v == roster.EMPTY_ROW_CELL for v in fields[2].value.splitlines()))
@@ -291,7 +291,7 @@ class LayoutTests(unittest.TestCase):
             row['ilvl'] = '54.5'
             row['level'] = 20
         fields = roster.render(players)[0].fields
-        self.assertEqual([f.name for f in fields[:3]], ['Tanks (10)', 'Level (iLvl)', 'Ony Attune'])
+        self.assertEqual([f.name for f in fields[:3]], ['Tanks (10)', 'Level (iLvl)', 'Ony Attune (0/10)'])
         self.assertEqual(len(fields[0].value.splitlines()), 10)
         self.assertEqual(fields[1].value.splitlines(), ['20 (54.5)'] * 10)
         self.assertEqual(fields[2].value.splitlines(), ['3/14'] * 10)
@@ -302,11 +302,11 @@ class LayoutTests(unittest.TestCase):
         embed = roster.render(players)[0]
         self.assertEqual(embed.to_dict()['author']['icon_url'], roster.ROSTER_IMAGE)
         self.assertNotIn('thumbnail', embed.to_dict())
-        self.assertEqual(embed.description, 'Ony Attune (0/30)')
+        self.assertIsNone(embed.description)
         self.assertNotIn('title', embed.to_dict())
         self.assertEqual(len(embed.fields) % 3, 0)
         self.assertEqual([f.name for f in embed.fields[:3]],
-                         ['Tanks (0)', 'Level (iLvl)', 'Ony Attune'])
+                         ['Tanks (0)', 'Level (iLvl)', 'Ony Attune (0/30)'])
         self.assertLessEqual(len(embed), 6000)
 
     def test_melee_and_ranged_follow_raid_signup_role_classification(self):
@@ -483,7 +483,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(len(embed.fields), 12)
         for index in range(0, len(embed.fields), 3):
             fields = embed.fields[index:index+3]
-            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune'])
+            self.assertEqual([f.name for f in fields[1:]], ['Level (iLvl)', 'Ony Attune (0/30)'])
             self.assertEqual(len({len(f.value.splitlines()) for f in fields}), 1)
         content = str(embed.to_dict())
         for player in players:
