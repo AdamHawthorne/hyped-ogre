@@ -32,6 +32,22 @@ FORUM_FEEDS = {
 }
 FORUMS = {"eu.forums.blizzard.com", "us.forums.blizzard.com"}
 DATE = re.compile(r"^(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$")
+NEWS_BODY_LIMIT = 1500
+WOWHEAD_CONTENT_CLASSES = {
+    "news-post-content", "news-post-body", "news-post-article",
+    "news-article-content", "article-body", "article-content",
+}
+HOTFIX_LABELS = {
+    "classes", "dungeons", "raids", "dungeons and raids", "items",
+    "items and rewards", "quests", "professions", "pvp", "player versus player",
+    "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage",
+    "warlock", "druid", "arms", "fury", "protection", "holy", "retribution",
+    "discipline", "shadow", "restoration", "balance", "feral", "survival",
+    "marksmanship", "beast mastery", "elemental", "enhancement",
+    "arcane", "fire", "frost", "affliction", "demonology", "destruction",
+    "assassination", "combat", "subtlety",
+}
+
 
 
 class BodyText(HTMLParser):
@@ -40,8 +56,13 @@ class BodyText(HTMLParser):
         self.blog = blog
         self.depth = 0
         self.parts = []
+        self.ignored = 0
 
     def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "noscript", "template"}:
+            self.ignored += 1
+        if self.ignored:
+            return
         if self.blog and tag == "div":
             if self.depth or "detail" in dict(attrs).get("class", "").split():
                 self.depth += 1
@@ -55,13 +76,18 @@ class BodyText(HTMLParser):
             self.parts.append("  ")
 
     def handle_endtag(self, tag):
+        if tag in {"script", "style", "noscript", "template"}:
+            self.ignored = max(0, self.ignored - 1)
+            return
+        if self.ignored:
+            return
         if self.blog and self.depth and tag == "div":
             self.depth -= 1
         if tag in {"p", "li", "h2", "h3", "h4"}:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.blog or self.depth:
+        if not self.ignored and (not self.blog or self.depth):
             self.parts.append(re.sub(r"\s+", " ", data))
 
 
@@ -74,6 +100,71 @@ def clean(html, blog=False):
         if line and not PROMO.search(line) and not re.search(r"continue reading|subscribe to wowhead", line, re.I):
             lines.append(line)
     return "\n".join(lines)
+
+
+class WowheadArticle(HTMLParser):
+    """Read only a recognised public article body, never the entire page."""
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.body = BodyText()
+        self.found = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs_dict = dict(attrs)
+        classes = set(attrs_dict.get("class", "").split())
+        parent_active = self.stack[-1][1] if self.stack else False
+        parent_blocked = self.stack[-1][2] if self.stack else False
+        markers = (attrs_dict.get("id", "") + " " + attrs_dict.get("class", "")).lower()
+        blocked = parent_blocked or tag in {
+            "aside", "nav", "footer", "script", "style", "noscript", "template"
+        } or bool(re.search(r"(^|[\s_-])(comments?|advertisement|sponsored|related|share|social|newsletter)([\s_-]|$)", markers))
+        root = ("articleBody" in attrs_dict.get("itemprop", "").split()
+                or bool(classes & WOWHEAD_CONTENT_CLASSES))
+        active = not blocked and (parent_active or root)
+        if active:
+            self.found = True
+            self.body.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.stack.append((tag, active, blocked))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                if self.stack[index][1]:
+                    self.body.handle_endtag(tag)
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1][1]:
+            self.body.handle_data(data)
+
+
+def wowhead_article_text(html):
+    parser = WowheadArticle()
+    parser.feed(html)
+    if not parser.found:
+        return ""
+    return "\n".join(
+        line for raw in "".join(parser.body.parts).splitlines()
+        if (line := re.sub(r"https?://\S+", "", raw).strip())
+        and not PROMO.search(line)
+        and not re.search(r"continue reading|subscribe to wowhead", line, re.I)
+    )
+
+
+def richer_body(body, summary):
+    return len(" ".join(body.split())) > len(" ".join(summary.split())) + 80
+
 
 
 @dataclass(frozen=True)
@@ -160,7 +251,19 @@ async def read(session, url):
 
 
 async def article(session, story):
-    if story.body or story.source == "Wowhead":
+    if story.source == "Wowhead":
+        # Many RSS entries supply only a teaser. Use a longer public
+        # article body when available; never delay delivery on a blocked page.
+        if richer_body(story.body, story.summary) or not story.summary:
+            return story.body
+        try:
+            detail = wowhead_article_text(await read(session, story.url))
+            if richer_body(detail, story.body):
+                return detail
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            LOG.debug("Wowhead article detail unavailable for %s", story.url)
+        return story.body or story.summary
+    if story.body:
         return story.body
     if urlsplit(story.url).netloc in FORUMS:
         topic = json.loads(await read(session, story.url + ".json"))
@@ -172,38 +275,76 @@ async def article(session, story):
     return clean(await read(session, story.url), blog=True)
 
 
+def format_details(lines, hotfix=False):
+    """Preserve useful list items and attach section labels to their changes."""
+    result, headings = [], []
+    for line in lines:
+        if PROMO.search(line) or re.search(r"^continue reading|^subscribe to", line, re.I):
+            continue
+        bullet = line.startswith("•")
+        value = line.lstrip("• ").strip() if bullet else line
+        if not value:
+            continue
+        label = value.rstrip(":").strip()
+        is_heading = hotfix and (
+            label.casefold() in HOTFIX_LABELS
+            or (not bullet and len(label) <= 65 and value.endswith(":"))
+        )
+        if is_heading:
+            headings.append(label)
+            continue
+        if headings:
+            result.append("**" + " · ".join(headings) + "**")
+            headings.clear()
+        rendered = "- " + value if bullet else value
+        if rendered not in result:
+            result.append(rendered)
+    # An isolated trailing category label is not a change.
+    return "\n".join(result)
+
+
+def trim_description(description, limit=NEWS_BODY_LIMIT):
+    if len(description) <= limit:
+        return description
+    # Prefer a complete line or sentence, not a dangling section heading.
+    prefix = description[:limit - 1]
+    end = max(prefix.rfind("\n"), prefix.rfind(". ") + 1,
+              prefix.rfind("! ") + 1, prefix.rfind("? ") + 1)
+    if end >= limit // 2:
+        prefix = prefix[:end]
+    else:
+        cut = prefix.rfind(" ")
+        if cut >= limit // 2:
+            prefix = prefix[:cut]
+    prefix = prefix.rstrip()
+    if prefix.splitlines()[-1].startswith("**") and prefix.splitlines()[-1].endswith("**"):
+        prefix = prefix.rsplit("\n", 1)[0].rstrip()
+    return prefix + "…"
+
+
 def story_embed(story, body):
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     title = story.title
-    if story.source == "Blizzard hotfixes" and lines and DATE.fullmatch(lines[0]):
+    hotfix = story.source == "Blizzard hotfixes"
+    if hotfix and lines and DATE.fullmatch(lines[0]):
         title = "WoW: Forever Hotfixes · " + lines.pop(0)
-    if story.summary:
-        description = " ".join(story.summary.split())
+    summary = " ".join(story.summary.split())
+    detail = format_details(lines, hotfix=hotfix)
+    # The lockout summary deliberately prioritises the relevant EU reset
+    # instead of the publisher's accompanying attunement guide.
+    lockout = bool(re.search(r"lockout|reset", title, re.I))
+    if summary and lockout:
+        description = summary
+    elif summary and detail:
+        normal = " ".join(detail.split())
+        description = detail if summary in normal else summary + "\n\n" + detail
     else:
-        # Keep short section headings with the first change they describe.
-        blocks = []
-        heading = ""
-        for line in lines:
-            if len(line) <= 50 and not line.endswith((".", "!", "?")) and not line.startswith("•"):
-                heading = line
-                continue
-            blocks.append(f"**{heading}**\n{line}" if heading else line)
-            heading = ""
-            if len(blocks) == 3:
-                break
-        description = "\n\n".join(blocks) or " ".join(lines) or title
-    # Region tables in the feed flatten to one label/value per line.
-    if re.search(r"lockout|reset", title, re.I):
+        description = detail or summary or title
+    if lockout:
         match = re.search(r"^Europe\s*\n((?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)days? at [^\n]{1,40})$", body, re.M)
         if match and match[1] not in description:
             description += "\n\n**EU reset** · " + match[1]
-    if len(description) > 700:
-        end = max(description.rfind(mark, 0, 700) for mark in (". ", "! ", "? ", ".\n"))
-        if end >= 120:
-            description = description[:end + 1]
-        else:
-            cut = description.rfind(" ", 0, 700)
-            description = description[:cut if cut > 0 else 699].rstrip() + "…"
+    description = trim_description(description)
     embed = discord.Embed(title=title[:256], url=story.url, description=description,
                           colour=0xc69b55 if story.source == "Wowhead" else 0x479ee8,
                           timestamp=story.published)
