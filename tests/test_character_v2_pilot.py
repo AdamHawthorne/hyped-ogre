@@ -231,7 +231,7 @@ class CharacterV2Tests(unittest.TestCase):
                     "WHERE character_id=?", (main_id,)
                 ).fetchone()[0], 1)
 
-    def test_blizzard_fields_override_wowsims_including_professions(self):
+    def test_wowsims_overrides_only_the_armory_item_level(self):
         import json
         with tempfile.TemporaryDirectory() as temp:
             path = str(Path(temp) / "raid.db")
@@ -269,13 +269,11 @@ class CharacterV2Tests(unittest.TestCase):
                                   return_value={"5": {"level": 55},
                                                 "6": {"level": 57}}):
                     after = roster.rows(path)[0]
-                # Even if an older WoWSims snapshot has higher values,
-                # valid Armory data has precedence for level and average iLvl.
                 self.assertEqual(after["level"], 58)
-                self.assertEqual(after["ilvl"], "47")
+                self.assertEqual(after["ilvl"], "56")
                 self.assertEqual(after["professions"], "Min: 190 / BS: 180")
                 self.assertEqual(after["level_source"], "Blizzard")
-                self.assertEqual(after["ilvl_source"], "Blizzard")
+                self.assertEqual(after["ilvl_source"], "WoWSims")
                 self.assertEqual(after["professions_source"], "Blizzard")
                 # WoWSims may fill missing iLvl from complete verified gear.
                 armory_data[cid]["level"] = None
@@ -288,7 +286,7 @@ class CharacterV2Tests(unittest.TestCase):
                 self.assertEqual(fallback["ilvl"], "56")
                 self.assertIsNone(fallback["level_source"])
                 self.assertEqual(fallback["ilvl_source"], "WoWSims")
-                # An incomplete item catalog cannot produce a false WSE iLvl.
+                # No resolved items means no WoWSims average.
                 with patch.object(roster.items, "cached_catalog", return_value={}):
                     missing = roster.rows(path)[0]
                 self.assertIsNone(missing["level"])
