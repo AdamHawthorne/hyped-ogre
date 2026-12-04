@@ -96,7 +96,7 @@ class RosterDataTests(unittest.TestCase):
                             (n,42,self.cid,'Attended'))
         self.assertEqual([r['attendance'] for r in roster.rows(self.path)], ['50%', '50%'])
 
-    def test_wowsims_ilvl_includes_coverage_for_partial_gear(self):
+    def test_wowsims_ilvl_displays_average_for_partial_gear(self):
         self.assertEqual(roster.rows(self.path)[0]['ilvl'], 'N/A')
         export = {'name':'Snore','class':'warrior','spec':'protection','version':'v3.2.6',
                   'level':60,'gear':{'items':[{'id':5},{'id':6}]}}
@@ -110,7 +110,7 @@ class RosterDataTests(unittest.TestCase):
             result = roster.rows(self.path)[0]
             self.assertEqual(result['ilvl'], '50')
             self.assertEqual(result['ilvl_source'], 'WoWSims')
-            self.assertIn('50, 1/2 known', roster.render([result])[0].fields[1].value)
+            self.assertEqual(roster.render([result])[0].fields[1].value, '(50)')
 
     def test_public_board_omits_all_unknown_labels_without_breaking_columns(self):
         record = roster.rows(self.path)[0]

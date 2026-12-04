@@ -71,14 +71,14 @@ class DataFixture(unittest.TestCase):
         with raid.database(legacy) as con:
             self.assertEqual(profiles.offspec(con,42,7), ("Paladin","",""))
 
-    def test_board_labels_partial_item_level_with_known_item_count(self):
+    def test_board_uses_known_equipment_to_calculate_item_level(self):
         import json
         exported = {"name":"Paladin","class":"paladin","spec":"retribution","version":"v3.2.6",
                     "level":60,"gear":{"items":[{"id":5},{"id":6}]}}
         raid.save_wowsims_export(42,self.cid,json.dumps(exported),self.path)
         with patch.object(roster.items,"cached_catalog",return_value={"5":{"level":50,"name":"Known"}}):
             row = hub.rows(self.path)[0]
-        self.assertEqual(roster.roster_ilvl(row), "50, 1/2 known")
+        self.assertEqual(row["ilvl"], "50")
 
     def test_new_notes_changes_and_absences_queue_once_per_actual_change(self):
         raid.save_signup(1, 42, self.cid, self.path)
