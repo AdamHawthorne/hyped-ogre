@@ -70,16 +70,12 @@ def rows(path):
                 window):
                 credits[row[0]] = row[1]
     armory_levels = armory.cached(path)
-    # When Blizzard omits iLvl, use only a member's own latest WoWSims
-    # export if every equipped item has verified cached level metadata.
     exports = {entry["character_id"]: entry
                for entry in equipment.latest_profiles(path)}
     catalog = items.cached_catalog(path) if exports else {}
     for character in characters:
         character["attendance"] = (f"{100 * credits.get(character['discord_id'], 0) / len(window):.0f}%"
                                    if window else "N/A")
-        # Blizzard takes precedence for all public stats. A complete,
-        # member-submitted WoWSims equipment snapshot may fill only iLvl.
         live = armory_levels.get(character["character_id"], {})
         if live.get("name") != character["name"]:
             live = {}
@@ -88,24 +84,17 @@ def rows(path):
         character["level"] = live_level if valid_live else None
         character["level_source"] = "Blizzard" if valid_live else None
 
-        armory_ilvl = live.get("ilvl")
-        if type(armory_ilvl) in (int, float) and 1 <= armory_ilvl <= 250:
-            character["ilvl"] = (
-                str(int(armory_ilvl)) if float(armory_ilvl).is_integer()
-                else f"{armory_ilvl:.1f}"
-            )
-        else:
-            character["ilvl"] = "N/A"
+        character["ilvl"] = display_ilvl(live.get("ilvl"))
         character["ilvl_source"] = "Blizzard" if character["ilvl"] != "N/A" else None
-        if character["ilvl_source"] is None and character["character_id"] in exports:
-            parsed = equipment.parse_export(
-                exports[character["character_id"]]["raw_text"]
-            )
+        export = exports.get(character["character_id"])
+        if export:
+            parsed = equipment.parse_export(export["raw_text"])
             average, known, equipped = equipment.average_item_level(parsed, catalog)
-            if (average is not None and equipped > 0 and known == equipped
-                    and 1 <= average <= 250):
+            if average is not None and 1 <= average <= 250:
                 character["ilvl"] = display_ilvl(average)
                 character["ilvl_source"] = "WoWSims"
+                if known < equipped:
+                    character["ilvl_coverage"] = f"{known}/{equipped} known"
         character["ony_completed"] = live.get("ony_completed")
         character["professions"] = profession_text(live)
         character["professions_source"] = (
@@ -150,6 +139,12 @@ def display_ilvl(value):
     return str(int(number)) if number.is_integer() else f"{number:.1f}"
 
 
+def roster_ilvl(record):
+    value = display_ilvl(record.get("ilvl"))
+    coverage = record.get("ilvl_coverage")
+    return f"{value}, {coverage}" if coverage and value != "N/A" else value
+
+
 def v1_class_ilvl_sort_key(record):
     """Pin Big Snore first; otherwise class then highest average iLvl.
 
@@ -183,6 +178,7 @@ def render(characters, guild=None):
     """
     visible = [row for row in characters if row["is_main"] and not row.get("board_hidden")]
     total_mains = len(visible)
+    attuned = sum(attunement.FINAL in (row.get("ony_completed") or ()) for row in visible)
     roles = ("Tanks", "Healers", "Melee", "Ranged")
     grouped = {
         label: sorted(
@@ -200,6 +196,7 @@ def render(characters, guild=None):
             colour=ROSTER_COLOUR,
         )
         if first:
+            result.description = f"Ony Attune ({attuned}/{total_mains})"
             result.set_author(name=f"Characters ({total_mains})", icon_url=ROSTER_IMAGE)
         return result
 
@@ -214,7 +211,7 @@ def render(characters, guild=None):
                 )
             level = row.get("level")
             level_text = str(level) if type(level) is int and 1 <= level <= 60 else ""
-            ilvl_text = display_ilvl(row.get("ilvl"))
+            ilvl_text = roster_ilvl(row)
             if ilvl_text == "N/A":
                 level_and_ilvl = level_text
             else:

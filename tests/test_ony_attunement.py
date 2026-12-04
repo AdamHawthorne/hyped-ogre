@@ -31,4 +31,8 @@ class AttunementTests(unittest.TestCase):
                    is_main=True, level=60, ilvl="60", ony_completed=[6602],
                    professions="Min: 300", attendance="100%")
         self.assertEqual(roster.render([row], guild)[0].fields[2].value, "<:check:123>")
+        board = roster.render([row, dict(row, character_id=2, ony_completed=None),
+                               dict(row, character_id=3, board_hidden=True),
+                               dict(row, character_id=4, is_main=False)], guild)[0]
+        self.assertEqual(board.description, "Ony Attune (1/2)")
         self.assertIn("Ony <:check:123>", v2.character_line(row, guild))
