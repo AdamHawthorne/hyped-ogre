@@ -196,7 +196,6 @@ def render(characters, guild=None):
             colour=ROSTER_COLOUR,
         )
         if first:
-            result.description = f"Ony Attune ({attuned}/{total_mains})"
             result.set_author(name=f"Characters ({total_mains})", icon_url=ROSTER_IMAGE)
         return result
 
@@ -260,7 +259,7 @@ def render(characters, guild=None):
         for index, block in enumerate(blocks):
             heading = f"{label} ({len(members)})" + (" · continued" if index else "")
             values = ["\n".join(row[col] for row in block) for col in range(3)]
-            names = (heading, "Level (iLvl)", "Ony Attune")
+            names = (heading, "Level (iLvl)", f"Ony Attune ({attuned}/{total_mains})")
             addition = sum(map(len, values)) + sum(map(len, names))
             embed = embeds[-1]
             if len(embed.fields) + 3 > 25 or len(embed) + addition > 5900:
