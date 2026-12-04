@@ -107,7 +107,7 @@ def character_line(record, guild=None, verified=None):
     display_spec = SPEC_SHORT.get(spec, spec)
     name = safe(record.get("name"))
     icon = markup(klass) or ""
-    ilvl = record.get("ilvl")
+    ilvl = roster.roster_ilvl(record)
     attendance = record.get("attendance") or "N/A"
     is_main = bool(record.get("is_main"))
     label = f"**{name}**" if is_main else name

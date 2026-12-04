@@ -96,7 +96,7 @@ class RosterDataTests(unittest.TestCase):
                             (n,42,self.cid,'Attended'))
         self.assertEqual([r['attendance'] for r in roster.rows(self.path)], ['50%', '50%'])
 
-    def test_wowsims_only_fills_missing_ilvl_when_complete(self):
+    def test_wowsims_ilvl_includes_coverage_for_partial_gear(self):
         self.assertEqual(roster.rows(self.path)[0]['ilvl'], 'N/A')
         export = {'name':'Snore','class':'warrior','spec':'protection','version':'v3.2.6',
                   'level':60,'gear':{'items':[{'id':5},{'id':6}]}}
@@ -108,8 +108,9 @@ class RosterDataTests(unittest.TestCase):
             self.assertIsNone(result['level'])
         with patch.object(roster.items,'cached_catalog',return_value={'5':{'level':50}}):
             result = roster.rows(self.path)[0]
-            self.assertEqual(result['ilvl'], 'N/A')
-            self.assertIsNone(result['ilvl_source'])
+            self.assertEqual(result['ilvl'], '50')
+            self.assertEqual(result['ilvl_source'], 'WoWSims')
+            self.assertIn('50, 1/2 known', roster.render([result])[0].fields[1].value)
 
     def test_public_board_omits_all_unknown_labels_without_breaking_columns(self):
         record = roster.rows(self.path)[0]
@@ -217,7 +218,7 @@ class LayoutTests(unittest.TestCase):
         embeds = roster.render(data)
         self.assertEqual(len(embeds), 1)
         self.assertIsNone(embeds[0].title)
-        self.assertIsNone(embeds[0].description)
+        self.assertEqual(embeds[0].description, 'Ony Attune (0/40)')
         self.assertEqual(embeds[0].author.name, 'Characters (40)')
         self.assertEqual(embeds[0].author.icon_url, roster.ROSTER_IMAGE)
         self.assertIsNone(embeds[0].thumbnail.url)
@@ -301,7 +302,7 @@ class LayoutTests(unittest.TestCase):
         embed = roster.render(players)[0]
         self.assertEqual(embed.to_dict()['author']['icon_url'], roster.ROSTER_IMAGE)
         self.assertNotIn('thumbnail', embed.to_dict())
-        self.assertNotIn('description', embed.to_dict())
+        self.assertEqual(embed.description, 'Ony Attune (0/30)')
         self.assertNotIn('title', embed.to_dict())
         self.assertEqual(len(embed.fields) % 3, 0)
         self.assertEqual([f.name for f in embed.fields[:3]],
