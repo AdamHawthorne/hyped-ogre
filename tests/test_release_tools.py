@@ -168,7 +168,7 @@ class DataFixture(unittest.TestCase):
         embed = hub.render(values)[0]
         self.assertNotIn("Warcraft Logs", str(embed.to_dict()))
         self.assertNotIn("100%", str(embed.to_dict()))
-        self.assertEqual([field.name for field in embed.fields[1:3]], ["Level (iLvl)", "Ony Attune"])
+        self.assertEqual([field.name for field in embed.fields[1:3]], ["Level (iLvl)", "Ony Attune (0/1)"])
         self.assertNotIn("N/A", embed.fields[2].value)
 
     def test_hub_shows_all_registered_characters_without_pagination(self):
