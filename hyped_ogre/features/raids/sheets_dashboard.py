@@ -279,6 +279,15 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
     acknowledged = _acknowledged_members(db_path, event["raid_id"])
     legacy = legacy or {}
     guests.extend(legacy.get("_guests", []))
+    instance_names = " ".join(
+        (event.get(k) or "").lower() for k in
+        ("instance_1", "instance_2", "instance_3")
+    )
+    has_barrows = "barrows" in instance_names
+    barrows_counts = {"🔸": 0, "🔹": 0}
+    for row in manual.values():
+        if row[8] == "Signed" and row[9] == "Selected" and row[12] in barrows_counts:
+            barrows_counts[row[12]] += 1
     groups = {section: [] for section in SECTIONS}
     registered = set()
     for signup in signups:
@@ -295,7 +304,7 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
         was_absent = previous[8] == "Absent"
         def choice(index, key, default):
             if absent or was_absent:
-                return "Not selected" if index == 9 and absent else default
+                return ("Not selected" if index == 9 else "No") if absent else default
             return previous[index] or migrated.get(key) or default
         sign_note = signup.get("note") or ""
         if absence:
@@ -314,20 +323,24 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             "Legacy SimC" if uploaded.get("simc_latest") else
             "Not submitted"
         )
+        barrows_default = min(barrows_counts, key=barrows_counts.get) if has_barrows else "No"
+        barrows = choice(12, "barrows", barrows_default)
+        if not absent and barrows in barrows_counts and (was_absent or previous[12] not in barrows_counts):
+            barrows_counts[barrows] += 1
         row = [
             name, signup["character"], signup["class_name"], signup["spec"],
             signup["role"], "Main" if profile.get("is_main", 1) else "Alt",
             sign_note, signup["submitted_at"], "Absent" if absent else "Signed",
-            choice(9, "selection", "Pending"),
+            choice(9, "selection", "Selected"),
             "No" if absent else choice(10, "show", "Yes" if event.get("default_show_discord", 1) else "No"),
-            choice(11, "hyjal", "No"),
-            choice(12, "barrows", "No"),
-            choice(13, "ony", "No"),
+            choice(11, "hyjal", "Yes" if "hyjal" in instance_names else "No"),
+            barrows,
+            choice(13, "ony", "Yes" if "ony" in instance_names else "No"),
             previous[14] or migrated.get("notes") or "",
             gear_status, member_id, char_id,
             (absence.get("signed_off_at") or "") if absence else "",
             history.get(member_id, "— · — · — | — · — · —"),
-            choice(20, "ubrs", "No"),
+            choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
         groups[_group(signup, absent)].append(row)
 
