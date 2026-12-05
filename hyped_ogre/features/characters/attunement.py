@@ -46,11 +46,17 @@ def merge(previous, current):
     return sorted(set(previous or ()) | set(current or ()))
 
 
+def counts_as_attuned(ids):
+    """Count characters with only the final hand-in left as ready on the board."""
+    done = REQUIRED.intersection(ids or ())
+    return FINAL in done or len(done) >= len(REQUIRED) - 1
+
+
 def display(ids, guild=None):
     if ids is None:
         return ""
     done = REQUIRED.intersection(ids)
-    if FINAL in done:
+    if counts_as_attuned(done):
         emoji = next((e for e in getattr(guild, "emojis", ()) if e.name == "check"), None)
-        return str(emoji) if emoji is not None else "14/14"
+        return str(emoji) if emoji is not None else f"{len(REQUIRED) if FINAL in done else len(done)}/{len(REQUIRED)}"
     return f"{len(done)}/{len(REQUIRED)}"
