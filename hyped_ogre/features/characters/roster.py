@@ -170,7 +170,7 @@ def render(characters, guild=None):
     """
     visible = [row for row in characters if row["is_main"] and not row.get("board_hidden")]
     total_mains = len(visible)
-    attuned = sum(attunement.FINAL in (row.get("ony_completed") or ()) for row in visible)
+    attuned = sum(attunement.counts_as_attuned(row.get("ony_completed")) for row in visible)
     roles = ("Tanks", "Healers", "Melee", "Ranged")
     grouped = {
         label: sorted(

@@ -37,3 +37,22 @@ class AttunementTests(unittest.TestCase):
         self.assertIsNone(board.description)
         self.assertEqual(board.fields[2].name, "Ony Attune (1/2)")
         self.assertIn("Ony <:check:123>", v2.character_line(row, guild))
+
+    def test_final_hand_in_counts_for_board_and_character_line(self):
+        class Check:
+            name = "check"
+            def __str__(self):
+                return "<:check:123>"
+        guild = SimpleNamespace(emojis=[Check()])
+        thirteen = attunement.REQUIRED - {attunement.FINAL}
+        twelve = thirteen - {6601}
+        base = dict(discord_id=42, name="Big Snore", class_name="Warrior",
+                    spec="Protection", role="Tank", is_main=True, level=60)
+        rows = [dict(base, character_id=i, ony_completed=ids)
+                for i, ids in enumerate((thirteen, twelve, [attunement.FINAL]), 1)]
+        field = roster.render(rows, guild)[0].fields[2]
+        self.assertEqual(field.name, "Ony Attune (2/3)")
+        self.assertEqual(field.value.count("<:check:123>"), 2)
+        self.assertIn("12/14", field.value)
+        self.assertIn("Ony <:check:123>", v2.character_line(rows[0], guild))
+        self.assertEqual(attunement.display(thirteen), "13/14")
