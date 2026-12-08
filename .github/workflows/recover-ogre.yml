@@ -1,0 +1,24 @@
+name: Recover existing Ogre machine
+on:
+  push:
+    branches: [ops/recover-ogre-20261208]
+permissions:
+  contents: read
+concurrency: hyped-ogre-production-deploy
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        with:
+          version: '0.5.1'
+      - name: Restore recorded working image to the existing machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -eu
+          flyctl machines list -a hyped-diceman --json | jq -e 'length == 1 and .[0].id == "874deea0e11368" and any(.[0].config.mounts[]; .volume == "vol_42kplo0e06jq2x04" and .path == "/data")'
+          flyctl machine update 874deea0e11368 -a hyped-diceman --image registry.fly.io/hyped-diceman:deployment-01M99K861K45DQFXJ6SC5TFRKP --yes
+          flyctl machine start 874deea0e11368 -a hyped-diceman
