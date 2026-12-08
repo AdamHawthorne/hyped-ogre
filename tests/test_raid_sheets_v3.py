@@ -40,7 +40,7 @@ class RaidTabsTests(unittest.TestCase):
             self.assertEqual(len(body[0]), len(sheet.COLUMNS))
             self.assertEqual(by_character["Snore Mon"][8], "Signed")
             self.assertEqual(by_character["Snore Mon"][9:14],
-                             ["Pending", "Yes", "No", "No", "No"])
+                             ["Selected", "Yes", "🔸", "🔸", "No"])
             self.assertEqual(by_character["Snore Mon"][6], "Main tank")
             self.assertEqual(by_character["Snore Mon"][15],
                              "iLvl ? (no gear) · 0 enchant gaps")
@@ -71,8 +71,8 @@ class RaidTabsTests(unittest.TestCase):
             body = sheet._rows(path, event, {})
             total = sheet._header(event, body, sheet.tab_title(event))
             self.assertEqual(total[5][8], "Selected players")
-            self.assertEqual(total[5][9], "0")
-            self.assertTrue(all(r[9] == "Pending" for r in body if r[8] == "Signed"))
+            self.assertEqual(total[5][9], "3")
+            self.assertTrue(all(r[9] == "Selected" for r in body if r[8] == "Signed"))
             # Manual Sheet edits must recalculate without a bot sync.
             self.assertEqual(
                 sheet.SELECTED_TOTAL_FORMULA,
@@ -184,9 +184,9 @@ class RaidTabsTests(unittest.TestCase):
             tank[9:14] = ["Selected", "Yes", "Yes", "🔸", "No"]
             again = sheet._rows(path, event, {42: "Snore"}, old_rows=old)
             selected = next(row for row in again if row[16] == "42")
-            self.assertEqual(selected[9:14], ["Selected", "Yes", "Yes", "🔸", "No"])
+            self.assertEqual(selected[9:14], ["Selected", "Yes", "🔸", "🔸", "No"])
             published = sheet._approved(sheet._header(event, again, sheet.tab_title(event)), event)
-            self.assertIn(("42", "Snore Mon", "Hyjal, Barrows 🔸"), published)
+            self.assertIn(("42", "Snore Mon", "Hyjal 🔸, Barrows 🔸"), published)
             raid.save_absence(1, 42, "Unavailable", path)
             absent = sheet._rows(path, event, {}, old_rows=old)
             row = next(row for row in absent if row[16] == "42")
@@ -206,7 +206,27 @@ class RaidTabsTests(unittest.TestCase):
             ))
             row = next(row for row in restored if row[16] == "42")
             self.assertEqual(row[8], "Signed")
-            self.assertEqual(row[9:14], ["Pending", "Yes", "No", "No", "No"])
+            self.assertEqual(row[9:14], ["Selected", "Yes", "🔸", "🔸", "No"])
+
+    def test_existing_pending_and_independent_hyjal_barrows_assignments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            event = self.setup_raid(path)
+            old = sheet._header(event, sheet._rows(path, event, {}), "")
+            players = {r[16]: r for r in old if r[16].isdigit()}
+            players["42"][9:14] = ["Pending", "Yes", "No", "No", "No"]
+            players["43"][11:13] = ["🔹", "🔸"]
+            players["44"][9] = "Bench"
+            body = sheet._rows(path, event, {}, old_rows=old)
+            updated = sheet._header(event, body, "")
+            approved = sheet._approved(updated, event)
+            self.assertIn(("43", "Fast Rogue", "Hyjal 🔹, Barrows 🔸"), approved)
+            self.assertIn("42", [member for member, _, _ in approved])
+            self.assertNotIn("44", [member for member, _, _ in approved])
+            self.assertEqual(sheet._rows(path, event, {}, old_rows=updated), body)
+            groups = dict(raid_schedule.roster_groups(event, [(name, team) for _, name, team in approved]))
+            self.assertIn("Fast Rogue", groups["Hyjal · 20-player 🔹"])
+            self.assertIn("Fast Rogue", groups["Barrows · 10-player 🔸"])
 
     def test_legacy_selections_are_migrated_once(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,9 +237,9 @@ class RaidTabsTests(unittest.TestCase):
                              "notes": "Check buffs"}}
             rows = sheet._rows(path, event, {}, legacy=legacy)
             row = next(r for r in rows if r[16] == "42")
-            self.assertEqual(row[9:14], ["Selected", "Yes", "Yes", "🔹", "No"])
+            self.assertEqual(row[9:14], ["Selected", "Yes", "🔸", "🔹", "No"])
             self.assertEqual(row[14], "Check buffs")
-            self.assertIn(("42", "Snore Mon", "Hyjal, Barrows 🔹"),
+            self.assertIn(("42", "Snore Mon", "Hyjal 🔸, Barrows 🔹"),
                           sheet._approved(sheet._header(event, rows, ""), event))
 
     def test_live_signup_visibility_respects_sheet_but_hides_assignments(self):
@@ -368,7 +388,8 @@ class RaidTabsTests(unittest.TestCase):
             self.assertIn(("Snore Mon", "Hyjal", "Warrior", "Tank", "Protection"),
                           raid_schedule.read_public_roster(path, 1, include_details=True))
             self.assertEqual(raid_schedule.read_public_roster(path, 1),
-                             [("Snore Mon", "Hyjal")])
+                             [("Snore Mon", "Hyjal"), ("Fast Rogue", "Hyjal 🔸, Barrows 🔹"),
+                              ("Mage Player", "Hyjal 🔸, Barrows 🔸")])
             # Writing same approved roster again must not produce spurious updates.
             self.assertEqual(sheet._save_public_for_one(
                 path, 1, [tuple(entry[1:6]) for entry in selected]
@@ -398,7 +419,8 @@ class RaidTabsTests(unittest.TestCase):
                     "INSERT INTO raid_public_roster "
                     "(raid_id, position, name, assignment) VALUES (2,0,'Old','Hyjal')"
                 )
-            sheet._save_public_for_one(path, 1, [("Snore Mon", "Hyjal")])
+            sheet._save_public_for_one(path, 1, [("Snore Mon", "Hyjal"), ("Fast Rogue", "Hyjal 🔸, Barrows 🔹"),
+                              ("Mage Player", "Hyjal 🔸, Barrows 🔸")])
             self.assertEqual(raid_schedule.read_public_roster(path, 2),
                              [("Old", "Hyjal")])
 

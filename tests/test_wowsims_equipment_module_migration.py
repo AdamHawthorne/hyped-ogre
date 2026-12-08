@@ -57,7 +57,7 @@ class WoWSimsEquipmentModuleMigrationTests(unittest.TestCase):
         }]
         rows, headings = canonical.sheet_rows(records)
         self.assertEqual(headings, [3])
-        self.assertEqual(rows[4][4], "Item #10638")
+        self.assertEqual(rows[4][4], "Long Draping Cape")
         self.assertEqual(rows[4][6], "https://www.wowhead.com/forever/item=10638")
         self.assertEqual(rows[4][7], "")
         self.assertEqual(rows, legacy.sheet_rows(records)[0])

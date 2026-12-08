@@ -3,7 +3,11 @@
 WoWSims JSON carries item/enchant IDs, but not dependable item names,
 icons or item-level metadata. Don't invent these or score missing enchants.
 """
+import gzip
 import json
+from functools import lru_cache
+from pathlib import Path
+from hyped_ogre.features.characters import armory, sim_links
 import sqlite3
 from cogs import forever_item_data
 from datetime import datetime
@@ -107,7 +111,7 @@ def latest_profiles(db_path):
         con.row_factory = sqlite3.Row
         return [dict(r) for r in con.execute("""
             SELECT c.character_id, c.discord_id, c.name, c.class_name,
-                   c.spec, g.submitted_at, g.raw_text
+                   c.spec, c.role, g.submitted_at, g.raw_text
             FROM characters c
             JOIN gear_exports g ON g.export_id = (
                 SELECT g2.export_id FROM gear_exports g2
@@ -166,6 +170,13 @@ def _exported_uk(value):
         return ""
 
 
+@lru_cache(maxsize=1)
+def gear_names():
+    path = Path(__file__).resolve().parents[3] / "assets" / "forever-gear-names.json.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        return json.load(stream)
+
+
 def sheet_rows(profiles, item_catalog=None):
     """One clean, bounded tab with named Forever items and resolved iLvl."""
     item_catalog = item_catalog or {}
@@ -176,6 +187,7 @@ def sheet_rows(profiles, item_catalog=None):
          "a conservative standard-slot check, not a full enchant audit."],
         list(HEADERS),
     ]
+    names = gear_names()
     headings = []
     for record in profiles[:MAX_CHARACTERS]:
         profile = parse_export(record["raw_text"])
@@ -190,16 +202,21 @@ def sheet_rows(profiles, item_catalog=None):
             label, profile["level"] or "Unknown",
             f"{klass} / {spec}", summary(profile, item_catalog),
             ("Professions: " + ", ".join(profile["professions"]))
-            if profile["professions"] else "", "", "", "", exported,
+            if profile["professions"] else "", armory.public_url(label) or "",
+            sim_links.gear_link(record, profile) or "", "", exported,
         ])
         for slot in profile["slots"]:
             item_id = slot["id"]
             enchant_id = slot["enchant"] if item_id else None
             metadata = forever_item_data.lookup(item_catalog, item_id)
+            name = names["items"].get(str(item_id)) or metadata.get("name")
+            suffix = names["suffixes"].get(str(slot["random_suffix"]))
+            if name and suffix and not name.endswith(suffix):
+                name += " " + suffix
             rows.append([
                 label, "", "", slot["slot"],
-                metadata.get("name") or (f"Item #{item_id}" if item_id else "Empty"),
-                f"Enchant #{enchant_id}" if enchant_id else
+                name or (f"Item #{item_id}" if item_id else "Empty"),
+                names["enchants"].get(str(enchant_id), f"Enchant #{enchant_id}") if enchant_id else
                 ("Not reported" if item_id else "—"),
                 f"{forever_item_data.WOWHEAD_BASE}{item_id}" if item_id else "",
                 metadata.get("level") or "", "",

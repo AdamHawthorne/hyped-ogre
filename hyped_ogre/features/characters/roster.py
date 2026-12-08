@@ -1,12 +1,15 @@
 """Compact role-grouped roster embeds for main characters only."""
 
 import math
+import os
+from hyped_ogre.features import guild_sync
 import sqlite3
 
 import discord
 from cogs import raid_signup as raid
 from cogs.emojis import markup
 from hyped_ogre.features.raids.schedule import signup_role_group
+from hyped_ogre.features.raids.season import START
 from . import armory, equipment, items, attunement
 
 ROSTER_IMAGE = "https://i.vgy.me/asI88C.png"
@@ -61,18 +64,19 @@ def rows(path):
             "ON b.character_id=c.character_id "
             "WHERE c.roster_visible=1 ORDER BY c.is_main DESC,LOWER(c.name),c.character_id")]
         window = [r[0] for r in con.execute(
-            "SELECT raid_id FROM raids WHERE archived_at IS NOT NULL ORDER BY raid_at DESC LIMIT 4")]
+            "SELECT raid_id FROM raids WHERE archived_at IS NOT NULL AND julianday(raid_at) >= julianday(?) ORDER BY julianday(raid_at) DESC, raid_id DESC LIMIT 4", (START.isoformat(),))]
         credits = {}
         if window:
             for row in con.execute(
                 "SELECT discord_id,COUNT(DISTINCT raid_id) FROM attendance WHERE raid_id IN ("
-                + ",".join("?" for _ in window) + ") AND status IN ('Attended','Late','AFK') GROUP BY discord_id",
+                + ",".join("?" for _ in window) + ") AND status='Attended' GROUP BY discord_id",
                 window):
                 credits[row[0]] = row[1]
     armory_levels = armory.cached(path)
     exports = {entry["character_id"]: entry
                for entry in equipment.latest_profiles(path)}
     catalog = items.cached_catalog(path) if exports else {}
+    captured = guild_sync.latest_levels_by_name() if os.getenv("HYPED_SYNC_ENABLED") == "true" else {}
     for character in characters:
         character["attendance"] = (f"{100 * credits.get(character['discord_id'], 0) / len(window):.0f}%"
                                    if window else "N/A")
@@ -84,6 +88,11 @@ def rows(path):
         character["level"] = live_level if valid_live else None
         character["level_source"] = "Blizzard" if valid_live else None
 
+        if not valid_live and character["is_main"]:
+            level = captured.get(guild_sync._canonical_name(character["name"]))
+            if level:
+                character["level"] = level["level"]
+                character["level_source"] = "Companion"
         character["ilvl"] = display_ilvl(live.get("ilvl"))
         character["ilvl_source"] = "Blizzard" if character["ilvl"] != "N/A" else None
         export = exports.get(character["character_id"])

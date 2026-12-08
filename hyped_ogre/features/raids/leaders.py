@@ -9,10 +9,12 @@ import os
 
 from cogs.raid_schedule import database, read_raid, read_public_roster
 
-GROUPS = ("Hyjal", "Barrows 🔸", "Barrows 🔹", "Ony")
+GROUPS = ("Hyjal", "Hyjal 🔸", "Hyjal 🔹", "Barrows 🔸", "Barrows 🔹", "Ony")
 
 
 def group_label(group):
+    if group.startswith("Hyjal · 20-player "):
+        return "Hyjal " + group[-1]
     if group == "Hyjal · 20-player":
         return "Hyjal"
     if group == "Barrows · 10-player 🔸":
@@ -30,6 +32,9 @@ def member_groups(assignment):
     result = set()
     if "hyjal" in tokens:
         result.add("Hyjal")
+    for team in ("🔸", "🔹"):
+        if f"hyjal {team}" in tokens:
+            result.add(f"Hyjal {team}")
     if "ony" in tokens:
         result.add("Ony")
     if tokens & {"barrows 🔸", "barrows 🔹", "barrows a", "barrows b",
@@ -62,6 +67,10 @@ def effective_leaders(path, event, selected):
             for group in member_groups(str(row[2])):
                 members.setdefault(group, set()).add(str(row[0]))
     saved = read_leaders(path, event["raid_id"])
+    if "Hyjal 🔸" in present:
+        if "Hyjal" in saved:
+            saved.setdefault("Hyjal 🔸", saved["Hyjal"])
+        members.setdefault("Hyjal 🔸", set()).update(members.get("Hyjal", ()))
     result = {}
     for group in GROUPS:
         if group not in present or group not in saved:

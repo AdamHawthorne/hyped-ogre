@@ -6,7 +6,7 @@ when provided by a Sheets sync. Historical signup/absence records are fallbacks
 only where no final attendance decision has been recorded. 'Attend' means
 signed up, NOT proof of actual attendance.
 """
-from datetime import datetime
+from hyped_ogre.features.raids.season import in_season
 
 STATES = {
     "Attended": "Attended", "Late": "Late", "AFK": "AFK",
@@ -39,6 +39,8 @@ def history_for_raid(db_path, current_raid_id, attendance_rows=None):
                 completed = {row[0] for row in con.execute(
                     "SELECT raid_id FROM raids WHERE archived_at IS NOT NULL"
                 )}
+        if any(rid == current_raid_id and in_season(when) for rid, when in raids):
+            raids = [(rid, when) for rid, when in raids if in_season(when)]
         positions = [r[0] for r in raids]
         if current_raid_id not in positions:
             return {}

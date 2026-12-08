@@ -93,6 +93,7 @@ class LayoutAndBuffTests(unittest.TestCase):
         for row in body:
             if row[8] == "Signed":
                 row[9] = "Selected"
+                row[11:14] = ["No", "No", "No"]
             if row[16] == "42":
                 row[11] = "Yes"
                 row[12] = "🔸"

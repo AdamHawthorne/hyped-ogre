@@ -707,9 +707,10 @@ def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
     has_ubrs = any("ubrs" in name or "upper blackrock spire" in name for name in instances)
     has_ony = any("ony" in name for name in instances)
 
+    split_hyjal = any(any(token.strip() in ("Hyjal 🔸", "Hyjal 🔹") for token in (entry[1] or "").split(",")) for entry in public_roster)
     group_titles = []
     if has_hyjal:
-        group_titles.append("Hyjal · 20-player")
+        group_titles.extend(("Hyjal · 20-player 🔸", "Hyjal · 20-player 🔹") if split_hyjal else ("Hyjal · 20-player",))
     if has_barrows:
         group_titles.extend(("Barrows · 10-player 🔸", "Barrows · 10-player 🔹"))
     if has_ubrs:
@@ -748,8 +749,10 @@ def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
         tokens = {item.strip().casefold() for item in (assignment or "").split(",")}
         split = _split_from_tokens(tokens)
         matched = False
-        if has_hyjal and "hyjal" in tokens:
-            groups["Hyjal · 20-player"].append(clean_name)
+        if has_hyjal and tokens & {"hyjal", "hyjal 🔸", "hyjal 🔹"}:
+            team = "🔹" if "hyjal 🔹" in tokens else "🔸"
+            title = f"Hyjal · 20-player {team}" if split_hyjal else "Hyjal · 20-player"
+            groups[title].append(clean_name)
             matched = True
         if has_barrows and (
             {"barrows 🔸", "barrows 🔹", "barrows a", "barrows b",
@@ -852,6 +855,8 @@ def raid_roster_status(event):
 
 def roster_group_heading(title):
     """Use the same instance/diamond headings in previews and public rosters."""
+    if title.startswith("Hyjal · 20-player "):
+        return f"**Hyjal** {title[-1]}"
     if title.startswith("Barrows · 10-player "):
         return f"**Barrows** {title[-1]}"
     if title == "Hyjal · 20-player":

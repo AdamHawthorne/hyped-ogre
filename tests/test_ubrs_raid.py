@@ -40,7 +40,8 @@ class UBRSRaidTests(unittest.TestCase):
         )
         selected = next(row for row in rows if row[16] == "42")
         self.assertEqual(len(selected), 21)
-        self.assertEqual(selected[20], "No")
+        self.assertEqual(selected[20], "Yes")
+        selected[9] = "Bench"
         self.assertEqual(sheet._approved(rows, self.event), [])
         selected[9] = "Selected"
         selected[20] = "Yes"

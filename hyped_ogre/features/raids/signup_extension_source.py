@@ -2374,6 +2374,8 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
     )
     @app_commands.choices(group=[
         app_commands.Choice(name="Hyjal", value="Hyjal"),
+        app_commands.Choice(name="Hyjal 🔸", value="Hyjal 🔸"),
+        app_commands.Choice(name="Hyjal 🔹", value="Hyjal 🔹"),
         app_commands.Choice(name="Barrows 🔸", value="Barrows 🔸"),
         app_commands.Choice(name="Barrows 🔹", value="Barrows 🔹"),
         app_commands.Choice(name="Ony", value="Ony"),

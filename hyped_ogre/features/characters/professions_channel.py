@@ -1069,14 +1069,20 @@ class ProfessionBoard(commands.GroupCog, group_name="professions",
             )
             return
         await interaction.response.defer(ephemeral=True)
-        rows = await asyncio.to_thread(
-            priority_recipes.audit, raid.RAID_DB, profession.value
-        )
+        try:
+            rows = await asyncio.to_thread(priority_recipes.audit, raid.RAID_DB, profession.value)
+        except (sqlite3.Error, ValueError):
+            LOG.exception("Priority recipe lookup failed")
+            await interaction.followup.send("Recipe lookup failed. Try again after the next sync.", ephemeral=True)
+            return
         output = priority_recipes.format_audit(rows, profession.value)
-        await interaction.followup.send(
-            output, ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        while output:
+            end = len(output) if len(output) <= 1900 else output.rfind("\n", 0, 1901)
+            if end <= 0:
+                end = min(1900, len(output))
+            await interaction.followup.send(output[:end], ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+            output = output[end:].lstrip("\n")
 
     @app_commands.command(
         name="preview",
