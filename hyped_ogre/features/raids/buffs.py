@@ -76,6 +76,9 @@ def instance_summaries(body, event):
         available = next((i for i, entry in enumerate(output) if entry is None), None)
         if available is not None:
             output[available] = ("UBRS", _selected(body, 20, "Yes"))
+    if "hyjal" in names and any(len(row) > 11 and row[11] in ("🔸", "🔹") for row in body):
+        output[2] = ("Hyjal 🔸", _selected(body, 11, "🔸") + _selected(body, 11, "Yes"))
+        output.append(("Hyjal 🔹", _selected(body, 11, "🔹")))
     return [
         (f"{name} ({len(missing_entries(assigned))})",
          missing_coverage(assigned)) if entry else ("", "")

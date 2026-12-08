@@ -13,7 +13,7 @@ class RaidFollowupTests(unittest.TestCase):
         raids = {
             n: {
                 "raid_id": n,
-                "raid_at": f"2026-10-{n:02d}T20:00:00+00:00",
+                "raid_at": f"2026-12-{n+7:02d}T20:00:00+00:00",
                 "archived_at": "done" if n < 6 else None,
             }
             for n in range(1, 7)
@@ -22,6 +22,8 @@ class RaidFollowupTests(unittest.TestCase):
         def row(raid, member, status):
             return [str(raid), "date", str(member), "", "", "", "", "", "Bench", status]
 
+        preseason, credit = sheets.rolling_attendance({1: raids[1]}, [row(1, 42, "Attended")])
+        self.assertEqual((preseason, credit), ([], {}))
         records = [row(n, 42, "Attended") for n in (1, 2, 3, 4)]
         records += [
             row(4, 42, "Attended"),

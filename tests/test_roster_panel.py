@@ -88,7 +88,7 @@ class RosterDataTests(unittest.TestCase):
     def test_percent_uses_last_four_completed_raids_and_account_not_character(self):
         raid.save_character(42, 'Alt', 'Mage', 'Frost', 'DPS', self.path)
         for n in range(1, 7):
-            schedule.save_raid(self.path, n, f'2026-12-{n:02} 19:00', 'Hyjal (20m)', wowsims_policy='optional')
+            schedule.save_raid(self.path, n, f'2026-12-{n+7:02} 19:00', 'Hyjal (20m)', wowsims_policy='optional')
         with raid.database(self.path) as con:
             con.execute("UPDATE raids SET archived_at='complete' WHERE raid_id<=5")
             for n in (1, 2, 3, 6):

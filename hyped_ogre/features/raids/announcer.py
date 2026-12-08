@@ -125,6 +125,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=()):
         key = group_label(group)
         if key == "Hyjal":
             title = f"Hyjal ({len(players)}) 🔹🔸"
+        elif key.startswith("Hyjal "):
+            title = f"Hyjal ({len(players)}) {key[-1]}"
         elif key.startswith("Barrows"):
             title = f"Barrows ({len(players)}) {key[-1]}"
         elif key == "Ony":

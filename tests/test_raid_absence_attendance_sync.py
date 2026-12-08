@@ -45,7 +45,7 @@ class AbsenceAttendanceTests(unittest.TestCase):
             row[0], row[2], row[4], row[9] = "1", "42", str(self.cid), existing
             attendance.append(row)
         roster_header = [""] * 15
-        roster_header[8] = "Last 4 completed raids"
+        roster_header[8] = "Season 1 · last 4 raids"
         with patch.object(sheets.raid_sheets, "_raid_snapshot",
                           return_value=([], {1: self.event}, [], [], [])), \
              patch.object(sheets, "_permanent_read",

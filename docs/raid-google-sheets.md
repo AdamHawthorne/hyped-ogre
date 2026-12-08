@@ -197,8 +197,8 @@ Below the fixed headings, registrations appear under five sections:
 | D | Spec | Ogre |
 | E | Role | Ogre |
 | F | Main / Alt | Ogre |
-| G | Selection: Pending / Selected / Bench / Not selected | Leadership |
-| H | Hyjal: No / Yes | Leadership |
+| G | Selection: Selected / Bench / Not selected | Leadership |
+| H | Hyjal: No / 🔸 / 🔹 | Leadership |
 | I | Barrows: No / 🔸 / 🔹 | Leadership |
 | J | Ony: No / Yes | Leadership |
 | K | Show: No / Yes | Leadership |
@@ -229,18 +229,18 @@ publishes the roster; **Show on Discord** continues to apply then.
 Existing players' manual visibility choices in Sheets are preserved
 when the poster's default is changed.
 
-For a player to appear in Hyjal, for example: choose **Selected** (G),
-**Yes** (K, Show), and **Yes** (H, Hyjal). For Barrows, select the relevant
-team symbol in column I. Changes are noticed at the next successful ~60-second sync.
-Hyjal remains one roster headed by 🔸🔹 and Barrows has two rosters
-headed 🔸 and 🔹. The diamond headers stay visible after players appear.
+New sign-ups default to Selected. Leadership can bench a player in G or
+set their Hyjal team in H and Barrows team in I independently. New Hyjal
+assignments fill orange up to 20, then blue. Existing Hyjal Yes entries
+stay together on orange. Existing Bench, Not selected and individual No
+instance choices are preserved. Confirmed players must have Show enabled.
 Names have no bullet prefixes. The bot uses server custom emoji named
 `Tank`, `Healer`, `DPS`, `Ranged` and class names such as `Warrior` and
 `Mage`, when present; readable Unicode icons are the fallback.
 Class/spec/role data travels with the private selected roster, including PUGs.
 
 The private **Preview / Confirm Roster** screen groups names under the same
-instance headings: Hyjal with both diamonds, then the orange and blue Barrows
+instance headings: separate orange and blue Hyjal teams, then the orange and blue Barrows
 groups. Names use small Discord subtext without repeating each player's
 assignment. Large previews continue across private messages so every selected
 name is shown. Opening the preview does not confirm the raid or change sign-ups.
@@ -428,7 +428,7 @@ exceptions are preserved. The raid closes and the Sheet stays visible until
 leadership hides it manually. Existing manually hidden tabs are respected.
 
 Forever Roster column I shows recorded attendance in the latest four completed
-guild raids, keyed by Discord ID across characters. Three recorded attendances
+guild raids from 9 December 2026 UK time onwards, keyed by Discord ID across characters. Three recorded attendances
 qualify. Duplicate character records never count twice; pending, absent, excused
 and future uncompleted raids earn no credit. This is an eligibility indicator;
 it does not automatically change Discord roles or in-game ranks.

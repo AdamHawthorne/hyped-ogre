@@ -79,8 +79,8 @@ class GearParserTests(unittest.TestCase):
         self.assertEqual(rows[3][0], "Horrible")
         self.assertEqual(rows[3][1], 15)
         self.assertEqual(rows[4][3], "Head")
-        self.assertEqual(rows[4][4], "Item #10638")
-        self.assertEqual(rows[4][5], "Enchant #15")
+        self.assertEqual(rows[4][4], "Long Draping Cape")
+        self.assertEqual(rows[4][5], "Light Armor Kit (Stamina +1 and Armor +8)")
         self.assertEqual(rows[4][6],
                          "https://www.wowhead.com/forever/item=10638")
         self.assertEqual(rows[5][3], "Neck")

@@ -19,7 +19,7 @@ class RaidHistoryTests(unittest.TestCase):
         self.db = str(Path(self.tmp.name) / "raid.db")
         raid.create_schema(self.db)
         schedule.ensure_raid_fields(self.db)
-        for idx, day in enumerate((1, 4, 7, 10, 13, 16, 19), 1):
+        for idx, day in enumerate((9, 12, 15, 18, 21, 24, 27), 1):
             schedule.save_raid(self.db, idx,
                                f"2026-12-{day:02d} 20:00", "Hyjal (20m)")
         raid.save_character(42, "Snore Mon", "Warrior", "Protection", "Tank",

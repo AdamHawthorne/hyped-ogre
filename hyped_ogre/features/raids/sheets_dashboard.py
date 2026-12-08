@@ -18,6 +18,8 @@ TITLE_COLOR = {key: ((LEADERSHIP_ACCENT >> shift) & 255) / 255
 from cogs.raid_schedule import (confirmed_roster, database, read_raid,
                                 read_signup_roster, set_wcl_url, validate_wcl_url)
 
+from hyped_ogre.features.raids import season
+
 UK = ZoneInfo("Europe/London")
 LOGGER = logging.getLogger(__name__)
 COLUMNS = (
@@ -34,9 +36,9 @@ MELEE = {
     ("hunter", "survival"),
 }
 VALUES = {
-    9: ("Pending", "Selected", "Bench", "Not selected"),
+    9: ("Selected", "Bench", "Not selected"),
     10: ("No", "Yes"),
-    11: ("No", "Yes"),
+    11: ("No", "🔸", "🔹"),
     12: ("No", "🔸", "🔹"),
     13: ("No", "Yes"),
     20: ("No", "Yes"),
@@ -279,6 +281,20 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
     acknowledged = _acknowledged_members(db_path, event["raid_id"])
     legacy = legacy or {}
     guests.extend(legacy.get("_guests", []))
+    instance_names = " ".join(
+        (event.get(k) or "").lower() for k in
+        ("instance_1", "instance_2", "instance_3")
+    )
+    has_barrows = "barrows" in instance_names
+    barrows_counts = {"🔸": 0, "🔹": 0}
+    hyjal_sizes = {"🔸": 0, "🔹": 0}
+    for row in [*manual.values(), *guests]:
+        if row[8] == "Signed" and row[9] in ("Selected", "Pending"):
+            team = "🔸" if row[11] == "Yes" else row[11]
+            if team in hyjal_sizes:
+                hyjal_sizes[team] += 1
+        if row[8] == "Signed" and row[9] == "Selected" and row[12] in barrows_counts:
+            barrows_counts[row[12]] += 1
     groups = {section: [] for section in SECTIONS}
     registered = set()
     for signup in signups:
@@ -293,9 +309,14 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
         absence = absent_by_member.get(member_id)
         absent = bool(absence or signup["availability"] == "Unavailable")
         was_absent = previous[8] == "Absent"
+        empty_pending = previous[9] == "Pending" and all(
+            previous[index] in ("", "No") for index in (11, 12, 13, 20)
+        )
         def choice(index, key, default):
             if absent or was_absent:
-                return "Not selected" if index == 9 and absent else default
+                return ("Not selected" if index == 9 else "No") if absent else default
+            if empty_pending and index in (11, 12, 13, 20):
+                return default
             return previous[index] or migrated.get(key) or default
         sign_note = signup.get("note") or ""
         if absence:
@@ -314,20 +335,34 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             "Legacy SimC" if uploaded.get("simc_latest") else
             "Not submitted"
         )
+        selection = choice(9, "selection", "Selected")
+        if selection == "Pending":
+            selection = "Selected"
+        # Keep a single Hyjal roster together until its first 20 seats fill.
+        first_team = "🔸" if hyjal_sizes["🔸"] < 20 else "🔹"
+        hyjal = choice(11, "hyjal", first_team if "hyjal" in instance_names else "No")
+        if hyjal == "Yes":
+            hyjal = "🔸"
+        if selection == "Selected" and hyjal in hyjal_sizes and (was_absent or empty_pending or not previous[11]):
+            hyjal_sizes[hyjal] += 1
+        barrows_default = min(barrows_counts, key=barrows_counts.get) if has_barrows else "No"
+        barrows = choice(12, "barrows", barrows_default)
+        if not absent and barrows in barrows_counts and (was_absent or previous[12] not in barrows_counts):
+            barrows_counts[barrows] += 1
         row = [
             name, signup["character"], signup["class_name"], signup["spec"],
             signup["role"], "Main" if profile.get("is_main", 1) else "Alt",
             sign_note, signup["submitted_at"], "Absent" if absent else "Signed",
-            choice(9, "selection", "Pending"),
+            selection,
             "No" if absent else choice(10, "show", "Yes" if event.get("default_show_discord", 1) else "No"),
-            choice(11, "hyjal", "No"),
-            choice(12, "barrows", "No"),
-            choice(13, "ony", "No"),
+            hyjal,
+            barrows,
+            choice(13, "ony", "Yes" if "ony" in instance_names else "No"),
             previous[14] or migrated.get("notes") or "",
             gear_status, member_id, char_id,
             (absence.get("signed_off_at") or "") if absence else "",
             history.get(member_id, "— · — · — | — · — · —"),
-            choice(20, "ubrs", "No"),
+            choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
         groups[_group(signup, absent)].append(row)
 
@@ -353,6 +388,10 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
     for guest in guests:
         guest[8] = guest[8] or "Signed"
         guest = (guest + [""] * len(COLUMNS))[:len(COLUMNS)]
+        if guest[9] in ("", "Pending"):
+            guest[9] = "Not selected" if guest[8] == "Absent" else "Selected"
+        if guest[11] == "Yes":
+            guest[11] = "🔸"
         groups[_group({"role": guest[4], "class_name": guest[2],
                        "spec": guest[3]}, guest[8] == "Absent")].append(guest)
 
@@ -392,7 +431,9 @@ def _approved(rows, event, *, include_details=False):
                 row[10].strip().casefold() != "yes" or not row[1].strip()):
             continue
         assignment = []
-        if has_hyjal and row[11].strip().casefold() == "yes":
+        if has_hyjal and row[11] in ("🔸", "🔹"):
+            assignment.append("Hyjal " + row[11])
+        elif has_hyjal and row[11].strip().casefold() == "yes":
             assignment.append("Hyjal")
         if has_barrows and row[12].strip() in ("🔸", "🔹"):
             assignment.append("Barrows " + row[12].strip())
@@ -437,7 +478,7 @@ def _header(event, body, tab, *, current_selected_total=None):
     # H2:H5 = the corresponding missing-buff list.
     # Keep the fixed dashboard coordinates separate from the reordered
     # player table below row 7.
-    coverage_cells = coverage
+    coverage_cells = [*coverage, ("", "")]
     lines = [
         [title],
         ["Date", when.strftime("%A, %d %B %Y"), "Status", state,
@@ -449,7 +490,7 @@ def _header(event, body, tab, *, current_selected_total=None):
          event.get("archive_notes") or "", "", "", *coverage_cells[2]],
         [f"{signed} signed · {absent} absent", "", "", "", "", "",
          *coverage_cells[3]],
-        ["", "", "", "", "", "", "", "", "Selected players",
+        ["", "", "", "", "", "", *coverage_cells[4], "Selected players",
          str(selected if current_selected_total is None else current_selected_total)],
         list(COLUMNS),
     ]
@@ -704,6 +745,11 @@ def _write(session, title, sid, existing, rows):
     new_display = [row if index < 6 else _display(row)
                    for index, row in enumerate(needed)]
     changed = old_display != new_display
+    layout = _section_positions(rows)
+    if changed and _FORMATTED_SECTION_LAYOUTS.get(sid) != layout:
+        # Existing tabs reject diamond values until their strict dropdowns migrate.
+        _paint_sections(session, sid, rows)
+        _FORMATTED_SECTION_LAYOUTS[sid] = layout
     if changed:
         raid_sheets._json(
             session, "PUT", f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values/"
@@ -714,7 +760,7 @@ def _write(session, title, sid, existing, rows):
     # Even when data is unchanged, repair pre-existing fixed-position styling
     # once on the next sync following deployment/restart.
     layout = _section_positions(rows)
-    if changed or _FORMATTED_SECTION_LAYOUTS.get(sid) != layout:
+    if _FORMATTED_SECTION_LAYOUTS.get(sid) != layout:
         _paint_sections(session, sid, rows)
         _FORMATTED_SECTION_LAYOUTS[sid] = layout
     return sum(a != b for a, b in zip(
@@ -932,6 +978,8 @@ def _one(session, db_path, event, names, titles, attendance_rows=None):
                 ]},
             )
     existing = [] if new else _read(session, title)
+    if existing and event.get("archived_at") and not season.in_season(event["raid_at"]):
+        return 0, existing
     invalid_wcl = _apply_wcl_from_sheet(db_path, event, existing)
     invalid_notes = _apply_notes_from_sheet(db_path, event, existing)
     # Also recover a sheet created just before an interrupted first write.
@@ -1086,13 +1134,13 @@ def _permanent_write_cell(session, tab, cell, value):
 
 def _attendance_formula(row_number, status):
     return (f'=SUMPRODUCT((\'Forever Attendance\'!$C$6:$C$1000=$B{row_number})*'
-            f'(IFERROR(DATEVALUE(\'Forever Attendance\'!$B$6:$B$1000),0)>=TODAY()-90)*'
+            f'(IFERROR(DATEVALUE(\'Forever Attendance\'!$B$6:$B$1000),0)>=MAX(TODAY()-90,DATE(2026,12,9)))*'
             f'(\'Forever Attendance\'!$J$6:$J$1000="{status}"))')
 
 
 def rolling_attendance(raids, attendance):
     """Credit recorded attendance across the last four completed guild raids."""
-    window = sorted((event for event in raids.values() if event.get("archived_at")),
+    window = sorted((event for event in raids.values() if event.get("archived_at") and season.in_season(event["raid_at"])),
                     key=lambda event: (datetime.fromisoformat(event["raid_at"]).timestamp(), event["raid_id"]), reverse=True)[:4]
     completed_ids = {str(event["raid_id"]) for event in window}
     attended = {}
@@ -1117,10 +1165,11 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
                       for i, row in enumerate(old_attendance[1:])
                       if len(row) > 2 and str(row[0]).isdigit() and str(row[2]).isdigit()}
     window, attended = rolling_attendance(raids, old_attendance[1:])
-    if not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Last 4 completed raids":
-        _permanent_write_cell(session, "Forever Roster", "I5", "Last 4 completed raids")
+    migrating_counts = not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Season 1 · last 4 raids"
     roster_next = len(old_roster) + 5
     attendance_next = len(old_attendance) + 5
+    raw_updates = []
+    formula_updates = []
     for character in characters:
         cid = str(character["character_id"])
         did = str(character["discord_id"])
@@ -1144,14 +1193,29 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
                   f"{len(attended.get(did, set()))}/{len(window)} · " + ("Eligible" if len(attended.get(did, set())) >= 3 else "Not eligible"), gear_date, ratio, *counts,
                   old[14] if len(old) > 14 else ""]
         # Formulas recalculate in Sheets; avoid rewriting unchanged profiles.
-        if not previous or old[:10] != [str(v) for v in values[:10]]:
-            _permanent_write(session, "Forever Roster", row_number,
-                             values[:10] + [""] * 4 + values[14:])
-            url = f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values/" + quote(
-                f"'Forever Roster'!K{row_number}:N{row_number}", safe="'!:")
-            raid_sheets._json(session, "PUT", url,
-                params={"valueInputOption": "USER_ENTERED"},
-                json={"values": [[ratio, *counts]]})
+        if migrating_counts or not previous or old[:10] != [str(v) for v in values[:10]]:
+            raw_updates.append({"range": f"'Forever Roster'!A{row_number}:J{row_number}",
+                                "values": [values[:10]]})
+            formula_updates.append({"range": f"'Forever Roster'!K{row_number}:N{row_number}",
+                                    "values": [[ratio, *counts]]})
+    if migrating_counts:
+        # Historical roster rows can survive a character rename/deletion.
+        # They are outside the current roster and must not retain old eligibility.
+        active_ids = {str(character["character_id"]) for character in characters}
+        for cid, (number, _) in roster_map.items():
+            if cid not in active_ids:
+                raw_updates.extend((
+                    {"range": f"'Forever Roster'!I{number}", "values": [[""]]},
+                    {"range": f"'Forever Roster'!K{number}:N{number}", "values": [[""] * 4]},
+                ))
+    # Apply formulas first, so a retry after interruption still sees stale identity rows.
+    for mode, updates in (("USER_ENTERED", formula_updates), ("RAW", raw_updates)):
+        if updates:
+            raid_sheets._json(session, "POST",
+                f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values:batchUpdate",
+                json={"valueInputOption": mode, "data": updates})
+    if migrating_counts:
+        _permanent_write_cell(session, "Forever Roster", "I5", "Season 1 · last 4 raids")
     for raid_id, players in raid_rosters.items():
         event = raids.get(raid_id)
         if not event or not (event.get("roster_published") or event.get("archived_at")):
@@ -1377,6 +1441,9 @@ def _sync_gear_tab(session, db_path, titles):
                     f'=HYPERLINK("{forever_item_data.WOWHEAD_BASE}{item_id}","View item")'
                 ])
                 continue
+        if index in headings and link.startswith("https://www.wowsims.com/forever/"):
+            hyperlinks.append([f'=HYPERLINK("{link}","WoWSims gear")'])
+            continue
         # Formula update must not accidentally erase G3 column heading.
         hyperlinks.append([link if index == 2 else ""])
     raid_sheets._json(
@@ -1408,6 +1475,15 @@ def _sync_gear_tab(session, db_path, titles):
             "textFormat": {"foregroundColor": white, "bold": True}}},
         "fields": "userEnteredFormat.backgroundColor,userEnteredFormat.textFormat",
     }} for index in headings)
+    for index in headings:
+        armory_url = rows[index][5]
+        if armory_url:
+            requests.append({"updateCells": {
+                "start": {"sheetId": sid, "rowIndex": index, "columnIndex": 5},
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": "Armory"},
+                                      "userEnteredFormat": {"textFormat": {"link": {"uri": armory_url}}}}]}],
+                "fields": "userEnteredValue,userEnteredFormat.textFormat.link",
+            }})
     raid_sheets._json(
         session, "POST",
         f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}:batchUpdate",
