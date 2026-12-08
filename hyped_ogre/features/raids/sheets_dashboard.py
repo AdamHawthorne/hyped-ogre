@@ -1168,6 +1168,8 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
     migrating_counts = not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Season 1 · last 4 raids"
     roster_next = len(old_roster) + 5
     attendance_next = len(old_attendance) + 5
+    raw_updates = []
+    formula_updates = []
     for character in characters:
         cid = str(character["character_id"])
         did = str(character["discord_id"])
@@ -1192,13 +1194,26 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
                   old[14] if len(old) > 14 else ""]
         # Formulas recalculate in Sheets; avoid rewriting unchanged profiles.
         if migrating_counts or not previous or old[:10] != [str(v) for v in values[:10]]:
-            _permanent_write(session, "Forever Roster", row_number,
-                             values[:10] + [""] * 4 + values[14:])
-            url = f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values/" + quote(
-                f"'Forever Roster'!K{row_number}:N{row_number}", safe="'!:")
-            raid_sheets._json(session, "PUT", url,
-                params={"valueInputOption": "USER_ENTERED"},
-                json={"values": [[ratio, *counts]]})
+            raw_updates.append({"range": f"'Forever Roster'!A{row_number}:J{row_number}",
+                                "values": [values[:10]]})
+            formula_updates.append({"range": f"'Forever Roster'!K{row_number}:N{row_number}",
+                                    "values": [[ratio, *counts]]})
+    if migrating_counts:
+        # Historical roster rows can survive a character rename/deletion.
+        # They are outside the current roster and must not retain old eligibility.
+        active_ids = {str(character["character_id"]) for character in characters}
+        for cid, (number, _) in roster_map.items():
+            if cid not in active_ids:
+                raw_updates.extend((
+                    {"range": f"'Forever Roster'!I{number}", "values": [[""]]},
+                    {"range": f"'Forever Roster'!K{number}:N{number}", "values": [[""] * 4]},
+                ))
+    # Apply formulas first, so a retry after interruption still sees stale identity rows.
+    for mode, updates in (("USER_ENTERED", formula_updates), ("RAW", raw_updates)):
+        if updates:
+            raid_sheets._json(session, "POST",
+                f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values:batchUpdate",
+                json={"valueInputOption": mode, "data": updates})
     if migrating_counts:
         _permanent_write_cell(session, "Forever Roster", "I5", "Season 1 · last 4 raids")
     for raid_id, players in raid_rosters.items():
