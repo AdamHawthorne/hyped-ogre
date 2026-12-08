@@ -74,7 +74,7 @@ async def create_export(bot: Any, path: str | None = None) -> dict:
             "roleId": str(role.id), "roleName": role.name, "members": members}
 
 
-class GuildRankSync(commands.Cog):
+class GuildRankSync(commands.Cog, name="CompanionRankExport"):
     def __init__(self, bot):
         self.bot = bot
         self.lock = asyncio.Lock()
