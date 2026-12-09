@@ -1,7 +1,9 @@
 name: Deploy Hyped Ogre
 
-# Batch changes from main; never deploy directly on a push.
+# A main push requests a coalesced release check; schedule is a fallback.
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
@@ -26,9 +28,9 @@ concurrency:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.operation == 'deploy') && github.run_attempt == 1
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || inputs.operation == 'deploy') && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     environment: production
     outputs:
       release: ${{ steps.candidate.outputs.release }}
@@ -41,6 +43,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
+      - name: Consolidate recent main merges before any Fly access
+        if: github.event_name == 'push'
+        run: sleep 120
       - name: Check release policy and durable incident gate
         id: gate
         env:

@@ -181,10 +181,10 @@ class FlyReleaseTests(unittest.TestCase):
 
 
 class DeploymentWiringTests(unittest.TestCase):
-    def test_manual_only_deploy_rechecks_exact_main_revision(self):
+    def test_coalesced_deploy_rechecks_exact_main_revision(self):
         workflow = (ROOT / ".github/workflows/deploy-manual.yml").read_text()
         safety = (ROOT / ".github/workflows/safety.yml").read_text()
-        self.assertNotIn("  push:\n    branches: [main]", workflow)
+        self.assertIn("  push:\n    branches: [main]", workflow)
         self.assertIn("  workflow_dispatch:", workflow)
         self.assertIn("inputs:", workflow)
         self.assertNotIn("pull_request:", workflow)
