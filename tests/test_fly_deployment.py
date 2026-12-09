@@ -181,18 +181,17 @@ class FlyReleaseTests(unittest.TestCase):
 
 
 class DeploymentWiringTests(unittest.TestCase):
-    def test_main_push_and_manual_fallback_deploy_after_pr_checks(self):
+    def test_manual_only_deploy_rechecks_exact_main_revision(self):
         workflow = (ROOT / ".github/workflows/deploy-manual.yml").read_text()
         safety = (ROOT / ".github/workflows/safety.yml").read_text()
-        self.assertIn("  push:\n    branches: [main]", workflow)
+        self.assertNotIn("  push:\n    branches: [main]", workflow)
         self.assertIn("  workflow_dispatch:", workflow)
-        self.assertNotIn("inputs:", workflow)
+        self.assertIn("inputs:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
-        # The full Linux/Windows/Docker suite is run on the PR *before*
-        # merging; never repeat those expensive jobs on the main push.
-        self.assertNotIn("uses: ./.github/workflows/safety.yml", workflow)
-        self.assertNotIn("needs: checks", workflow)
+        # Recheck the exact merged revision before a manually approved release.
+        self.assertIn("uses: ./.github/workflows/safety.yml", workflow)
+        self.assertIn("needs: checks", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("environment: production", workflow)
         self.assertIn("  workflow_call:", safety)

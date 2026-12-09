@@ -10,3 +10,5 @@ These instructions apply to all contributors and automated agents working on thi
 - Verify the intended running release, original volume attachment, machine health, and a harmless Discord interaction before reporting deployment success. Clearly distinguish a committed change from a successful production deployment.
 
 During an active incident, prefer preserving a functioning bot over forcing a code update. Documentation-only changes should not trigger deployment.
+
+Release policy: merging main never deploys. Only a fresh manual dispatch with exact main SHA, full checks and an explicitly enabled production environment may release. Routine releases are blocked Wednesday/Sunday 18:00 through 03:00 UK the next day. Close the release gate during incidents. No automatic recovery mutations are allowed; use read-only inspection and a reviewed recovery plan.

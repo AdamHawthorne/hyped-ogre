@@ -1,0 +1,25 @@
+import os
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from production_policy import check, raid_window
+
+class ProductionPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {"HYPED_PRODUCTION_ENABLED":"true","CONFIRM_SHA":"a"*40,
+                    "GITHUB_SHA":"a"*40,"GITHUB_REF":"refs/heads/main","GITHUB_RUN_ATTEMPT":"1"}
+        self.safe = datetime(2026,12,9,12,tzinfo=timezone.utc)
+    def test_valid(self):
+        check(self.env,self.safe)
+    def test_fail_closed(self):
+        for key,value in [("HYPED_PRODUCTION_ENABLED",""),("CONFIRM_SHA","b"*40),
+                          ("GITHUB_REF","refs/heads/other"),("GITHUB_RUN_ATTEMPT","2")]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check({**self.env,key:value},self.safe)
+    def test_raid_windows_and_bst(self):
+        for value in ["2026-12-09T23:00:00+00:00","2026-12-10T02:59:00+00:00",
+                      "2026-12-13T20:00:00+00:00","2027-07-04T17:00:00+00:00"]:
+            self.assertTrue(raid_window(datetime.fromisoformat(value)))
+        self.assertFalse(raid_window(datetime.fromisoformat("2026-12-10T03:00:00+00:00")))
