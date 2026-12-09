@@ -174,6 +174,23 @@ class RaidTabsTests(unittest.TestCase):
         self.assertEqual(restored[18], displayed[-3])
         self.assertEqual(sheet._display(restored), displayed)
 
+    def test_new_signup_after_publication_waits_for_leadership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            event = self.setup_raid(path)
+            existing = sheet._header(event, sheet._rows(path, event, {}), "")
+            event["roster_published"] = 1
+            raid.save_character(45, "Late Rogue", "Rogue", "Combat", "DPS", path)
+            signup_with_export(1, 45, raid.member_characters(45, path)[0][0], path)
+            rows = sheet._header(event, sheet._rows(path, event, {}, old_rows=existing), "")
+            late = next(row for row in rows if row[16] == "45")
+            self.assertEqual(late[8:14], ["Signed", "Bench", "Yes", "No", "No", "No"])
+            self.assertEqual(late[20], "No")
+            self.assertEqual({r[0] for r in sheet._approved(rows, event)}, {"42", "43", "44"})
+            late[9], late[11] = "Selected", "🔹"
+            refreshed = sheet._header(event, sheet._rows(path, event, {}, old_rows=rows), "")
+            self.assertIn(("45", "Late Rogue", "Hyjal 🔹"), sheet._approved(refreshed, event))
+
     def test_manual_selections_follow_id_after_sort_and_absence_moves_to_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "raid.db")
