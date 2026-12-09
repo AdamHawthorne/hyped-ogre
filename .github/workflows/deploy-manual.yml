@@ -9,6 +9,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Deploy latest main, inspect machine, or attempt one guarded recovery'
+        type: choice
+        options: [deploy, inspect, recover]
+        default: deploy
 
 permissions:
   contents: read
@@ -19,7 +25,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'deploy') && github.event.head_commit.message != 'Guard production deployments and attempt one machine recovery'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production
@@ -27,6 +33,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: main
+      - name: Record actual release commit
+        run: echo "Release commit $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -45,3 +54,41 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
+
+  recovery:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy') || (github.event_name == 'push' && github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        with:
+          version: '0.5.1'
+      - name: Inspect original machine and persistent volume
+        id: inspect
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          flyctl machine list -a hyped-diceman --json > "$RUNNER_TEMP/machines.json"
+          flyctl volumes list -a hyped-diceman --json > "$RUNNER_TEMP/volumes.json"
+          jq -e '[.[] | select(.state != "destroyed")] | length == 1 and .[0].id == "874deea0e11368" and any(.[0].config.mounts[]; .volume == "vol_42kplo0e06jq2x04" and .path == "/data")' "$RUNNER_TEMP/machines.json"
+          jq -e '[.[] | select(.name == "diceman_data" and .state == "created")] | length == 1 and .[0].id == "vol_42kplo0e06jq2x04"' "$RUNNER_TEMP/volumes.json"
+          state=$(jq -r '.[] | select(.id == "874deea0e11368") | .state' "$RUNNER_TEMP/machines.json")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "Machine state: $state" >> "$GITHUB_STEP_SUMMARY"
+          flyctl machine status 874deea0e11368 -a hyped-diceman
+      - name: Attempt one metadata-only recovery if still replacing
+        if: steps.inspect.outputs.state == 'replacing' && (inputs.operation == 'recover' || github.event_name == 'push')
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl machine update 874deea0e11368 -a hyped-diceman --yes --metadata hyped_recovery_attempt="${GITHUB_RUN_ID}" --wait-timeout 120
+      - name: Recheck state and mount without further mutation
+        if: always() && steps.inspect.outcome == 'success'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          flyctl machine status 874deea0e11368 -a hyped-diceman
+          flyctl machine list -a hyped-diceman --json | jq -e '[.[] | select(.state != "destroyed")] | length == 1 and .[0].id == "874deea0e11368" and .[0].state == "started" and any(.[0].config.mounts[]; .volume == "vol_42kplo0e06jq2x04" and .path == "/data")'
