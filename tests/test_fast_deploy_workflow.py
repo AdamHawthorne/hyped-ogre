@@ -9,14 +9,14 @@ SAFETY = ROOT / ".github" / "workflows" / "safety.yml"
 
 
 class FastDeployWorkflowTests(unittest.TestCase):
-    def test_main_deploy_skips_repeated_linux_and_windows_test_jobs(self):
+    def test_main_merges_do_not_deploy_and_manual_release_retests(self):
         workflow = DEPLOY.read_text(encoding="utf-8")
-        self.assertIn("push:\n    branches: [main]", workflow)
+        self.assertNotIn("push:\n    branches: [main]", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("\n  deploy:\n", workflow)
-        self.assertNotIn("\n  checks:\n", workflow)
-        self.assertNotIn("needs: checks", workflow)
-        self.assertNotIn("uses: ./.github/workflows/safety.yml", workflow)
+        self.assertIn("\n  checks:\n", workflow)
+        self.assertIn("needs: checks", workflow)
+        self.assertIn("uses: ./.github/workflows/safety.yml", workflow)
         self.assertNotIn("Run offline tests on Windows", workflow)
         self.assertNotIn("python -m unittest", workflow)
 

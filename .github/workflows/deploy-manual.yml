@@ -1,20 +1,18 @@
 name: Deploy Hyped Ogre
 
-# Full Linux, Windows and Docker safety tests run on the pull request via
-# safety.yml before merge. Do not run the entire suite a second time here.
-# Keep this workflow limited to the release snapshot, Fly deploy and verification.
-# Require green PR checks before merging; protect main with required status checks.
-# Keep the filename for existing deployment links.
+# Merging code must never mutate production. Release an explicitly chosen main SHA.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
-        description: 'Deploy latest main, inspect machine, or attempt one guarded recovery'
+        description: 'Inspect only, or deploy the selected main revision'
         type: choice
-        options: [deploy, inspect, recover]
-        default: deploy
+        options: [inspect, deploy]
+        default: inspect
+      confirm_sha:
+        description: 'For deploy only: exact 40-character main commit SHA'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -24,76 +22,81 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && github.run_attempt == 1
+    uses: ./.github/workflows/safety.yml
+
   deploy:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'deploy') && github.event.head_commit.message != 'Guard production deployments and attempt one machine recovery' && github.event.head_commit.message != 'Inspect Ogre production snapshots without deployment'
+    needs: checks
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: production
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-          ref: main
-      - name: Record actual release commit
-        run: echo "Release commit $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
+      - name: Require explicit release approval and unchanged main
+        env:
+          HYPED_PRODUCTION_ENABLED: ${{ vars.HYPED_PRODUCTION_ENABLED }}
+          CONFIRM_SHA: ${{ inputs.confirm_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python scripts/production_policy.py
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         with:
           version: '0.5.1'
-      - name: Verify existing volume and record backup and rollback image
+      - name: Verify existing machine, volume and recovery snapshot
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_release.py prepare "$RUNNER_TEMP/hyped-release.json"
-      - name: Deploy merged commit to the existing app
+      - name: Recheck release gate immediately before deployment
+        env:
+          HYPED_PRODUCTION_ENABLED: ${{ vars.HYPED_PRODUCTION_ENABLED }}
+          CONFIRM_SHA: ${{ inputs.confirm_sha }}
+          GH_TOKEN: ${{ github.token }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python scripts/production_policy.py
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          python scripts/fly_release.py preflight "$RUNNER_TEMP/hyped-release.json"
+      - name: Deploy once, never retry automatically
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy -a hyped-diceman --remote-only --ha=false
-      - name: Verify the existing volume and running Machine
+        run: flyctl deploy -a hyped-diceman --remote-only --ha=false --image-label "git-${GITHUB_SHA}-${GITHUB_RUN_ID}"
+      - name: Verify same machine and volume, expected image and sustained started state
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          EXPECTED_IMAGE_TAG: git-${{ github.sha }}-${{ github.run_id }}
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
+      - name: Record remaining acceptance check
+        run: echo 'Infrastructure verified. Operator must verify Discord interaction and existing ledger/raid data before declaring release successful.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Incident warning
+        if: failure()
+        run: echo 'Release failed. Set HYPED_PRODUCTION_ENABLED=false, inspect read-only, and do not retry or roll back blindly.' >> "$GITHUB_STEP_SUMMARY"
 
-  recovery:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy') || (github.event_name == 'push' && (github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery' || github.event.head_commit.message == 'Inspect Ogre production snapshots without deployment')))
+  inspect:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'inspect'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     environment: production
     steps:
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         with:
           version: '0.5.1'
-      - name: Inspect original machine and persistent volume
-        id: inspect
+      - name: Read-only machine and volume inspection
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           set -euo pipefail
-          flyctl machine list -a hyped-diceman --json > "$RUNNER_TEMP/machines.json"
-          flyctl volumes list -a hyped-diceman --json > "$RUNNER_TEMP/volumes.json"
-          jq -e '[.[] | select(.state != "destroyed")] | length == 1 and .[0].id == "874deea0e11368" and any(.[0].config.mounts[]; .volume == "vol_42kplo0e06jq2x04" and .path == "/data")' "$RUNNER_TEMP/machines.json"
-          jq -e '[.[] | select(.name == "diceman_data" and .state == "created")] | length == 1 and .[0].id == "vol_42kplo0e06jq2x04"' "$RUNNER_TEMP/volumes.json"
-          state=$(jq -r '.[] | select(.id == "874deea0e11368") | .state' "$RUNNER_TEMP/machines.json")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
-          echo "Machine state: $state" >> "$GITHUB_STEP_SUMMARY"
-          flyctl machine status 874deea0e11368 -a hyped-diceman
-      - name: List existing volume snapshots (read only)
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          flyctl volumes snapshots list vol_42kplo0e06jq2x04 -a hyped-diceman --json | jq '[.[] | {id, created_at, status, size}]'
-      - name: Attempt one metadata-only recovery if still replacing
-        if: steps.inspect.outputs.state == 'replacing' && (inputs.operation == 'recover' || github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery')
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          flyctl machine update 874deea0e11368 -a hyped-diceman --yes --metadata hyped_recovery_attempt="${GITHUB_RUN_ID}" --wait-timeout 120
-      - name: Recheck state and mount without further mutation
-        if: always() && steps.inspect.outcome == 'success'
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          flyctl machine status 874deea0e11368 -a hyped-diceman
-          flyctl machine list -a hyped-diceman --json | jq -e '[.[] | select(.state != "destroyed")] | length == 1 and .[0].id == "874deea0e11368" and .[0].state == "started" and any(.[0].config.mounts[]; .volume == "vol_42kplo0e06jq2x04" and .path == "/data")'
+          flyctl machine list -a hyped-diceman --json | jq '[.[] | {id,state,region,instance_id,mounts:.config.mounts,image:.config.image}]'
+          flyctl volumes list -a hyped-diceman --json | jq '[.[] | {id,name,state,region}]'
+          flyctl volumes snapshots list vol_42kplo0e06jq2x04 -a hyped-diceman --json | jq '[.[] | {id,created_at,status,size}]'

@@ -14,6 +14,7 @@ APP = "hyped-diceman"
 MAX_SNAPSHOT_AGE = 3600
 DATA_PATHS = {
     "DB_PATH": "/data/bot.db",
+    "GUILD_SYNC_DB_PATH": "/data/guild_sync.db",
     "RAID_DB_PATH": "/data/raid_signup.db",
     "LFG_DB_PATH": "/data/lfg_board.db",
     "COUNTDOWN_DB_PATH": "/data/countdown.db",
@@ -139,7 +140,7 @@ def prepare(destination):
         f"## Hyped Ogre release\n\nCommit: `{os.environ.get('GITHUB_SHA', 'local')}`\n\n"
         f"Volume: `{volume['id']}`\n\nCompleted snapshot: `{snapshot}`\n\n"
         f"Rollback image: `{image}`\n\n"
-        f"Code rollback, retaining data: `flyctl deploy -a {APP} --image {image} --ha=false`\n"
+        f"Rollback image recorded for supervised recovery: `--image {image} --ha=false`. Do not run an independent rollback.\n"
     )
     print(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -154,6 +155,18 @@ def verify(source):
         raise ValueError(
             "Machine or data volume changed unexpectedly; inspect Fly before further changes."
         )
+    expected = os.environ.get("EXPECTED_IMAGE_TAG")
+    if expected:
+        for attempt in range(4):
+            if attempt:
+                time.sleep(30)
+                volume, machine = inspect_live()
+            if volume["id"] != previous["volume"] or machine["id"] != previous["machine"]:
+                raise ValueError("Machine or volume changed during stability check.")
+            image = machine.get("config", {}).get("image", "")
+            image_ref = machine.get("image_ref") or {}
+            if image.split("@")[0].rsplit(":", 1)[-1] != expected and image_ref.get("tag") != expected:
+                raise ValueError("Expected release image not verified; do not retry blindly.")
     print(f"Machine {machine['id']} started with the same /data volume {volume['id']}.")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
@@ -162,11 +175,22 @@ def verify(source):
             )
 
 
+def preflight(source):
+    previous = json.loads(source.read_text(encoding="utf-8"))
+    for attempt in range(3):
+        if attempt:
+            time.sleep(15)
+        volume, machine = inspect_live()
+        if (volume["id"] != previous["volume"] or machine["id"] != previous["machine"]
+                or machine.get("config", {}).get("image") != previous["rollback_image"]):
+            raise ValueError("Production changed during preflight; do not deploy.")
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 2 or args[0] not in {"prepare", "verify"}:
-        raise ValueError("Use fly_release.py prepare|verify RECORD_PATH.")
-    (prepare if args[0] == "prepare" else verify)(Path(args[1]))
+    if len(args) != 2 or args[0] not in {"prepare", "verify", "preflight"}:
+        raise ValueError("Use fly_release.py prepare|verify|preflight RECORD_PATH.")
+    {"prepare": prepare, "verify": verify, "preflight": preflight}[args[0]](Path(args[1]))
 
 
 if __name__ == "__main__":
