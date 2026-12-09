@@ -191,7 +191,7 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
         # Recheck the exact merged revision before a manually approved release.
         self.assertIn("uses: ./.github/workflows/safety.yml", workflow)
-        self.assertIn("needs: checks", workflow)
+        self.assertIn("needs: [plan, checks]", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("environment: production", workflow)
         self.assertIn("  workflow_call:", safety)
@@ -200,7 +200,7 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertIn("verify-windows:", safety)
         self.assertIn("Run migration regression guards", safety)
         self.assertLess(
-            workflow.index("fly_release.py prepare"), workflow.index("flyctl deploy")
+            workflow.index("fly_release.py prepare"), workflow.index("flyctl deploy -a hyped-diceman --remote-only --ha=false")
         )
         self.assertLess(
             workflow.index("flyctl deploy"), workflow.index("fly_release.py verify")

@@ -23,3 +23,11 @@ class ProductionPolicyTests(unittest.TestCase):
                       "2026-12-13T20:00:00+00:00","2027-07-04T17:00:00+00:00"]:
             self.assertTrue(raid_window(datetime.fromisoformat(value)))
         self.assertFalse(raid_window(datetime.fromisoformat("2026-12-10T03:00:00+00:00")))
+
+    def test_scheduled_releases_need_one_time_opt_in(self):
+        auto = {**self.env, "GITHUB_EVENT_NAME":"schedule", "CONFIRM_SHA":""}
+        with self.assertRaises(ValueError):
+            check(auto,self.safe)
+        check({**auto,"HYPED_AUTO_DEPLOY_ENABLED":"true"},self.safe)
+        with self.assertRaises(ValueError):
+            check({**auto,"HYPED_AUTO_DEPLOY_ENABLED":"true","GITHUB_RUN_ATTEMPT":"2"},self.safe)
