@@ -52,9 +52,13 @@ HOTFIX_LABELS = {
 
 
 class BodyText(HTMLParser):
-    def __init__(self, blog=False):
+    def __init__(self, blog=False, recipes=False):
         super().__init__()
         self.blog = blog
+        self.recipes = recipes
+        self.in_recipe = False
+        self.link_start = None
+        self.link_label = ""
         self.depth = 0
         self.parts = []
         self.ignored = 0
@@ -69,6 +73,23 @@ class BodyText(HTMLParser):
                 self.depth += 1
         if self.blog and not self.depth:
             return
+        if self.recipes:
+            attributes = dict(attrs)
+            if tag == "li":
+                self.in_recipe = True
+            if tag == "a":
+                self.link_start = len(self.parts)
+                self.link_label = attributes.get("title") or attributes.get("aria-label") or ""
+                slug = re.search(r"/(?:item|spell|recipe)=\d+/([a-z0-9-]+)", attributes.get("href") or "")
+                if slug and not self.link_label:
+                    self.link_label = slug[1].replace("-", " ").title()
+            if tag == "img" and self.link_start is not None and not self.link_label:
+                self.link_label = attributes.get("alt") or ""
+            if self.in_recipe and tag in {"p", "br", "div"}:
+                self.parts.append(" ")
+                return
+            if tag in {"summary", "h1", "h2", "h3", "h4"}:
+                self.parts.append("\n")
         if tag in {"p", "li", "br", "div", "blockquote", "h2", "h3", "h4", "tr"}:
             self.parts.append("\n")
         if tag == "li":
@@ -82,6 +103,20 @@ class BodyText(HTMLParser):
             return
         if self.ignored:
             return
+        if self.recipes:
+            if tag == "a" and self.link_start is not None:
+                if not "".join(self.parts[self.link_start:]).strip():
+                    self.parts.append(self.link_label)
+                self.link_start = None
+                self.parts.append(" ")
+            if tag == "li":
+                self.in_recipe = False
+                self.parts.append("\n")
+            if tag == "summary":
+                self.parts.append("\n")
+            if self.in_recipe and tag in {"p", "div"}:
+                self.parts.append(" ")
+                return
         if self.blog and self.depth and tag == "div":
             self.depth -= 1
         if tag in {"p", "li", "h2", "h3", "h4"}:
@@ -92,8 +127,8 @@ class BodyText(HTMLParser):
             self.parts.append(re.sub(r"\s+", " ", data))
 
 
-def clean(html, blog=False):
-    parser = BodyText(blog)
+def clean(html, blog=False, recipes=False):
+    parser = BodyText(blog, recipes)
     parser.feed(html)
     lines = []
     for line in "".join(parser.parts).splitlines():
@@ -141,10 +176,10 @@ class WowheadArticle(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self):
+    def __init__(self, recipes=False):
         super().__init__()
         self.stack = []
-        self.body = BodyText()
+        self.body = BodyText(recipes=recipes)
         self.found = False
 
     def handle_starttag(self, tag, attrs):
@@ -183,8 +218,8 @@ class WowheadArticle(HTMLParser):
             self.body.handle_data(data)
 
 
-def wowhead_article_text(html):
-    parser = WowheadArticle()
+def wowhead_article_text(html, recipes=False):
+    parser = WowheadArticle(recipes)
     parser.feed(html)
     if not parser.found:
         return ""
@@ -194,6 +229,49 @@ def wowhead_article_text(html):
         and not PROMO.search(line)
         and not re.search(r"continue reading|subscribe to wowhead", line, re.I)
     )
+
+
+CRAFT_COST = re.compile(r"\b(?:crafting|recipe|reagent)\b.*\bcosts?\b|\bcosts?\b.*\brecipes?\b", re.I)
+PROFESSION = re.compile(r"(?:Alchemy|Blacksmithing|Cooking|Enchanting|Engineering|Leatherworking|Tailoring|First Aid|Jewelcrafting|Inscription)(?:\s*\(\d+\))?", re.I)
+COST_CHANGE = re.compile(r"\bReagent\s+([^•]+?)\s+amount (?:decreased|increased) from (\d+) to (\d+)\.", re.I)
+
+
+def recipe_preview(body, summary):
+    groups = {}
+    heading = ""
+    intro = ""
+    for raw in body.splitlines():
+        line = " ".join(raw.split())
+        if PROFESSION.fullmatch(line):
+            heading = line
+            continue
+        changes = list(COST_CHANGE.finditer(line))
+        if changes:
+            name = line[:changes[0].start()].strip("• -:")
+            if not name or len(name) > 90:
+                continue
+            costs = ", ".join(f"{m[1]} {m[2]} → {m[3]}" for m in changes)
+            row = f"- **{name}** · {costs}"
+            rows = groups.setdefault(heading, [])
+            if len(rows) < 3 and row not in rows:
+                rows.append(row)
+        elif not intro and not heading and not line.startswith("•") and line.endswith("."):
+            intro = line
+    if not intro:
+        first = summary.splitlines()[:1]
+        if first and not COST_CHANGE.search(first[0]) and not first[0].startswith("•"):
+            intro = first[0]
+    blocks = [trim_description(intro, 300)] if intro else []
+    for profession, rows in groups.items():
+        block = "**" + (profession or "Recipe examples") + "**"
+        for row in rows:
+            if len("\n\n".join([*blocks, block, row])) > NEWS_BODY_LIMIT - 55:
+                break
+            block += "\n" + row
+        if "\n" in block:
+            blocks.append(block)
+    blocks.append("See the original article for the full recipe list.")
+    return "\n\n".join(blocks)
 
 
 def richer_body(body, summary):
@@ -254,7 +332,7 @@ def stories(xml, feed):
         source, body, image, key = "Blizzard blue post", "", "", url
         summary = ""
         if feed == WOWHEAD:
-            if link.netloc != "www.wowhead.com" or not re.fullmatch(r"/news(?:=|/)[\w/-]+", link.path):
+            if link.netloc != "www.wowhead.com" or not re.fullmatch(r"/(?:forever/)?news(?:=|/)[\w/-]+", link.path):
                 continue
             if "forever" not in {c.text.lower() for c in item.findall("category") if c.text}:
                 continue
@@ -265,8 +343,8 @@ def stories(xml, feed):
             if PROMO.search(body):
                 continue
             summary = clean(item.findtext("description", ""))
-            image = article_image(body, url, allow_inline=True)
-            body = clean(body)
+            image = article_image(body, url, allow_inline=not CRAFT_COST.search(title))
+            body = clean(body, recipes=bool(CRAFT_COST.search(title)))
             media = item.find("{http://search.yahoo.com/mrss/}content")
             if media is not None:
                 candidate = media.get("url", "")
@@ -300,12 +378,15 @@ async def article(session, story):
         # Many RSS entries supply only a teaser. Use a longer public
         # article body when available; never delay delivery on a blocked page.
         needs_detail = bool(story.summary) and not richer_body(story.body, story.summary)
-        if story.image and not needs_detail:
+        recipes = bool(CRAFT_COST.search(story.title))
+        missing_names = recipes and not re.search(r"^• [^\n]+?\sReagent\s", story.body, re.M)
+        if story.image and not needs_detail and not missing_names:
             return story
         try:
             html = await read(session, story.url)
-            detail = wowhead_article_text(html) if needs_detail else ""
-            body = detail if richer_body(detail, story.body) else story.body or story.summary
+            detail = wowhead_article_text(html, recipes) if needs_detail or missing_names else ""
+            recovered = missing_names and re.search(r"^• [^\n]+?\sReagent\s", detail, re.M)
+            body = detail if recovered or richer_body(detail, story.body) else story.body or story.summary
             return replace(story, body=body, image=story.image or article_image(html, story.url))
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             LOG.debug("Wowhead article detail unavailable for %s", story.url)
@@ -373,6 +454,8 @@ def trim_description(description, limit=NEWS_BODY_LIMIT):
 def story_copy(story, body):
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     title = story.title
+    if story.source == "Wowhead" and CRAFT_COST.search(title) and COST_CHANGE.search(body):
+        return title[:256], recipe_preview(body, story.summary)
     hotfix = story.source == "Blizzard hotfixes"
     if hotfix and lines and DATE.fullmatch(lines[0]):
         title = "WoW: Forever Hotfixes · " + lines.pop(0)
