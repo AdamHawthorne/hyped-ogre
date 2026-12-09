@@ -1,0 +1,34 @@
+name: Repost Forever news for 9 December
+on:
+  push:
+    branches: [ops/repost-forever-news-20261209]
+    paths: [.github/workflows/repost-news-20261209.yml]
+permissions:
+  contents: read
+concurrency: hyped-ogre-production-deploy
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        with:
+          version: '0.5.1'
+      - name: Repost and verify each Discord card
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          python - <<'PY'
+          import base64
+          import pathlib
+          import shlex
+          import subprocess
+          payload = base64.b64encode(pathlib.Path("scripts/repost_news_20261209.py").read_bytes()).decode("ascii")
+          code = f"import sys, base64; sys.path.insert(0,'/app'); exec(base64.b64decode('{payload}'))"
+          subprocess.run(["flyctl", "ssh", "console", "-a", "hyped-diceman", "-C",
+                          "python -c " + shlex.quote(code)], check=True)
+          PY
