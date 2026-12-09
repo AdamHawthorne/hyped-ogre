@@ -8,11 +8,11 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
 import aiohttp
@@ -32,6 +32,7 @@ FORUM_FEEDS = {
 }
 FORUMS = {"eu.forums.blizzard.com", "us.forums.blizzard.com"}
 DATE = re.compile(r"^(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$")
+MAX_STORY_AGE_SECONDS = 48 * 60 * 60
 NEWS_BODY_LIMIT = 1500
 WOWHEAD_CONTENT_CLASSES = {
     "news-post-content", "news-post-body", "news-post-article",
@@ -100,6 +101,39 @@ def clean(html, blog=False):
         if line and not PROMO.search(line) and not re.search(r"continue reading|subscribe to wowhead", line, re.I):
             lines.append(line)
     return "\n".join(lines)
+
+
+def media_url(base, value):
+    if not value:
+        return ""
+    try:
+        url = urljoin(base, value)
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.hostname and not parts.username and len(url) <= 2048:
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+class ArticleImage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.social = ""
+        self.inline = ""
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and (attrs.get("property") or attrs.get("name")) in {"og:image", "twitter:image"}:
+            self.social = self.social or attrs.get("content", "")
+        if tag == "img" and not self.inline and "emoji" not in (attrs.get("class") or "").split():
+            self.inline = attrs.get("src", "")
+
+
+def article_image(html, url, *, allow_inline=False):
+    parser = ArticleImage()
+    parser.feed(html)
+    return media_url(url, parser.social) or (media_url(url, parser.inline) if allow_inline else "")
 
 
 class WowheadArticle(HTMLParser):
@@ -177,6 +211,15 @@ class Story:
     body: str
     image: str
     summary: str = ""
+    author: str = ""
+    avatar: str = ""
+
+
+def forum_media(story, post):
+    avatar = (post.get("avatar_template") or "").replace("{size}", "120")
+    return replace(story, author=post.get("display_username") or post.get("username") or "",
+                   avatar=media_url(story.url, avatar),
+                   image=article_image(post.get("cooked") or "", story.url, allow_inline=True))
 
 
 def forum_stories(payload, feed):
@@ -192,7 +235,8 @@ def forum_stories(payload, feed):
         url = f"{feed.rsplit('/', 1)[0]}/t/{int(post['topic_id'])}/{int(post['post_number'])}"
         source = "Blizzard hotfixes" if "hotfix" in title.lower() else "Blizzard blue post"
         body = "" if post.get("truncated") else clean(post["cooked"])
-        result.append(Story(url, title, url, datetime.fromisoformat(post["created_at"]), source, body, ""))
+        story = Story(url, title, url, datetime.fromisoformat(post["created_at"]), source, body, "")
+        result.append(forum_media(story, post))
     return sorted(result, key=lambda story: story.published)
 
 
@@ -221,6 +265,7 @@ def stories(xml, feed):
             if PROMO.search(body):
                 continue
             summary = clean(item.findtext("description", ""))
+            image = article_image(body, url, allow_inline=True)
             body = clean(body)
             media = item.find("{http://search.yahoo.com/mrss/}content")
             if media is not None:
@@ -254,25 +299,28 @@ async def article(session, story):
     if story.source == "Wowhead":
         # Many RSS entries supply only a teaser. Use a longer public
         # article body when available; never delay delivery on a blocked page.
-        if richer_body(story.body, story.summary) or not story.summary:
-            return story.body
+        needs_detail = bool(story.summary) and not richer_body(story.body, story.summary)
+        if story.image and not needs_detail:
+            return story
         try:
-            detail = wowhead_article_text(await read(session, story.url))
-            if richer_body(detail, story.body):
-                return detail
+            html = await read(session, story.url)
+            detail = wowhead_article_text(html) if needs_detail else ""
+            body = detail if richer_body(detail, story.body) else story.body or story.summary
+            return replace(story, body=body, image=story.image or article_image(html, story.url))
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             LOG.debug("Wowhead article detail unavailable for %s", story.url)
-        return story.body or story.summary
+        return replace(story, body=story.body or story.summary)
     if story.body:
-        return story.body
+        return story
     if urlsplit(story.url).netloc in FORUMS:
         topic = json.loads(await read(session, story.url + ".json"))
         number = int(story.url.rsplit("/", 1)[1])
         for post in topic["post_stream"]["posts"]:
             if post["post_number"] == number and post.get("staff"):
-                return clean(post["cooked"])
+                return forum_media(replace(story, body=clean(post["cooked"])), post)
         raise ValueError("Blizzard staff reply unavailable")
-    return clean(await read(session, story.url), blog=True)
+    html = await read(session, story.url)
+    return replace(story, body=clean(html, blog=True), image=article_image(html, story.url))
 
 
 def format_details(lines, hotfix=False):
@@ -322,7 +370,7 @@ def trim_description(description, limit=NEWS_BODY_LIMIT):
     return prefix + "…"
 
 
-def story_embed(story, body):
+def story_copy(story, body):
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     title = story.title
     hotfix = story.source == "Blizzard hotfixes"
@@ -345,14 +393,29 @@ def story_embed(story, body):
         if match and match[1] not in description:
             description += "\n\n**EU reset** · " + match[1]
     description = trim_description(description)
-    embed = discord.Embed(title=title[:256], url=story.url, description=description,
-                          colour=0xc69b55 if story.source == "Wowhead" else 0x479ee8,
-                          timestamp=story.published)
-    embed.set_author(name="Hyped Ogre • Forever News")
-    embed.set_footer(text=story.source)
+    return title[:256], description
+
+
+def story_card(story):
+    title, description = story_copy(story, story.body)
+    ui = discord.ui
+    card = ui.Container(accent_colour=0xc69b55 if story.source == "Wowhead" else 0x479ee8)
+    source = story.source
+    if story.author:
+        source += " · " + discord.utils.escape_markdown(story.author[:80])
+    timestamp = discord.utils.format_dt(story.published, style="f")
+    heading = ui.TextDisplay(f"-# Forever News · {source} · {timestamp}\n## {discord.utils.escape_markdown(title)}")
+    if story.avatar:
+        card.add_item(ui.Section(heading, accessory=ui.Thumbnail(story.avatar)))
+    else:
+        card.add_item(heading)
+    card.add_item(ui.Separator())
+    card.add_item(ui.TextDisplay(description))
     if story.image:
-        embed.set_thumbnail(url=story.image)
-    return embed
+        card.add_item(ui.MediaGallery(discord.MediaGalleryItem(story.image)))
+    label = "Read on Wowhead" if story.source == "Wowhead" else "Read on Blizzard"
+    card.add_item(ui.ActionRow(ui.Button(label=label, url=story.url)))
+    return ui.LayoutView(timeout=None).add_item(card)
 
 
 class ForeverNews(commands.Cog):
@@ -445,7 +508,12 @@ class ForeverNews(commands.Cog):
         row = db.execute("SELECT next_page,done FROM forever_news WHERE key=?", (story.key,)).fetchone()
         if row and row[1]:
             return
-        body = await article(session, story)
+        if time.time() - story.published.timestamp() > MAX_STORY_AGE_SECONDS:
+            with db:
+                db.execute("INSERT OR REPLACE INTO forever_news(key,done) VALUES (?,1)", (story.key,))
+            return
+        story = await article(session, story)
+        body = story.body
         if not body:
             raise ValueError("Empty article body")
         # US and EU forums frequently mirror the same blue post.
@@ -456,7 +524,7 @@ class ForeverNews(commands.Cog):
                 db.execute("UPDATE forever_news SET done=1 WHERE key=?", (story.key,))
                 return
         if not row or row[0] == 0:
-            await channel.send(embed=story_embed(story, body), allowed_mentions=discord.AllowedMentions.none())
+            await channel.send(view=story_card(story), allowed_mentions=discord.AllowedMentions.none())
         with db:
             db.execute("UPDATE forever_news SET next_page=MAX(next_page,1),done=1 WHERE key=?", (story.key,))
             db.execute("INSERT OR IGNORE INTO forever_news(key,done) VALUES (?,1)", (digest,))
@@ -464,3 +532,4 @@ class ForeverNews(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(ForeverNews(bot))
+
