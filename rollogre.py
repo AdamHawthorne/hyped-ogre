@@ -20,7 +20,4 @@ import runpy
 
 
 if __name__ == "__main__":
-    from hyped_ogre.core.production_guard import guard_production
-
-    guard_production()
     runpy.run_module("hyped_ogre.bot", run_name="__main__", alter_sys=False)

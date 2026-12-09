@@ -27,3 +27,6 @@
 Phase 1: controlled release, fail-closed storage boot guard, independent encrypted backups, uptime alerts, staging with isolated Discord token and synthetic data.
 Phase 2: inventory all persistent DBs and transaction boundaries. Migrate SQLite schemas and writes to separately hosted managed PostgreSQL in staged increments with reconciliation, shadow reads and rollback. No production migration until verified on staging.
 Phase 3: active/passive application workers on distinct hosts; external database-backed leader lease with fencing and idempotency for coin/raid mutations; no two active Discord workers. Test failover and loss of lease. Target RPO/RTO 15 minutes, not guarantees.
+
+
+Incident 2026-12-09: application code restored to 8 December commit `cf77a0f3efc082cd2806dd7066454f9c9b875c20` (including the distinct CompanionRankExport cog name). The production startup guard is removed with the other 9 December runtime changes. Retain the release latch #195; do not retry production while machine replacement is unresolved. The CLI retried machine update requests despite the single workflow; investigate a truly single-request recovery mechanism before attempting another release. No data rollback or volume mutation is authorized by this source rollback.

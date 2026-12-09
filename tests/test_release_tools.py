@@ -299,7 +299,7 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(user=SimpleNamespace(id=200), get_channel=lambda ident: self.channel)
         self.cog = notifications.RaidNotifications(self.bot)
 
-    async def test_private_summary_is_silently_reposted_on_change(self):
+    async def test_private_summary_is_silent_and_updated_in_place(self):
         await self.cog.flush()
         await self.cog.flush()
         self.channel.send.assert_awaited_once()
@@ -313,15 +313,9 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Appointment", str(call["view"].to_components()))
         raid.save_absence(1, 42, "Changed note", self.path)
         await self.cog.flush()
-        message.delete.assert_awaited_once()
-        self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.channel.send.await_count, 2)
-        replacement = self.channel.send.call_args.kwargs
-        self.assertTrue(replacement["silent"])
-        self.assertEqual(replacement["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
-        self.assertIn("Changed note", str(replacement["view"].to_components()))
-        await self.cog.flush()
-        self.assertEqual(self.channel.send.await_count, 2)
+        message.edit.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        self.assertIn("Changed note", str(message.edit.call_args.kwargs["view"].to_components()))
         self.assertEqual(self.cog.read_pending(), [])
 
     async def test_archive_removes_tracked_summary(self):

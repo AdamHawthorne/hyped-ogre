@@ -692,7 +692,7 @@ def roster_name_with_emojis(name, klass="", role="", spec="", emoji_map=None, *,
 
 
 def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
-                  acknowledged_ids=(), check_marker="<:check:1566948806535159808>"):
+                  acknowledged_ids=()):
     """Hyjal uses one 20-player roster; Barrows retains two diamond teams.
 
     UBRS has one 10-player roster. Leadership approves assignments in Sheets;
@@ -734,7 +734,7 @@ def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
         # The custom check appears beside a player's name in Ogre's separate
         # V1 confirmation once they react. The V2 signup remains unchanged.
         if (len(entry) > 5 and str(entry[5]) in acknowledged_ids):
-            clean_name += f" {check_marker}"
+            clean_name += " <:check:1566948806535159808>"
         if by_role:
             if by_role == "four":
                 # V1 roster announcements use the same four roles as sign-ups;
