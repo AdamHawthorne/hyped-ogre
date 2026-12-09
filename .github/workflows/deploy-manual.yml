@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'deploy') && github.event.head_commit.message != 'Guard production deployments and attempt one machine recovery'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.operation == 'deploy') && github.event.head_commit.message != 'Guard production deployments and attempt one machine recovery' && github.event.head_commit.message != 'Inspect Ogre production snapshots without deployment'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: production
@@ -56,7 +56,7 @@ jobs:
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
 
   recovery:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy') || (github.event_name == 'push' && github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery'))
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy') || (github.event_name == 'push' && (github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery' || github.event.head_commit.message == 'Inspect Ogre production snapshots without deployment')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: production
@@ -78,8 +78,13 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "Machine state: $state" >> "$GITHUB_STEP_SUMMARY"
           flyctl machine status 874deea0e11368 -a hyped-diceman
+      - name: List existing volume snapshots (read only)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl volumes snapshots list vol_42kplo0e06jq2x04 -a hyped-diceman --json | jq '[.[] | {id, created_at, status, size}]'
       - name: Attempt one metadata-only recovery if still replacing
-        if: steps.inspect.outputs.state == 'replacing' && (inputs.operation == 'recover' || github.event_name == 'push')
+        if: steps.inspect.outputs.state == 'replacing' && (inputs.operation == 'recover' || github.event.head_commit.message == 'Guard production deployments and attempt one machine recovery')
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
