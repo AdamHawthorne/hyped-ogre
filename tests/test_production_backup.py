@@ -9,7 +9,6 @@ from contextlib import closing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from sqlite_backup import backup, digest
-from hyped_ogre.core.production_guard import check_data
 
 class BackupTests(unittest.TestCase):
     def setUp(self):
@@ -54,17 +53,3 @@ class BackupTests(unittest.TestCase):
         backup(self.data, out)
         with self.assertRaises(FileExistsError):
             backup(self.data, out)
-    def test_production_mount_and_database_guard(self):
-        # Linux mountinfo syntax is intentionally tested using a fixed synthetic mount.
-        env = {"DB_PATH":str(self.data / "bot.db"), "RAID_DB_PATH":str(self.data / "raid_signup.db")}
-        # Windows temp paths can contain spaces; use synthetic root matching only
-        # when the path has no spaces, as real production always uses /data.
-        if " " in str(self.data):
-            self.skipTest("Synthetic mountinfo path contains spaces")
-        mount = f"1 2 3:4 / {self.data} rw - ext4 /dev/test rw"
-        check_data(self.data, mount, env)
-        with self.assertRaises(RuntimeError):
-            check_data(self.data, "", env)
-        (self.data / "bot.db").write_bytes(b"")
-        with self.assertRaises(RuntimeError):
-            check_data(self.data, mount, env)

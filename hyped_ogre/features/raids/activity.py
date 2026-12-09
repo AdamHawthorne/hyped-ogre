@@ -1,6 +1,5 @@
 """Durable raid-change outbox, written within the signup transaction."""
 
-import json
 import sqlite3
 
 
@@ -36,7 +35,6 @@ def summaries(con):
                        ORDER BY m.character_id LIMIT 1)) AS character_name,
                    CASE WHEN a.discord_id IS NOT NULL THEN 'Absent'
                         ELSE COALESCE(s.availability,'Absent') END AS status,
-                   CASE WHEN a.discord_id IS NOT NULL THEN 0 ELSE COALESCE(s.show_on_discord, r.default_show_discord, 1) END AS visible,
                    COALESCE(c.class_name,'') AS class_name,
                    COALESCE(c.spec,'') AS spec,
                    COALESCE(c.role,'') AS role,
@@ -46,10 +44,9 @@ def summaries(con):
                   UNION SELECT discord_id FROM raid_absences WHERE raid_id=?) ids
             LEFT JOIN signups s ON s.raid_id=? AND s.discord_id=ids.discord_id
             LEFT JOIN raid_absences a ON a.raid_id=? AND a.discord_id=ids.discord_id
-            JOIN raids r ON r.raid_id=?
             LEFT JOIN characters c ON c.character_id=s.character_id
             ORDER BY LOWER(COALESCE(character_name,'')),ids.discord_id
-        """, (raid["raid_id"],)*5)]
+        """, (raid["raid_id"],)*4)]
     return raids
 
 
@@ -67,14 +64,3 @@ def save_summary(con, raid_id, message_id):
 
 def forget_summary(con, raid_id):
     con.execute("DELETE FROM raid_summary_messages WHERE raid_id=?", (raid_id,))
-
-def summary_states(con):
-    con.execute("CREATE TABLE IF NOT EXISTS raid_summary_state "
-                "(raid_id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
-    return {ident: json.loads(state) for ident, state in
-            con.execute("SELECT raid_id,state FROM raid_summary_state")}
-
-
-def save_state(con, raid_id, state):
-    con.execute("INSERT OR REPLACE INTO raid_summary_state VALUES (?,?)",
-                (raid_id, json.dumps(state)))

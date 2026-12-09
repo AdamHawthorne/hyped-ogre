@@ -77,31 +77,32 @@ class RaidGroupLeaderTests(unittest.TestCase):
                 set_group_leader(self.path, 2, "Barrows 🔹", 42)
         self.assertNotIn("Barrows 🔹", read_leaders(self.path, 2))
 
-    def test_first_embed_has_raid_header_and_links_title_without_creator_author(self):
+    def test_embed_is_single_grid_and_links_title_without_creator_author(self):
         with patch.dict(os.environ, {"OWNER_ID": "42"}):
             embeds = announcer.roster_embeds(
                 schedule.read_raid(self.path, 2),
                 self.selected, path=self.path,
             )
-        self.assertEqual(len(embeds), 4)
+        self.assertEqual(len(embeds), 1)
         embed = embeds[0]
         self.assertEqual(embed.title, "<Hyped> Raid #2 | Confirmed roster")
         self.assertEqual(embed.url,
             f"https://discord.com/channels/{GUILD_ID}/333/444")
         self.assertFalse(embed.author.name)
         self.assertNotIn("author", embed.to_dict())
-        self.assertEqual(len(embed.fields), 6)
+        self.assertEqual(len(embed.fields), 24)
         self.assertEqual([field.inline for field in embed.fields[:6]],
                          [True, True, False, True, True, False])
-        self.assertEqual(embeds[1].fields[0].name, "Hyjal (2) 🔹🔸")
-        self.assertIn("**Tanks (2)**", embeds[1].fields[0].value)
-        self.assertEqual(embeds[2].fields[0].name, "Barrows (2) 🔸")
-        self.assertEqual(embeds[3].fields[0].name, "Barrows (1) 🔹")
-        self.assertEqual(embeds[0].fields[0].name, "Ony (2)")
+        self.assertEqual(embed.fields[0].name, "Hyjal (2) 🔹🔸")
+        self.assertIn("**Tanks (2)**", embed.fields[0].value)
+        self.assertEqual(embed.fields[6].name, "Barrows (2) 🔸")
+        self.assertEqual(embed.fields[12].name, "Barrows (1) 🔹")
+        self.assertEqual(embed.fields[18].name, "Ony (2)")
         self.assertEqual(embed.thumbnail.url, schedule.RAID_PANEL_IMAGE)
         self.assertNotIn("footer", embed.to_dict())
         self.assertNotIn("<@", str(embed.to_dict()))
-        self.assertTrue(all(not item.fields[-1].inline for item in embeds))
+        self.assertTrue(all(not embed.fields[i].inline
+                            for i in (5, 11, 17, 23)))
         self.assertNotIn("\\n", embed.fields[0].value)
         self.assertLess(len(embed), 5900)
 

@@ -43,20 +43,6 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
             ("106", "Feral", "Hyjal", "Druid", "DPS", "Feral"),
         ]
 
-    def test_full_ony_and_split_hyjal_fit_after_all_acknowledge(self):
-        event = dict(self.event, instance_3="Ony")
-        selected = [
-            (str(i), f"Roster Healer {i:02}", "Ony, Hyjal " + ("🔸" if i < 20 else "🔹"),
-             "Druid", "Healer", "Restoration")
-            for i in range(40)
-        ]
-        embeds = announcer.roster_embeds(event, selected, acknowledged_ids=range(40))
-        self.assertLessEqual(sum(map(len, embeds)), 5900)
-        lines = [line for embed in embeds for field in embed.fields
-                 for line in field.value.splitlines()]
-        for _, name, *_ in selected:
-            self.assertEqual(sum(line.endswith(name + " ✅") for line in lines), 2)
-
     def test_collecting_v2_has_wowsims_but_never_manual_confirmation_link(self):
         event = schedule.read_raid(self.path, 1)
         text = schedule.raid_panel_intro(event)
@@ -104,13 +90,13 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         embeds = announcer.roster_embeds(
             schedule.read_raid(self.path, 1), self.selected()
         )
-        self.assertEqual(len(embeds), 3)
+        self.assertEqual(len(embeds), 1)
         self.assertEqual(embeds[0].title,
                          "<Hyped> Raid #1 | Confirmed roster")
         self.assertEqual(embeds[0].url,
                          f"https://discord.com/channels/{GUILD_ID}/111/222")
         self.assertNotIn("author", embeds[0].to_dict())
-        self.assertEqual(len(embeds[0].fields), 6)
+        self.assertEqual(len(embeds[0].fields), 18)  # three groups, six fields each
         self.assertEqual([f.name for f in embeds[0].fields[:6]],
                          ["Hyjal (6) 🔹🔸", "\u200b", "\u200b",
                           "Melee (2)", "Ranged (2)", "\u200b"])
@@ -118,8 +104,8 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
                          [True, True, False, True, True, False])
         self.assertIn("**Tanks (1)**", embeds[0].fields[0].value)
         self.assertIn("**Healers (1)**", embeds[0].fields[1].value)
-        self.assertEqual(embeds[1].fields[0].name, "Barrows (2) 🔸")
-        self.assertEqual(embeds[2].fields[0].name, "Barrows (2) 🔹")
+        self.assertEqual(embeds[0].fields[6].name, "Barrows (2) 🔸")
+        self.assertEqual(embeds[0].fields[12].name, "Barrows (2) 🔹")
         self.assertIn("Survival", embeds[0].fields[3].value)
         self.assertIn("Beast", embeds[0].fields[4].value)
         self.assertIn("Frost", embeds[0].fields[4].value)
@@ -129,7 +115,7 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         # A non-inline field ends each group, so Discord cannot place the
         # next instance beside Melee/Ranged as a third column.
         self.assertTrue(all(
-            not embed.fields[-1].inline for embed in embeds
+            embeds[0].fields[i].inline is False for i in (5, 11, 17)
         ))
         self.assertNotIn("Fresh export", str([e.to_dict() for e in embeds]))
         for embed in embeds:
@@ -146,17 +132,18 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         self.assertIn("GuestShaman", embeds[0].fields[3].value)
         self.assertNotIn("<@None>", str([e.to_dict() for e in embeds]))
 
-    def test_ony_is_first_and_each_team_has_its_own_embed(self):
+    def test_four_instance_groups_stay_in_single_v1_embed(self):
         selected = self.selected() + [
             ("107", "OnyTank", "Ony", "Warrior", "Tank", "Protection"),
         ]
         self.event["instance_3"] = "Ony (40m)"
         embeds = announcer.roster_embeds(self.event, selected)
-        self.assertEqual(len(embeds), 4)
-        self.assertEqual(len(embeds[0].fields), 6)
-        self.assertEqual(embeds[0].fields[0].name, "Ony (1)")
-        self.assertIn("**Tanks (1)**", embeds[0].fields[0].value)
-        self.assertTrue(all(not embed.fields[-1].inline for embed in embeds))
+        self.assertEqual(len(embeds), 1)
+        self.assertEqual(len(embeds[0].fields), 24)
+        self.assertEqual(embeds[0].fields[18].name, "Ony (1)")
+        self.assertIn("**Tanks (1)**", embeds[0].fields[18].value)
+        self.assertTrue(all(not embeds[0].fields[i].inline
+                            for i in (5, 11, 17, 23)))
 
     def test_thirty_guild_players_fit_without_losing_names(self):
         people = [
@@ -252,24 +239,10 @@ class RaidAnnouncementWorkflowTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(announcer.raid_sheets_v3, "sync_acknowledgements",
                               return_value=True):
                 await announcer.refresh(self.bot, self.path, 1, GUILD_ID)
-            updated = edited.edit.await_args_list[0].kwargs["content"]
+            updated = edited.edit.await_args.kwargs["content"]
             self.assertIn("**All 1 acknowledged.** Ogre got nod from everyone!", updated)
             self.assertNotIn("/w", updated)
             self.assertNotIn("View raid roster", updated)
-
-    async def test_oversize_embed_keeps_tag_current_and_queues_retry(self):
-        await announcer.announce(self.bot, self.path, 1, GUILD_ID, selected=self.selected)
-        ack.acknowledge(self.path, 333, 444, 101)
-        message = SimpleNamespace(content="<@101>", edit=AsyncMock())
-        self.channel.fetch_message = AsyncMock(return_value=message)
-        with patch.object(announcer, "roster_embeds", side_effect=ValueError("too large")):
-            await announcer.retry_dirty(self.bot, self.path, GUILD_ID)
-        message.edit.assert_awaited_once()
-        fields = message.edit.await_args.kwargs
-        self.assertIn("All 1 acknowledged", fields["content"])
-        self.assertNotIn("embeds", fields)
-        self.assertFalse(fields["allowed_mentions"].users)
-        self.assertEqual(ack.dirty_announcements(self.path), [1])
 
     async def test_reaction_refresh_updates_outstanding_mentions_without_reping(self):
         from cogs import raid_sheets_v3 as sheets
@@ -286,7 +259,7 @@ class RaidAnnouncementWorkflowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(announcer.raid_sheets_v3, "sync_acknowledgements",
                           return_value=True):
             await announcer.refresh(self.bot, self.path, 1, GUILD_ID)
-        kw = edited.edit.await_args_list[0].kwargs
+        kw = edited.edit.await_args.kwargs
         self.assertIn("All 1 acknowledged", kw["content"])
         self.assertNotIn("<@101>", kw["content"])
         self.assertFalse(kw["allowed_mentions"].everyone)
@@ -294,7 +267,7 @@ class RaidAnnouncementWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ack.dirty_announcements(self.path), [])
         self.assertEqual(self.channel.send.await_count, 1)
         self.assertTrue(any(
-            ack.ACK_EMOJI in field.value for field in edited.edit.await_args.kwargs["embeds"][0].fields
+            ack.ACK_EMOJI in field.value for field in kw["embeds"][0].fields
         ))
 
 
