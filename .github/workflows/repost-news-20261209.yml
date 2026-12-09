@@ -5,7 +5,6 @@ on:
     paths: [.github/workflows/repost-news-20261209.yml]
 permissions:
   contents: read
-  actions: read
 concurrency: forever-news-replay-20261209
 jobs:
   replay:
@@ -19,30 +18,26 @@ jobs:
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         with:
           version: '0.5.1'
-      - name: Wait for the news release verification
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for attempt in {1..60}; do
-            result=$(gh api repos/AdamHawthorne/hyped-ogre/actions/runs/48276651247 --jq '.conclusion // .status')
-            case "$result" in
-              success) exit 0 ;;
-              in_progress|queued|pending) sleep 10 ;;
-              *) exit 1 ;;
-            esac
-          done
-          exit 1
       - name: Repost and verify each Discord card
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           python - <<'PY'
           import base64
+          import hashlib
           import pathlib
           import shlex
           import subprocess
           payload = base64.b64encode(pathlib.Path("scripts/repost_news_20261209.py").read_bytes()).decode("ascii")
-          code = f"import sys, base64; sys.path.insert(0,'/app'); exec(base64.b64decode('{payload}'))"
-          subprocess.run(["flyctl", "ssh", "console", "-a", "hyped-diceman", "-C",
-                          "python -c " + shlex.quote(code)], check=True)
+          digest = hashlib.sha256(pathlib.Path("hyped_ogre/features/forever/news.py").read_bytes()).hexdigest()
+          code = f"import sys, base64, hashlib, pathlib; assert hashlib.sha256(pathlib.Path('/app/hyped_ogre/features/forever/news.py').read_bytes()).hexdigest() == '{digest}', 'news release pending'; sys.path.insert(0,'/app'); exec(base64.b64decode('{payload}'))"
+          import time
+          for attempt in range(8):
+              result = subprocess.run(["flyctl", "ssh", "console", "-a", "hyped-diceman", "-C",
+                          "python -c " + shlex.quote(code)], timeout=100)
+              if result.returncode == 0:
+                  break
+              time.sleep(20)
+          else:
+              raise SystemExit("Replay could not reach verified running release")
           PY
