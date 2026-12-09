@@ -9,9 +9,11 @@ SAFETY = ROOT / ".github" / "workflows" / "safety.yml"
 
 
 class FastDeployWorkflowTests(unittest.TestCase):
-    def test_main_merges_do_not_deploy_and_manual_release_retests(self):
+    def test_main_merges_request_coalesced_release_and_retest(self):
         workflow = DEPLOY.read_text(encoding="utf-8")
-        self.assertNotIn("push:\n    branches: [main]", workflow)
+        self.assertIn("push:\n    branches: [main]", workflow)
+        self.assertIn("run: sleep 120", workflow)
+        self.assertLess(workflow.index("run: sleep 120"), workflow.index("production_policy.py plan"))
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("schedule:", workflow)
         self.assertIn("cancel-in-progress: false", workflow)

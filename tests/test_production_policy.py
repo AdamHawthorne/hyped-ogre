@@ -31,3 +31,14 @@ class ProductionPolicyTests(unittest.TestCase):
         check({**auto,"HYPED_AUTO_DEPLOY_ENABLED":"true"},self.safe)
         with self.assertRaises(ValueError):
             check({**auto,"HYPED_AUTO_DEPLOY_ENABLED":"true","GITHUB_RUN_ATTEMPT":"2"},self.safe)
+
+    def test_push_requires_opt_in_and_fresh_main(self):
+        auto = {**self.env, "GITHUB_EVENT_NAME":"push", "CONFIRM_SHA":""}
+        with self.assertRaises(ValueError):
+            check(auto,self.safe)
+        enabled = {**auto,"HYPED_AUTO_DEPLOY_ENABLED":"true"}
+        check(enabled,self.safe)
+        for key,value in [("GITHUB_REF","refs/heads/dev"),("GITHUB_RUN_ATTEMPT","2"),
+                          ("HYPED_PRODUCTION_ENABLED","false")]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check({**enabled,key:value},self.safe)

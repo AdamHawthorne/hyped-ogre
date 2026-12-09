@@ -17,7 +17,7 @@ def check(env, now):
     if env.get("HYPED_PRODUCTION_ENABLED") != "true":
         raise ValueError("Production release gate is closed; an owner must enable it.")
     sha = env.get("GITHUB_SHA", "")
-    if env.get("GITHUB_EVENT_NAME") == "schedule":
+    if env.get("GITHUB_EVENT_NAME") in {"schedule", "push"}:
         if env.get("HYPED_AUTO_DEPLOY_ENABLED") != "true":
             raise ValueError("Automatic releases are disabled.")
         confirmed = sha
