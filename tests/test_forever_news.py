@@ -101,6 +101,34 @@ class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
         for value in ("Two-piece bonus", "Four-piece bonus", "additional spells"):
             self.assertIn(value, description)
 
+    async def test_recipe_preview_preserves_item_reagent_pairs(self):
+        title = "Massive Crafting Cost Nerfs in WoW: Forever"
+        intro = "Over 150 recipes now cost less to craft."
+        markup = ("<p>" + intro + "</p><details><summary>Blacksmithing (32)</summary><ul>"
+                  '<li><a href="/forever/item=123/enriched-thorium-breastplate"></a>'
+                  " Reagent Heavy Thorium Bar amount decreased from 24 to 16.</li>"
+                  "<li><a>Justicar's Pauldrons</a> Reagent Mithril Bar amount decreased from 20 to 12."
+                  "<br>Reagent Globe of Water amount decreased from 8 to 4.</li>"
+                  "<li>Reagent Golden Pearl amount decreased from 2 to 1.</li></ul></details>")
+        xml = (f"<rss><channel><item><title>{title}</title><category>Forever</category>"
+               "<link>https://www.wowhead.com/forever/news/example-123</link>"
+               f"<description><![CDATA[{markup}]]></description>"
+               "<pubDate>Wed, 09 Dec 2026 02:53:00 GMT</pubDate></item></channel></rss>")
+        story, = stories(xml, WOWHEAD)
+        expected = (intro + "\n\n**Blacksmithing (32)**\n"
+                    "- **Enriched Thorium Breastplate** · Heavy Thorium Bar 24 → 16\n"
+                    "- **Justicar's Pauldrons** · Mithril Bar 20 → 12, Globe of Water 8 → 4"
+                    "\n\nSee the original article for the full recipe list.")
+        self.assertEqual(story_copy(story, story.body)[1], expected)
+        stripped = Story("id", title, story.url, story.published, "Wowhead",
+                         intro + "\nReagent Heavy Thorium Bar amount decreased from 24 to 16.",
+                         "https://wow.zamimg.com/cover.jpg", intro)
+        self.assertNotIn("Heavy Thorium", story_copy(stripped, stripped.body)[1])
+        with patch("hyped_ogre.features.forever.news.read", new_callable=AsyncMock,
+                   return_value='<article itemprop="articleBody">' + markup + '</article>'):
+            enriched = await article(None, stripped)
+        self.assertEqual(story_copy(enriched, enriched.body)[1], expected)
+
     def test_hotfix_nested_labels_do_not_consume_change_slots(self):
         html = ("<p>December 3, 2026</p><p>Classes</p><ul>"
                 "<li>Fixed a dungeon buff issue.</li>"
