@@ -1,12 +1,12 @@
 # Production reliability and disaster recovery
 
 ## Release controls
-- Never merge as a means of deploying. Dispatch Deploy Hyped Ogre on main with operation=deploy and confirm_sha equal to the full selected main SHA.
+- Merges never directly trigger production. The central controller checks main every 20 minutes, batches runtime changes, skips identical runtime trees, and tests the exact revision before releasing. Manual dispatch remains available. Enable HYPED_AUTO_DEPLOY_ENABLED=true once in the production environment to opt in.
 - The production environment variable HYPED_PRODUCTION_ENABLED must explicitly be true. Missing or false blocks releases. Set it false during incidents. Do not enable until the incident has ended, tests pass, and the owner approves resuming releases.
-- Production dispatch reruns are non-mutating. Submit a fresh reviewed request only after read-only inspection. No automatic rollback or retry after a timeout. Never issue independent Fly mutations.
+- Production dispatch reruns are non-mutating. Before the machine update the controller opens a durable GitHub issue titled Hyped Ogre production release latch - do not close until verified. An open latch blocks all further releases, even for a different SHA. The controller closes it only after verified machine/image/volume stability. If a run is cancelled or fails during release, investigate and close the issue only after verified recovery. Build-only failures before the latch may be reconsidered on the next schedule; they do not restart the bot. No automatic rollback or retry of a failed machine update. Never issue independent Fly mutations.
 - All production operations use the same concurrency group. GitHub may replace pending requests; do not assume FIFO. Inspect runs before dispatch. Exact merged commit is retested, and main must remain unchanged at preflight.
 - Routine deploys are blocked Wednesday and Sunday 18:00 UK through 03:00 the following day. Add one-off raid freeze dates via the environment gate.
-- Repository owner must enable branch protection or a ruleset, require Linux/Windows safety checks, restrict direct pushes and review workflow changes. Restrict production secrets to the production environment and main. If the plan supports it, require deployment approval. Revoke legacy Fly credentials that bypass this path after verifying replacement credentials. Do not rotate credentials mid-incident.
+- Repository owner must enable branch protection or a ruleset, require Linux/Windows safety checks, restrict direct pushes and review workflow changes. Restrict production secrets to the production environment and main. For unattended routine releases do not configure required deployment reviewers; restrict access to the main branch and production credentials instead. Revoke legacy Fly credentials that bypass this path after verifying replacement credentials. Do not rotate credentials mid-incident.
 - This PR deliberately does not configure external services, change memory/VM size, or modify the live Fly app.
 
 ## Incident response

@@ -104,6 +104,44 @@ def ensure_snapshot(volume_id):
     )
 
 
+RUNTIME_PATHS = ("Dockerfile", "fly.toml", "requirements.txt", "requirements.lock",
+                 "rollogre.py", "cogs", "hyped_ogre", "assets", "web")
+
+def release_sha(machine):
+    image = machine.get("config", {}).get("image", "")
+    ref = machine.get("image_ref") or {}
+    for tag in (ref.get("tag", ""), image.split("@")[0].rsplit(":", 1)[-1]):
+        match = re.fullmatch(r"git-([0-9a-f]{40})-[0-9]+", tag or "")
+        if match:
+            return match.group(1)
+    return None
+
+def runtime_changed(previous, target):
+    if previous == target:
+        return False
+    if not previous:
+        return True
+    known = subprocess.run(["git", "cat-file", "-e", previous + "^{commit}"],
+                           capture_output=True, timeout=15)
+    if known.returncode:
+        # Unknown deployed revision: require normal fully-tested release.
+        return True
+    diff = subprocess.run(["git", "diff", "--quiet", previous, target, "--", *RUNTIME_PATHS],
+                          capture_output=True, timeout=30)
+    if diff.returncode not in (0, 1):
+        raise ValueError("Could not compare running and candidate runtime.")
+    return diff.returncode == 1
+
+def candidate(_destination):
+    _, machine = inspect_live()
+    target = os.environ["GITHUB_SHA"]
+    if not re.fullmatch(r"[0-9a-f]{40}", target):
+        raise ValueError("Invalid candidate revision.")
+    changed = runtime_changed(release_sha(machine), target)
+    print("Runtime update available." if changed else "No runtime changes; no deployment.")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        stream.write(f"release={str(changed).lower()}\n")
+
 def prepare(destination):
     config = tomllib.loads(Path("fly.toml").read_text(encoding="utf-8"))
     if config.get("app") != APP or config.get("mounts") != [
@@ -132,6 +170,7 @@ def prepare(destination):
     record = {
         "volume": volume["id"],
         "machine": machine["id"],
+        "instance": machine.get("instance_id"),
         "rollback_image": image,
         "snapshot": snapshot,
     }
@@ -182,15 +221,16 @@ def preflight(source):
             time.sleep(15)
         volume, machine = inspect_live()
         if (volume["id"] != previous["volume"] or machine["id"] != previous["machine"]
-                or machine.get("config", {}).get("image") != previous["rollback_image"]):
+                or machine.get("config", {}).get("image") != previous["rollback_image"]
+                or machine.get("instance_id") != previous.get("instance")):
             raise ValueError("Production changed during preflight; do not deploy.")
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 2 or args[0] not in {"prepare", "verify", "preflight"}:
-        raise ValueError("Use fly_release.py prepare|verify|preflight RECORD_PATH.")
-    {"prepare": prepare, "verify": verify, "preflight": preflight}[args[0]](Path(args[1]))
+    if len(args) != 2 or args[0] not in {"prepare", "verify", "preflight", "candidate"}:
+        raise ValueError("Use fly_release.py prepare|verify|preflight|candidate RECORD_PATH.")
+    {"prepare": prepare, "verify": verify, "preflight": preflight, "candidate": candidate}[args[0]](Path(args[1]))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 name: Deploy Hyped Ogre
 
-# Merging code must never mutate production. Release an explicitly chosen main SHA.
+# Batch changes from main; never deploy directly on a push.
 on:
+  schedule:
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
     inputs:
       operation:
@@ -10,78 +12,126 @@ on:
         options: [inspect, deploy]
         default: inspect
       confirm_sha:
-        description: 'For deploy only: exact 40-character main commit SHA'
+        description: 'For manual deploy only: exact 40-character main commit SHA'
         type: string
         required: false
 
 permissions:
   contents: read
+  issues: read
 
 concurrency:
   group: hyped-ogre-production-deploy
   cancel-in-progress: false
 
 jobs:
-  checks:
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && github.run_attempt == 1
-    uses: ./.github/workflows/safety.yml
-
-  deploy:
-    needs: checks
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'deploy' && github.run_attempt == 1
+  plan:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.operation == 'deploy') && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     environment: production
+    outputs:
+      release: ${{ steps.candidate.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
-      - name: Require explicit release approval and unchanged main
+      - name: Check release policy and durable incident gate
+        id: gate
         env:
           HYPED_PRODUCTION_ENABLED: ${{ vars.HYPED_PRODUCTION_ENABLED }}
+          HYPED_AUTO_DEPLOY_ENABLED: ${{ vars.HYPED_AUTO_DEPLOY_ENABLED }}
           CONFIRM_SHA: ${{ inputs.confirm_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python scripts/production_policy.py
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+        run: python scripts/production_policy.py plan
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
+        if: steps.gate.outputs.allowed == 'true'
+        with:
+          version: '0.5.1'
+      - name: Check for new runtime changes on a healthy machine
+        id: candidate
+        if: steps.gate.outputs.allowed == 'true'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_release.py candidate "$RUNNER_TEMP/hyped-release.json"
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/safety.yml
+
+  deploy:
+    needs: [plan, checks]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.release == 'true' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: production
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Require release policy and unchanged main
+        env:
+          HYPED_PRODUCTION_ENABLED: ${{ vars.HYPED_PRODUCTION_ENABLED }}
+          HYPED_AUTO_DEPLOY_ENABLED: ${{ vars.HYPED_AUTO_DEPLOY_ENABLED }}
+          CONFIRM_SHA: ${{ inputs.confirm_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/production_policy.py check
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         with:
           version: '0.5.1'
+      - name: Build and push image without restarting production
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy -a hyped-diceman --remote-only --build-only --push --image-label "git-${GITHUB_SHA}-${GITHUB_RUN_ID}"
       - name: Verify existing machine, volume and recovery snapshot
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_release.py prepare "$RUNNER_TEMP/hyped-release.json"
-      - name: Recheck release gate immediately before deployment
+      - name: Recheck stable machine before opening release latch
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_release.py preflight "$RUNNER_TEMP/hyped-release.json"
+      - name: Check release gate and open durable release latch
+        id: latch
         env:
           HYPED_PRODUCTION_ENABLED: ${{ vars.HYPED_PRODUCTION_ENABLED }}
+          HYPED_AUTO_DEPLOY_ENABLED: ${{ vars.HYPED_AUTO_DEPLOY_ENABLED }}
           CONFIRM_SHA: ${{ inputs.confirm_sha }}
           GH_TOKEN: ${{ github.token }}
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          python scripts/production_policy.py
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
-          python scripts/fly_release.py preflight "$RUNNER_TEMP/hyped-release.json"
+        run: python scripts/production_policy.py open
       - name: Deploy once, never retry automatically
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy -a hyped-diceman --remote-only --ha=false --image-label "git-${GITHUB_SHA}-${GITHUB_RUN_ID}"
+        run: flyctl deploy -a hyped-diceman --remote-only --ha=false --image "registry.fly.io/hyped-diceman:git-${GITHUB_SHA}-${GITHUB_RUN_ID}"
       - name: Verify same machine and volume, expected image and sustained started state
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           EXPECTED_IMAGE_TAG: git-${{ github.sha }}-${{ github.run_id }}
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
+      - name: Close release latch only after verified infrastructure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATCH_ISSUE: ${{ steps.latch.outputs.issue }}
+        run: python scripts/production_policy.py close
       - name: Record remaining acceptance check
         run: echo 'Infrastructure verified. Operator must verify Discord interaction and existing ledger/raid data before declaring release successful.' >> "$GITHUB_STEP_SUMMARY"
       - name: Incident warning
-        if: failure()
-        run: echo 'Release failed. Set HYPED_PRODUCTION_ENABLED=false, inspect read-only, and do not retry or roll back blindly.' >> "$GITHUB_STEP_SUMMARY"
+        if: failure() || cancelled()
+        run: echo 'If release latch opened, leave it open. Inspect read-only and do not retry or roll back blindly.' >> "$GITHUB_STEP_SUMMARY"
 
   inspect:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'inspect'
