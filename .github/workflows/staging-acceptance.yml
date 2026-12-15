@@ -1,0 +1,35 @@
+name: Staging single-request acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Existing immutable staging registry image (registry.fly.io/hyped-ogre-staging@sha256:...)'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: hyped-ogre-staging-acceptance
+  cancel-in-progress: false
+jobs:
+  acceptance:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Offline controller acceptance checks
+        run: python -m unittest discover -s tests -p 'test_fly_*request.py' -v && python -m unittest discover -s tests -p 'test_fly_staging_acceptance.py' -v
+      - name: Update staging once and verify new instance and image
+        env:
+          STAGING_FLY_API_TOKEN: ${{ secrets.STAGING_FLY_API_TOKEN }}
+          STAGING_MACHINE_ID: ${{ vars.STAGING_MACHINE_ID }}
+          STAGING_VOLUME_ID: ${{ vars.STAGING_VOLUME_ID }}
+          STAGING_IMAGE: ${{ inputs.image }}
+        run: python scripts/fly_staging_acceptance.py
