@@ -200,10 +200,10 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertIn("verify-windows:", safety)
         self.assertIn("Run migration regression guards", safety)
         self.assertLess(
-            workflow.index("fly_release.py prepare"), workflow.index("flyctl deploy -a hyped-diceman --remote-only --ha=false")
+            workflow.index("fly_release.py prepare"), workflow.index("fly_production_once.py")
         )
         self.assertLess(
-            workflow.index("flyctl deploy"), workflow.index("fly_release.py verify")
+            workflow.index("fly_production_once.py"), workflow.index("fly_release.py verify")
         )
 
     def test_existing_runtime_paths_and_launcher_are_retained(self):

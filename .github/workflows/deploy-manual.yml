@@ -54,6 +54,12 @@ jobs:
           CONFIRM_SHA: ${{ inputs.confirm_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python scripts/production_policy.py plan
+      - name: Verify recovered application while original incident gate remains closed
+        if: github.event_name == 'push' && steps.gate.outputs.allowed == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_readonly_probe.py incident
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         if: steps.gate.outputs.allowed == 'true'
         with:
@@ -121,19 +127,24 @@ jobs:
       - name: Deploy once, never retry automatically
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy -a hyped-diceman --remote-only --ha=false --image "registry.fly.io/hyped-diceman:git-${GITHUB_SHA}-${GITHUB_RUN_ID}"
+        run: python scripts/fly_production_once.py "$RUNNER_TEMP/hyped-release.json"
       - name: Verify same machine and volume, expected image and sustained started state
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           EXPECTED_IMAGE_TAG: git-${{ github.sha }}-${{ github.run_id }}
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
+      - name: Verify application process, SQLite and Discord REST read-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_readonly_probe.py release "$RUNNER_TEMP/hyped-release.json"
       - name: Close release latch only after verified infrastructure
+        if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           LATCH_ISSUE: ${{ steps.latch.outputs.issue }}
         run: python scripts/production_policy.py close
       - name: Record remaining acceptance check
-        run: echo 'Infrastructure verified. Operator must verify Discord interaction and existing ledger/raid data before declaring release successful.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Infrastructure verified. Operator must verify Discord interaction and existing ledger/raid data before declaring release successful. For a manual deploy, close its new latch only after acceptance.' >> "$GITHUB_STEP_SUMMARY"
       - name: Incident warning
         if: failure() || cancelled()
         run: echo 'If release latch opened, leave it open. Inspect read-only and do not retry or roll back blindly.' >> "$GITHUB_STEP_SUMMARY"

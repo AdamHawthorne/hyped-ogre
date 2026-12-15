@@ -34,12 +34,19 @@ class FastDeployWorkflowTests(unittest.TestCase):
             "cancel-in-progress: false",
             "environment: production",
             "python scripts/fly_release.py prepare",
-            "flyctl deploy -a hyped-diceman --remote-only --ha=false",
+            "python scripts/fly_production_once.py",
             "python scripts/fly_release.py verify",
             "FLY_API_TOKEN:",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, workflow)
+
+    def test_machine_update_does_not_use_retrying_cli(self):
+        workflow = DEPLOY.read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("flyctl deploy "), 1)
+        self.assertIn("--build-only --push", workflow)
+        self.assertIn("github.event_name != 'workflow_dispatch'", workflow)
+        self.assertLess(workflow.index("production_policy.py open"), workflow.index("fly_production_once.py"))
 
     def test_inspect_uses_attached_volume_not_historical_volume(self):
         workflow = DEPLOY.read_text(encoding="utf-8")
