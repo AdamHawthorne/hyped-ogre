@@ -183,33 +183,33 @@ class LogsPanel(discord.ui.LayoutView):
         self.cog = cog
         self.report_url = report_url
         self.raid_id = raid_id
-        self.add_item(discord.ui.Container(
-            discord.ui.Section(
-                discord.ui.TextDisplay(panel_text(raid_id, summary, error, linked=bool(report_url))),
-                accessory=discord.ui.Thumbnail(
-                    logs.WCL_IMAGE, description="Hyped Warcraft Logs image"
-                ),
+        sections = [discord.ui.Section(
+            discord.ui.TextDisplay(panel_text(raid_id, summary, error, linked=bool(report_url))),
+            accessory=discord.ui.Thumbnail(
+                logs.WCL_IMAGE, description="Hyped Warcraft Logs image"
             ),
-            accent_color=logs.ACCENT,
-        ))
-        controls = discord.ui.ActionRow()
+        )]
+        if summary:
+            rows = logs.boss_details(summary).splitlines()
+            details = []
+            length = 0
+            for row in rows:
+                if length + len(row) + 1 > 2500:
+                    details.append("-# More encounters in the full report.")
+                    break
+                details.append(row)
+                length += len(row) + 1
+            sections.extend([
+                discord.ui.Separator(),
+                discord.ui.TextDisplay("**Boss breakdown**\n" + "\n".join(details)),
+            ])
+        self.add_item(discord.ui.Container(*sections, accent_color=logs.ACCENT))
         if report_url:
+            controls = discord.ui.ActionRow()
             controls.add_item(discord.ui.Button(
                 label="View report", url=report_url, style=discord.ButtonStyle.link
             ))
-        breakdown = discord.ui.Button(
-            label="Boss breakdown", custom_id="hyped_logs:bosses",
-            style=discord.ButtonStyle.secondary, disabled=not bool(report_url),
-        )
-        breakdown.callback = self.boss_breakdown
-        controls.add_item(breakdown)
-        refresh = discord.ui.Button(
-            label="Refresh", custom_id="hyped_logs:refresh",
-            style=discord.ButtonStyle.secondary,
-        )
-        refresh.callback = self.refresh_report
-        controls.add_item(refresh)
-        self.add_item(controls)
+            self.add_item(controls)
 
     async def boss_breakdown(self, interaction: discord.Interaction):
         if interaction.guild_id != GUILD_ID:
@@ -259,20 +259,20 @@ class LogsCog(commands.Cog):
         )
         self.cache = {}
         self.lock = asyncio.Lock()
+        self._restyle_pending = set()
+        self._saved_restyle_pending = False
 
     async def cog_load(self):
         if GUILD_ID and int(os.getenv("HYPED_GUILD_ID") or 0) == GUILD_ID:
             await asyncio.to_thread(ensure_panel_table)
             await asyncio.to_thread(ensure_discovery_table)
-            for code, message_id, _ in await asyncio.to_thread(discovery_posts):
-                self.bot.add_view(LogsPanel(self, report_url=report_url_for(code)), message_id=message_id)
-            prior = await asyncio.to_thread(saved_panel)
-            if prior:
-                # Register stable custom IDs for messages created before a restart.
-                record = await asyncio.to_thread(latest_link)
-                self.bot.add_view(LogsPanel(self, record[0] if record else None,
-                                            report_url=record[1] if record else None),
-                                  message_id=int(prior[1]))
+            # Existing public cards are edited in place on the first successful
+            # refresh. Limit the backfill to the 25 most recent tracked reports.
+            prior_posts = await asyncio.to_thread(discovery_posts)
+            self._restyle_pending = {row[0] for row in sorted(
+                prior_posts, key=lambda row: row[2], reverse=True
+            )[:25]}
+            self._saved_restyle_pending = bool(await asyncio.to_thread(saved_panel))
             self.maintenance.start()
 
     async def cog_unload(self):
@@ -336,12 +336,17 @@ class LogsCog(commands.Cog):
         by_code = {str(item.get("code") or ""): item for item in reports if isinstance(item, dict)}
         for item in await asyncio.to_thread(recent_linked_reports, now):
             by_code.setdefault(item["code"], item)
+        known = {code: (message_id, end) for code, message_id, end
+                 in await asyncio.to_thread(discovery_posts)}
+        # Include already-published cards even if they have left the guild API
+        # page. Do not create extra historical posts or discard old statistics.
+        for code in self._restyle_pending & known.keys():
+            by_code.setdefault(code, {"code": code, "startTime": 0,
+                                      "endTime": known[code][1]})
         reports = list(by_code.values())
         if not reports:
             return
         cutoff = await asyncio.to_thread(discovery_cutoff)
-        known = {code: (message_id, end) for code, message_id, end
-                 in await asyncio.to_thread(discovery_posts)}
         channel = self.bot.get_channel(LOGS_CHANNEL_ID) or await self.bot.fetch_channel(LOGS_CHANNEL_ID)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise logs.WCLReportError("Configured logs channel is not a Hyped text channel.")
@@ -356,14 +361,15 @@ class LogsCog(commands.Cog):
                 continue
             previous = known.get(code)
             linked = bool(report.get("linked"))
+            restyle = code in self._restyle_pending
             if previous is None and start < cutoff and not linked:
                 continue
-            if previous and linked and previous[1] >= 0:
+            if previous and not restyle and linked and previous[1] >= 0:
                 continue
-            if previous and previous[1] >= 0 and previous[1] == end and end < now - 20 * 60 * 1000:
+            if previous and not restyle and previous[1] >= 0 and previous[1] == end and end < now - 20 * 60 * 1000:
                 continue
             # Keep old completed posts immutable; a link-only post can be enriched later.
-            if previous and previous[1] >= 0 and not linked and end < now - 48 * 3600 * 1000:
+            if previous and not restyle and previous[1] >= 0 and not linked and end < now - 48 * 3600 * 1000:
                 continue
             _, summary, error = await self.snapshot(force=True, report_url=url)
             if summary is None and previous:
@@ -374,6 +380,7 @@ class LogsCog(commands.Cog):
                 try:
                     message = await channel.fetch_message(previous[0])
                 except discord.NotFound:
+                    self._restyle_pending.discard(code)
                     continue
                 await message.edit(view=panel)
             else:
@@ -392,6 +399,7 @@ class LogsCog(commands.Cog):
                 else:
                     message = await channel.send(view=panel, allowed_mentions=discord.AllowedMentions.none())
             await asyncio.to_thread(remember_discovery, code, message.id, recorded_end)
+            self._restyle_pending.discard(code)
 
     @tasks.loop(seconds=60)
     async def maintenance(self):
@@ -399,6 +407,14 @@ class LogsCog(commands.Cog):
             await self.discover_reports()
         except (discord.HTTPException, sqlite3.Error, logs.WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
             LOG.warning("Warcraft Logs board refresh delayed", exc_info=True)
+        if self._saved_restyle_pending:
+            try:
+                # Refresh only the already-saved manual board; never repost it
+                # as part of migration. Ordinary reports use discovery above.
+                if await self.refresh_saved(force=True):
+                    self._saved_restyle_pending = False
+            except (discord.HTTPException, sqlite3.Error, logs.WCLReportError):
+                LOG.warning("Saved Warcraft Logs board restyle delayed", exc_info=True)
 
     @maintenance.before_loop
     async def before_maintenance(self):

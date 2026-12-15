@@ -20,7 +20,7 @@ API_HOST = "www.warcraftlogs.com"
 def api_host(report_host: str) -> str:
     """Forever report URLs use the main Warcraft Logs public API."""
     return API_HOST if report_host in {FOREVER_HOST, "warcraftlogs.com"} else report_host
-WCL_IMAGE = "https://i.vgy.me/0GNJYq.png"
+WCL_IMAGE = "https://i.vgy.me/dy0EEH.png"
 ACCENT = 0xB84A3A
 UK = ZoneInfo("Europe/London")
 REPORT_RE = re.compile(r"^/reports/([A-Za-z0-9]{8,32})/?$")
