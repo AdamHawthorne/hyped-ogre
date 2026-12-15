@@ -1,0 +1,95 @@
+"""Dedicated raid channel lifecycle uses real SQLite and mocked Discord."""
+import tempfile
+import unittest
+from pathlib import Path
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from cogs import raid_signup as raid
+from cogs import raid_schedule as schedule
+from hyped_ogre.features.raids import channels
+
+class Text:
+    def __init__(self, guild, number, ident, position=0):
+        self.guild = guild
+        self.id = ident
+        self.category_id = channels.CATEGORY_ID
+        self.topic = channels.marker(number)
+        self.name = "hyjal-16-dec"
+        self.position = position
+        self.delete = AsyncMock()
+
+class Category:
+    def __init__(self, guild):
+        self.guild = guild
+        self.id = channels.CATEGORY_ID
+
+class RaidChannelTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name) / "raid.db")
+        raid.create_schema(self.path)
+        schedule.ensure_raid_fields(self.path)
+        schedule.save_raid(self.path, 1, "2026-12-16 20:00", "Hyjal (20m)", custom_title="Progression")
+        schedule.save_raid(self.path, 2, "2026-12-20 20:00", "Hyjal (20m)")
+        schedule.record_panel(self.path, 1, 100, 101)
+        schedule.record_panel(self.path, 2, 100, 102)
+
+    def test_names_and_picker_title_and_bounded_migration(self):
+        events = channels.all_events(self.path)
+        self.assertEqual(channels.channel_name(events[0]), "hyjal-16-dec")
+        self.assertEqual(channels.channel_name(events[1]), "hyjal-20-dec")
+        self.assertIn("Progression", channels.raid_picker_label(events[0]))
+        self.assertIn("Wed 16 Dec", channels.raid_picker_label(events[0]))
+        now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertEqual([e["raid_id"] for e in channels.migration_candidates(events, now)], [1, 2])
+        self.assertEqual(channels.migration_candidates([{**events[0], "archived_at":"done"}], now), [])
+        self.assertEqual(channels.migration_candidates([{**events[0], "dedicated_migrated":1}], now), [])
+        self.assertEqual(channels.migration_candidates(events, datetime(2026,12,21,tzinfo=timezone.utc)), [])
+
+    async def test_delete_only_owned_channel_after_completion_marker(self):
+        guild = SimpleNamespace(id=77)
+        ch = Text(guild, 1, 200)
+        guild.fetch_channels = AsyncMock(return_value=[ch])
+        with schedule.database(self.path) as db:
+            db.execute("UPDATE raids SET dedicated_channel_id=200,panel_channel_id=200 WHERE raid_id=1")
+        with patch.object(channels.discord, "TextChannel", Text):
+            await channels.delete_completed(guild, self.path, 1)
+            ch.delete.assert_not_awaited()
+            with schedule.database(self.path) as db:
+                db.execute("UPDATE raids SET archived_at='done' WHERE raid_id=1")
+            channels.mark_completed(self.path, 1)
+            ch.topic = "not Ogre owned"
+            with self.assertRaises(ValueError):
+                await channels.delete_completed(guild, self.path, 1)
+            ch.delete.assert_not_awaited()
+            ch.topic = channels.marker(1)
+            await channels.delete_completed(guild, self.path, 1)
+        ch.delete.assert_awaited_once()
+        row = schedule.read_raid(self.path, 1)
+        self.assertEqual(row["archived_at"], "done")
+        self.assertIsNone(row["panel_channel_id"])
+        self.assertEqual(schedule.read_raid(self.path, 2)["panel_channel_id"], 100)
+
+    async def test_sort_positions_and_leave_nonraid_channel(self):
+        guild = SimpleNamespace(id=77, _state=SimpleNamespace(http=SimpleNamespace(bulk_channel_update=AsyncMock())))
+        one, two, other = Text(guild, 1, 201, 2), Text(guild, 2, 202, 1), Text(guild, 99, 203, 0)
+        guild.fetch_channels = AsyncMock(return_value=[Category(guild), one, two, other])
+        with schedule.database(self.path) as db:
+            db.execute("UPDATE raids SET dedicated_channel_id=201 WHERE raid_id=1")
+            db.execute("UPDATE raids SET dedicated_channel_id=202 WHERE raid_id=2")
+        with patch.object(channels.discord, "TextChannel", Text), patch.object(channels.discord, "CategoryChannel", Category):
+            await channels.order_channels(guild, self.path)
+        self.assertEqual(guild._state.http.bulk_channel_update.await_args.args[1],
+                         [{"id":201,"position":0},{"id":202,"position":1},{"id":203,"position":2}])
+
+    async def test_reuse_marked_channel_instead_of_duplicate(self):
+        guild = SimpleNamespace(id=77, create_text_channel=AsyncMock())
+        ch = Text(guild, 1, 201)
+        guild.fetch_channels = AsyncMock(return_value=[Category(guild), ch])
+        with patch.object(channels.discord, "TextChannel", Text), patch.object(channels.discord, "CategoryChannel", Category):
+            result = await channels.ensure_channel(guild, self.path, schedule.read_raid(self.path, 1))
+        self.assertIs(result, ch)
+        guild.create_text_channel.assert_not_awaited()
+        self.assertEqual(schedule.read_raid(self.path, 1)["dedicated_channel_id"], 201)

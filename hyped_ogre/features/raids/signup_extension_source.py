@@ -23,7 +23,7 @@ from hyped_ogre.features.characters import mutations as character_mutations
 from hyped_ogre.features.raids import signup_queries
 from hyped_ogre.features.raids import signup_mutations
 from hyped_ogre.features.raids.leaders import set_group_leader, GROUPS
-from hyped_ogre.features.raids import invite_reminders
+from hyped_ogre.features.raids import invite_reminders, channels as raid_channels
 from hyped_ogre.features.raids.signup_reference import (
     SHEET_TABS, ATTENDANCE_OPTIONS, CLASS_SPECS,
 )
@@ -1536,7 +1536,8 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             f"**Complete Raid #{self.raid_id}?**\n"
             f"Selected and bench players: **{len(candidates)}**. "
             "Pending attendance will become Attended; existing no-shows, late "
-            "and excused results will be preserved. The raid will be archived.\n"
+            "and excused results will be preserved. The raid will be archived. "
+            "Any Ogre-created dedicated sign-up channel will be deleted.\n"
             f"WCL: {url or 'Not provided'}\n"
             f"Loot: {'Provided' if loot else 'Not provided'}",
             view=RaidCompletionConfirm(
@@ -1587,6 +1588,12 @@ class RaidCompletionConfirm(discord.ui.View):
             )
             return
 
+        # Queue deletion only after attendance and archive have both succeeded.
+        try:
+            raid_channels.mark_completed(RAID_DB, self.raid_id)
+        except sqlite3.Error:
+            LOGGER.exception("Could not queue completed raid channel cleanup")
+
         # The raid is now archived locally, regardless of downstream Sheets,
         # Discord acknowledgement or public-panel update failures.
         post_errors = []
@@ -1626,6 +1633,16 @@ class RaidCompletionConfirm(discord.ui.View):
         await interaction.followup.send(
             f"Raid #{self.raid_id} completed and archived. "
             f"{count} selected/bench players recorded." + detail, ephemeral=True)
+        # Send the completion acknowledgement before deleting any channel.
+        # The independent maintenance task retries if Discord is unavailable.
+        try:
+            guild = self.cog.bot.get_guild(GUILD_ID)
+            if guild:
+                async with self.cog._channel_lock:
+                    await raid_channels.delete_completed(guild, RAID_DB, self.raid_id)
+                    await raid_channels.order_channels(guild, RAID_DB)
+        except Exception:
+            LOGGER.exception("Completed raid channel cleanup delayed")
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
@@ -1773,6 +1790,8 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         self._last_sheet_sync = None
         self._sync_lock = asyncio.Lock()
         self._ack_lock = asyncio.Lock()
+        self._channel_lock = asyncio.Lock()
+        self._channel_task = None
 
     def allowed(self, interaction):
         # During testing, live raid panels are ONLY permitted in private #ogre.
@@ -1959,12 +1978,27 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             self._sheet_task = asyncio.create_task(self.sheet_sync_loop())
         # Invite posts are Discord-only and must continue when Sheets is down.
         self._invite_task = asyncio.create_task(self.invite_reminder_loop())
+        self._channel_task = asyncio.create_task(self.raid_channel_loop())
 
     def cog_unload(self):
         if self._sheet_task:
             self._sheet_task.cancel()
         if self._invite_task:
             self._invite_task.cancel()
+        if self._channel_task:
+            self._channel_task.cancel()
+
+    async def raid_channel_loop(self):
+        await self.bot.wait_until_ready()
+        while True:
+            try:
+                async with self._channel_lock:
+                    guild = self.bot.get_guild(GUILD_ID)
+                    if guild:
+                        await raid_channels.maintain(self, guild, RAID_DB)
+            except Exception:
+                LOGGER.exception("Dedicated raid channel maintenance delayed")
+            await asyncio.sleep(60)
 
     async def invite_reminder_loop(self):
         await self.bot.wait_until_ready()
@@ -2211,9 +2245,38 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             emoji_map=self.raid_emoji_map(),
         )
 
-    async def post_panel(self, interaction, event, destination_id=None, ping_role_ids=None):
-        """Publish to the poster-selected text channel; edit existing panel in place."""
-        channel_id = destination_id or event.get("panel_channel_id") or interaction.channel_id
+    async def post_panel(self, interaction, event, destination_id=None, ping_role_ids=None,
+                         auto_channel=False):
+        """Default to a dedicated raid channel; preserve an explicit override."""
+        if event.get("archived_at"):
+            await interaction.response.send_message("Completed raids are read-only.", ephemeral=True)
+            return
+        saved_destination = destination_id or event.get("panel_channel_id")
+        if auto_channel or not saved_destination or saved_destination == event.get("dedicated_channel_id"):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                async with self._channel_lock:
+                    current = read_raid(RAID_DB, event["raid_id"]) or event
+                    if current.get("archived_at"):
+                        raise ValueError("Completed raids are read-only.")
+                    message = await raid_channels.publish(
+                        self, interaction.guild, RAID_DB, current,
+                        ping_role_ids=ping_role_ids,
+                        creator_id=getattr(interaction.user, "id", None),
+                    )
+                    await raid_channels.order_channels(interaction.guild, RAID_DB)
+            except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
+                LOGGER.warning("Dedicated raid channel publish delayed: %s", exc)
+                await interaction.followup.send(f"Ogre could not finish posting: {exc}", ephemeral=True)
+                return
+            await interaction.followup.send(f"Ogre posted raid panel: {message.jump_url}", ephemeral=True)
+            if raid_sheets.configured():
+                try:
+                    await self.sync_raid_sheets()
+                except Exception as exc:
+                    LOGGER.warning("Raid tab sync delayed: %s", exc)
+            return
+        channel_id = saved_destination
         channel = self.bot.get_channel(channel_id)
         if channel is None:
             try:

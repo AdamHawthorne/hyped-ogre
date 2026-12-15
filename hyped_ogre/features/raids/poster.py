@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 import discord
 import sqlite3
 
+from hyped_ogre.features.raids.channels import channel_name, raid_picker_label
+
 from cogs.raid_schedule import (
     RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
     raid_panel_when,
@@ -101,13 +103,9 @@ def next_sunday_date(raids=(), now=None):
 def draft_from_event(event, raids=()):
     """New Sunday raid with safe defaults; existing raid preserves its values."""
     if not event:
-        saved_channel = next(
-            (raid.get("panel_channel_id") for raid in raids
-             if raid.get("panel_channel_id")), None
-        )
         return {
             "number": None, "day": next_sunday_date(raids), "time": "20:00",
-            "channel_id": saved_channel or DEFAULT_RAID_CHANNEL_ID,
+            "channel_id": None,
             "ping_role_ids": [], "default_show_discord": True,
             "wowsims_policy": "missing", "end_time": None,
             "check_message_url": None,
@@ -486,7 +484,7 @@ class RaidPosterView(discord.ui.LayoutView):
             )
         channel = (
             f"<#{d['channel_id']}>" if d.get("channel_id")
-            else "Choose destination"
+            else f"Automatic: #{channel_name(d)}"
         )
         common = (
             f"## Raid Poster · {name}\n"
@@ -523,6 +521,7 @@ class RaidPosterView(discord.ui.LayoutView):
             f"**WoWSims:** {WOWSIMS_POLICIES[d.get('wowsims_policy', 'missing')]}\n"
             f"**Ping roles (new panel only):** "
             f"{', '.join('<@&' + str(r) + '>' for r in d.get('ping_role_ids', [])) or 'None'}\n\n"
+            "-# Clear the optional channel selection to use an automatic raid channel.\n"
             "-# Save using **Post / Update Raid**. Edits to an existing "
             "panel are silent; role pings only occur on a new post."
         )
@@ -552,8 +551,8 @@ class RaidPosterView(discord.ui.LayoutView):
             value="new",
         )]
         options += [
-            discord.SelectOption(label=f"Edit Raid #{r['raid_id']}", value=str(r["raid_id"]))
-            for r in raids
+            discord.SelectOption(label=raid_picker_label(r), value=str(r["raid_id"]))
+            for r in sorted(raids, key=lambda r: (bool(r.get("archived_at")), r.get("raid_at") or ""))
         ]
         async def choose(interaction):
             if not self.authorised(interaction):
@@ -572,15 +571,15 @@ class RaidPosterView(discord.ui.LayoutView):
 
     def add_destination_picker(self):
         picker = discord.ui.ChannelSelect(
-            placeholder="Choose destination channel",
+            placeholder="Choose destination channel (optional)",
             channel_types=[discord.ChannelType.text],
-            min_values=1, max_values=1,
+            min_values=0, max_values=1,
         )
         async def choose(interaction):
             if not self.authorised(interaction):
                 await interaction.response.send_message("Only owner.", ephemeral=True)
                 return
-            await self.changed(interaction, channel_id=picker.values[0].id)
+            await self.changed(interaction, channel_id=picker.values[0].id if picker.values else None)
         picker.callback = choose
         self.add_item(discord.ui.ActionRow(picker))
 
@@ -821,6 +820,7 @@ class RaidPosterView(discord.ui.LayoutView):
         await self.cog.post_panel(
             interaction, event, destination_id=self.draft.get("channel_id"),
             ping_role_ids=self.draft.get("ping_role_ids", []),
+            auto_channel=self.draft.get("channel_id") is None,
         )
         # Refresh the ORIGINAL private poster, not the temporary ephemeral
         # confirmation message.
@@ -829,7 +829,7 @@ class RaidPosterView(discord.ui.LayoutView):
         if message and saved and saved.get("panel_message_id"):
             try:
                 await message.edit(view=RaidPosterView(
-                    self.cog, self.owner_id, self.draft, page=self.page
+                    self.cog, self.owner_id, {**self.draft, "channel_id": saved.get("panel_channel_id")}, page=self.page
                 ))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 pass
@@ -935,15 +935,14 @@ class RaidPosterView(discord.ui.LayoutView):
                     poster_end_at(self.draft)
                     if not self.draft.get("instance_1"):
                         raise ValueError("Choose the first raid instance.")
-                    if not self.draft.get("channel_id"):
-                        raise ValueError("Choose the destination channel.")
                 except ValueError as exc:
                     await interaction.response.send_message(
                         f"Check raid details before posting: {exc}",
                         ephemeral=True,
                     )
                     return
-                destination = f"<#{self.draft['channel_id']}>"
+                destination = (f"<#{self.draft['channel_id']}>" if self.draft.get("channel_id")
+                               else f"Create #{channel_name(self.draft)} in <#1582473842612379778>")
                 mention_count = len(self.draft.get("ping_role_ids") or [])
                 ping_text = (f"{mention_count} role(s) on initial post"
                              if mention_count else "No roles pinged")
