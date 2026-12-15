@@ -1118,7 +1118,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             message.author = SimpleNamespace(id=500)
             message.channel = channel
             channel.permissions_for.return_value = SimpleNamespace(
-                view_channel=True, send_messages=True, mention_everyone=False)
+                view_channel=True, send_messages=True, read_message_history=True, mention_everyone=False)
             channel.send = AsyncMock(return_value=message)
             channel.fetch_message = AsyncMock(return_value=message)
             bot = SimpleNamespace(get_channel=lambda cid: channel, user=SimpleNamespace(id=500))
