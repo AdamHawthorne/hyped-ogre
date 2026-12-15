@@ -2257,21 +2257,32 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         if auto_channel or not saved_destination or saved_destination == event.get("dedicated_channel_id"):
             await interaction.response.defer(ephemeral=True)
             try:
-                async with self._channel_lock:
-                    current = read_raid(RAID_DB, event["raid_id"]) or event
-                    if current.get("archived_at"):
-                        raise ValueError("Completed raids are read-only.")
-                    message = await raid_channels.publish(
-                        self, interaction.guild, RAID_DB, current,
-                        ping_role_ids=ping_role_ids,
-                        creator_id=getattr(interaction.user, "id", None),
-                    )
-                    await raid_channels.order_channels(interaction.guild, RAID_DB)
-            except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
-                LOGGER.warning("Dedicated raid channel publish delayed: %s", exc)
-                await interaction.followup.send(f"Ogre could not finish posting: {exc}", ephemeral=True)
+                async def move():
+                    async with self._channel_lock:
+                        current = read_raid(RAID_DB, event["raid_id"]) or event
+                        if current.get("archived_at"):
+                            raise ValueError("Completed raids are read-only.")
+                        return await raid_channels.publish(
+                            self, interaction.guild, RAID_DB, current,
+                            ping_role_ids=ping_role_ids,
+                            creator_id=getattr(interaction.user, "id", None),
+                        )
+                message = await asyncio.wait_for(move(), timeout=45)
+            except asyncio.TimeoutError:
+                LOGGER.warning("Raid #%s migration exceeded the command deadline", event["raid_id"])
+                await interaction.followup.send("Ogre timed out moving the raid. Sign-ups are preserved; check the category before retrying.", ephemeral=True)
+                return
+            except Exception as exc:
+                LOGGER.exception("Dedicated raid channel publish delayed for Raid #%s", event["raid_id"])
+                detail = str(exc) if isinstance(exc, (ValueError, discord.HTTPException)) else type(exc).__name__
+                await interaction.followup.send(f"Ogre could not finish posting: {detail[:500]}", ephemeral=True)
                 return
             await interaction.followup.send(f"Ogre posted raid panel: {message.jump_url}", ephemeral=True)
+            try:
+                async with self._channel_lock:
+                    await raid_channels.order_channels(interaction.guild, RAID_DB)
+            except Exception:
+                LOGGER.exception("Raid channel ordering delayed; panel already posted")
             if raid_sheets.configured():
                 try:
                     await self.sync_raid_sheets()

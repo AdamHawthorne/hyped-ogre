@@ -3,6 +3,7 @@ and deletion only after explicitly recorded attendance completion.
 """
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import asyncio
 import logging
 import re
 import sqlite3
@@ -14,6 +15,13 @@ CATEGORY_ID = 1582473842612379778
 UK = ZoneInfo("Europe/London")
 MIGRATION_DATES = {"2026-12-16", "2026-12-20"}
 LOG = logging.getLogger(__name__)
+
+
+async def bounded(awaitable, step, *, timeout=15):
+    try:
+        return await asyncio.wait_for(awaitable, timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise ValueError(f"Discord timed out during {step}. Existing sign-ups remain saved.") from exc
 
 
 def channel_name(event):
@@ -91,7 +99,7 @@ def category_for(guild, channels):
 
 
 async def ensure_channel(guild, path, event):
-    channels = await guild.fetch_channels()
+    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
     category = category_for(guild, channels)
     existing = [c for c in channels if owned(c, guild, event)]
     if len(existing) > 1:
@@ -102,17 +110,18 @@ async def ensure_channel(guild, path, event):
         if saved and saved != channel.id:
             raise ValueError("Saved dedicated channel ID differs from marked channel.")
         if channel.name != channel_name(event):
-            await channel.edit(name=channel_name(event), reason="Raid schedule updated")
+            await bounded(channel.edit(name=channel_name(event), reason="Raid schedule updated"), "renaming raid channel")
     else:
         if not category.permissions_for(guild.me).manage_channels:
             raise ValueError("Ogre needs Manage Channels in the configured raid category.")
         if event.get("dedicated_channel_id") and any(
                 c.id == event["dedicated_channel_id"] for c in channels):
             raise ValueError("Saved dedicated channel no longer matches its ownership marker.")
-        channel = await guild.create_text_channel(
+        LOG.info("Raid #%s creating dedicated channel", event["raid_id"])
+        channel = await bounded(guild.create_text_channel(
             channel_name(event), category=category, topic=marker(event["raid_id"]),
             reason=f"Ogre raid #{event['raid_id']} sign-ups",
-        )
+        ), "creating the dedicated channel")
     with database(path) as con:
         con.execute("UPDATE raids SET dedicated_channel_id=? WHERE raid_id=?",
                     (channel.id, event["raid_id"]))
@@ -154,6 +163,7 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
     if event.get("archived_at"):
         raise ValueError("Cannot publish a completed raid.")
     channel = await ensure_channel(guild, path, event)
+    LOG.info("Raid #%s dedicated channel resolved", event["raid_id"])
     permissions = channel.permissions_for(guild.me)
     if not (permissions.view_channel and permissions.send_messages and permissions.read_message_history):
         raise ValueError("Ogre needs View Channel, Send Messages and Read Message History in the dedicated raid channel.")
@@ -161,22 +171,25 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
     message = None
     if old_channel == channel.id and old_message:
         try:
-            message = await channel.fetch_message(old_message)
+            message = await bounded(channel.fetch_message(old_message), "reading the saved raid poster")
             if message.author.id != cog.bot.user.id:
                 raise ValueError("Saved raid message is not owned by Ogre.")
         except discord.NotFound:
             pass
     if message is None:
         # Recover a send that succeeded just before a process interruption.
-        async for candidate in channel.history(limit=50):
-            if is_panel(candidate, cog.bot.user.id, event["raid_id"]):
-                message = candidate
-                break
+        async def find_existing():
+            async for candidate in channel.history(limit=50):
+                if is_panel(candidate, cog.bot.user.id, event["raid_id"]):
+                    return candidate
+            return None
+        message = await bounded(find_existing(), "checking for an existing raid poster")
     if message is not None:
-        await message.edit(view=cog.make_panel(event))
+        await bounded(message.edit(view=cog.make_panel(event)), "updating raid poster")
     else:
-        message = await channel.send(view=cog.make_panel(event),
-                                     allowed_mentions=discord.AllowedMentions.none())
+        LOG.info("Raid #%s posting dedicated signup", event["raid_id"])
+        message = await bounded(channel.send(view=cog.make_panel(event),
+                                     allowed_mentions=discord.AllowedMentions.none()), "posting raid signup")
     with database(path) as con:
         con.execute("""UPDATE raids SET panel_channel_id=?, panel_message_id=?,
             created_by=COALESCE(created_by, ?), dedicated_migrated=1,
@@ -187,8 +200,9 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
              old_channel if old_channel != channel.id and old_message else None,
              old_message if old_channel != channel.id else None, event["raid_id"]))
     try:
-        await redirect_previous(cog.bot, path, read_raid(path, event["raid_id"]), message)
-    except discord.HTTPException:
+        await bounded(redirect_previous(cog.bot, path, read_raid(path, event["raid_id"]), message),
+                      "redirecting the old poster", timeout=10)
+    except (discord.HTTPException, ValueError, TypeError, AttributeError):
         LOG.warning("Raid #%s old poster redirect delayed", event["raid_id"])
     if not old_message and ping_role_ids:
         roles = [r for r in guild.roles if r.id in set(ping_role_ids) and r.id != guild.id]
@@ -212,7 +226,7 @@ def ordered_events(events, now):
 
 
 async def order_channels(guild, path):
-    channels = await guild.fetch_channels()
+    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
     category_for(guild, channels)
     siblings = sorted((c for c in channels if isinstance(c, discord.TextChannel)
                        and c.category_id == CATEGORY_ID),
@@ -232,9 +246,9 @@ async def order_channels(guild, path):
     # Touch only text channels in this category and retain their parent/permissions.
     positions = sorted(c.position for c in siblings)
     start = positions[0]
-    await guild._state.http.bulk_channel_update(
+    await bounded(guild._state.http.bulk_channel_update(
         guild.id, [{"id": c.id, "position": start + i} for i, c in enumerate(ordered)],
-        reason="Upcoming raids first")
+        reason="Upcoming raids first"), "ordering raid channels")
 
 
 def mark_completed(path, number):
@@ -251,7 +265,7 @@ async def delete_completed(guild, path, number):
     target = event.get("dedicated_channel_id")
     if not target:
         return
-    channels = await guild.fetch_channels()
+    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
     channel = next((c for c in channels if c.id == target), None)
     if channel is not None:
         if not owned(channel, guild, event):
@@ -277,7 +291,7 @@ async def maintain(cog, guild, path):
         try:
             await publish(cog, guild, path, event)
             LOG.info("Migrated existing Raid #%s to its dedicated channel", event["raid_id"])
-        except (discord.HTTPException, ValueError, sqlite3.Error):
+        except Exception:
             LOG.exception("Raid #%s migration delayed", event["raid_id"])
     for event in all_events(path):
         try:
