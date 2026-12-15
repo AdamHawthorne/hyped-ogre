@@ -3,6 +3,7 @@ and deletion only after explicitly recorded attendance completion.
 """
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+from types import SimpleNamespace
 import asyncio
 import logging
 import re
@@ -22,6 +23,32 @@ async def bounded(awaitable, step, *, timeout=15):
         return await asyncio.wait_for(awaitable, timeout=timeout)
     except asyncio.TimeoutError as exc:
         raise ValueError(f"Discord timed out during {step}. Existing sign-ups remain saved.") from exc
+
+
+async def fetch_raid_channels(guild):
+    """An unrelated unsupported guild channel type must not block raid channels.
+
+    Retain a fresh API inventory, including IDs of unsupported types, so
+    duplicate detection and deletion never rely on a potentially stale cache.
+    """
+    try:
+        return await bounded(guild.fetch_channels(), "fetching raid category channels")
+    except discord.InvalidData:
+        LOG.warning("Guild channel type unsupported; reading only text channels and categories")
+    rows = await bounded(guild._state.http.get_all_guild_channels(guild.id),
+                         "fetching compatible raid channels")
+    result = []
+    for row in rows:
+        kind = row.get("type")
+        if kind in (0, 5):
+            result.append(discord.TextChannel(state=guild._state, guild=guild, data=row))
+        elif kind == 4:
+            result.append(discord.CategoryChannel(state=guild._state, guild=guild, data=row))
+        else:
+            # Keep IDs visible to ownership checks, but never edit or delete
+            # unsupported channel types.
+            result.append(SimpleNamespace(id=int(row["id"])))
+    return result
 
 
 def channel_name(event):
@@ -99,7 +126,7 @@ def category_for(guild, channels):
 
 
 async def ensure_channel(guild, path, event):
-    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
+    channels = await fetch_raid_channels(guild)
     category = category_for(guild, channels)
     existing = [c for c in channels if owned(c, guild, event)]
     if len(existing) > 1:
@@ -226,7 +253,7 @@ def ordered_events(events, now):
 
 
 async def order_channels(guild, path):
-    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
+    channels = await fetch_raid_channels(guild)
     category_for(guild, channels)
     siblings = sorted((c for c in channels if isinstance(c, discord.TextChannel)
                        and c.category_id == CATEGORY_ID),
@@ -265,7 +292,7 @@ async def delete_completed(guild, path, number):
     target = event.get("dedicated_channel_id")
     if not target:
         return
-    channels = await bounded(guild.fetch_channels(), "fetching raid category channels")
+    channels = await fetch_raid_channels(guild)
     channel = next((c for c in channels if c.id == target), None)
     if channel is not None:
         if not owned(channel, guild, event):

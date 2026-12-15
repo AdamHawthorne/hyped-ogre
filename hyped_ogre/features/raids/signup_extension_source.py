@@ -2274,7 +2274,7 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
                 return
             except Exception as exc:
                 LOGGER.exception("Dedicated raid channel publish delayed for Raid #%s", event["raid_id"])
-                detail = str(exc) if isinstance(exc, (ValueError, discord.HTTPException)) else type(exc).__name__
+                detail = str(exc) if isinstance(exc, (ValueError, discord.HTTPException, discord.InvalidData)) else type(exc).__name__
                 await interaction.followup.send(f"Ogre could not finish posting: {detail[:500]}", ephemeral=True)
                 return
             await interaction.followup.send(f"Ogre posted raid panel: {message.jump_url}", ephemeral=True)

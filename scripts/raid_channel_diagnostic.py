@@ -42,6 +42,7 @@ def report():
                 "archived":bool(d.get("archived_at")), "old_panel":bool(d.get("panel_message_id")),
                 "dedicated_id":d.get("dedicated_channel_id"), "migrated":bool(d.get("dedicated_migrated"))}))
     channels = get("/guilds/" + guild + "/channels")
+    print(json.dumps({"channel_types":sorted({c["type"] for c in channels})}))
     category = next((c for c in channels if c["id"] == "1582473842612379778"), None)
     print(json.dumps({"category_found":bool(category), "type":category.get("type") if category else None,
                      "dedicated_channels":[c["name"] for c in channels if c.get("parent_id")=="1582473842612379778"
@@ -111,8 +112,8 @@ if __name__ == "__main__":
                         print("Raid trace:", *match.groups())
                 elif not any(x in line.lower() for x in ("token", "secret", "authorization", "password")):
                     print("Raid channel trace:", line[-350:])
-            elif re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException):", line):
-                if any(x in line for x in ("category", "channel", "guild", "position", "permission", "NoneType", "await", "unexpected keyword")):
-                    print("Raid exception type:", re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException):", line).group(1))
+            elif re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException|InvalidData):", line):
+                if any(x in line for x in ("category", "channel", "guild", "position", "permission", "NoneType", "await", "unexpected keyword", "Unknown channel type")):
+                    print("Raid exception type:", re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException|InvalidData):", line).group(1))
     except (OSError, subprocess.TimeoutExpired):
         print("Recent Fly log diagnostic unavailable")
