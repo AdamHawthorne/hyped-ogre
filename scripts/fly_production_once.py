@@ -69,9 +69,10 @@ def release(record, *, sha, run_id, token):
     lease = api("POST", path + "/lease", token,
                 body={"ttl": 500, "description": "Hyped Ogre release " + run_id}).get("data", {})
     nonce = lease.get("nonce")
-    if (not nonce or lease.get("version") != record["instance"]
-            or lease.get("expires_at", 0) - time.time() < 390):
-        raise ReleaseUncertain("Lease does not cover expected version and release window; let it expire")
+    if (not nonce or lease.get("expires_at", 0) - time.time() < 390):
+        raise ReleaseUncertain("Lease does not cover release window; let it expire")
+    # Lease ownership is independent of Machine instance version. Check the
+    # fresh machine under the lease, then pass current_version on update.
     locked = api("GET", path, token, nonce=nonce)
     if checked_config(locked, record) != config:
         raise ReleaseUncertain("Configuration changed after acquiring lease")

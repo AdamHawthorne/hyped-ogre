@@ -15,7 +15,7 @@ BEFORE = {"id": "test123", "state": "started", "instance_id": "v1",
           "config": {"image": RECORD["rollback_image"], "mounts": [{"volume": "vol_test", "path": "/data"}],
                      "guest": {"memory_mb": 512}, "env": {"SYNTHETIC": "true"}}}
 AFTER = {**BEFORE, "instance_id": "v2", "config": {**BEFORE["config"], "image": IMAGE}}
-LEASE = {"data": {"nonce": "test", "version": "v1", "expires_at": 1500}}
+LEASE = {"data": {"nonce": "test", "version": "lease-version", "expires_at": 1500}}
 PATH = "/v1/apps/hyped-diceman/machines/test123"
 KW = dict(sha=SHA, run_id="123", token="synthetic")
 
