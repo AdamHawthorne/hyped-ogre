@@ -5,6 +5,8 @@ member names, signup details, or raw response bodies are logged.
 """
 import json
 import os
+import subprocess
+import re
 from fly_production_once import api, APP
 
 GUEST = r'''
@@ -93,3 +95,24 @@ if __name__ == "__main__":
     for line in result.get("stdout","").splitlines()[:25]:
         if line.startswith("{") or line.startswith("Raid migration diagnostic"):
             print(line[:1000])
+
+    # Capture only narrowly scoped raid channel errors from Fly's recent logs.
+    # No raw stdout, player content, environment or credentials are emitted.
+    try:
+        out = subprocess.run(["flyctl", "logs", "-a", APP, "--no-tail"],
+                             capture_output=True, text=True, timeout=20)
+        for line in out.stdout.splitlines()[-400:]:
+            if any(x in line for x in ("Dedicated raid channel", "dedicated channel resolved",
+                    "creating dedicated channel", "migration delayed", "posting dedicated signup",
+                    "features/raids/channels.py", "signup_extension_source.py")):
+                if "File " in line:
+                    match = re.search(r'File "([^"]*(?:channels.py|signup_extension_source.py))", line (\d+), in (\w+)', line)
+                    if match:
+                        print("Raid trace:", *match.groups())
+                elif not any(x in line.lower() for x in ("token", "secret", "authorization", "password")):
+                    print("Raid channel trace:", line[-350:])
+            elif re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException):", line):
+                if any(x in line for x in ("category", "channel", "guild", "position", "permission", "NoneType", "await", "unexpected keyword")):
+                    print("Raid exception type:", re.search(r"(AttributeError|TypeError|ValueError|Forbidden|HTTPException):", line).group(1))
+    except (OSError, subprocess.TimeoutExpired):
+        print("Recent Fly log diagnostic unavailable")
