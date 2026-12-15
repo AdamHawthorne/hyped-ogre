@@ -57,7 +57,10 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.path, 8, "2026-12-09 21:00", "Hyjal (20m)"
         )
         schedule.record_panel(self.path, 8, 777, 888)
-        following = raid_poster.RaidPosterView(self.cog, 42)
+        # Freeze the runtime clock: December 13 is future only relative to now above.
+        with patch.object(raid_poster, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            following = raid_poster.RaidPosterView(self.cog, 42)
         self.assertEqual(following.draft["number"], 9)
         self.assertEqual(following.draft["day"], "2026-12-13")
         self.assertEqual(following.draft["channel_id"], 777)

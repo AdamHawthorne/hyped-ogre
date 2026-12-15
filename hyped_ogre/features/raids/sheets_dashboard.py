@@ -335,19 +335,24 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             "Legacy SimC" if uploaded.get("simc_latest") else
             "Not submitted"
         )
-        selection = choice(9, "selection", "Selected")
+        default_selection = "Bench" if event.get("roster_published") else "Selected"
+        selection = choice(9, "selection", default_selection)
         if selection == "Pending":
-            selection = "Selected"
+            selection = default_selection
+
+        def instance_choice(index, key, default):
+            return choice(index, key, default if selection == "Selected" else "No")
+
         # Keep a single Hyjal roster together until its first 20 seats fill.
         first_team = "🔸" if hyjal_sizes["🔸"] < 20 else "🔹"
-        hyjal = choice(11, "hyjal", first_team if "hyjal" in instance_names else "No")
+        hyjal = instance_choice(11, "hyjal", first_team if "hyjal" in instance_names else "No")
         if hyjal == "Yes":
             hyjal = "🔸"
         if selection == "Selected" and hyjal in hyjal_sizes and (was_absent or empty_pending or not previous[11]):
             hyjal_sizes[hyjal] += 1
         barrows_default = min(barrows_counts, key=barrows_counts.get) if has_barrows else "No"
-        barrows = choice(12, "barrows", barrows_default)
-        if not absent and barrows in barrows_counts and (was_absent or previous[12] not in barrows_counts):
+        barrows = instance_choice(12, "barrows", barrows_default)
+        if selection == "Selected" and barrows in barrows_counts and (was_absent or previous[12] not in barrows_counts):
             barrows_counts[barrows] += 1
         row = [
             name, signup["character"], signup["class_name"], signup["spec"],
@@ -357,12 +362,12 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             "No" if absent else choice(10, "show", "Yes" if event.get("default_show_discord", 1) else "No"),
             hyjal,
             barrows,
-            choice(13, "ony", "Yes" if "ony" in instance_names else "No"),
+            instance_choice(13, "ony", "Yes" if "ony" in instance_names else "No"),
             previous[14] or migrated.get("notes") or "",
             gear_status, member_id, char_id,
             (absence.get("signed_off_at") or "") if absence else "",
             history.get(member_id, "— · — · — | — · — · —"),
-            choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
+            instance_choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
         groups[_group(signup, absent)].append(row)
 

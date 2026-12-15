@@ -18,6 +18,8 @@ class RaidSummaryTests(unittest.TestCase):
             INSERT INTO signups VALUES(1,101,2,'Available','Ready'),(1,104,4,'Available','');
             INSERT INTO raid_absences VALUES(1,102,'Working'),(1,103,'Away');
         """)
+        con.execute("ALTER TABLE raids ADD default_show_discord INTEGER DEFAULT 1")
+        con.execute("ALTER TABLE signups ADD show_on_discord INTEGER")
         raids = activity.summaries(con)
         self.assertEqual(len(raids), 1)
         rows = {r["discord_id"]: r for r in raids[0]["rows"]}
@@ -34,6 +36,18 @@ class RaidSummaryTests(unittest.TestCase):
         self.assertIn('Sign-up notes (1)', content)
         self.assertNotIn('<@104>', content)
         self.assertNotIn('Quiet Player', content)
+        con.execute("UPDATE raids SET default_show_discord=0")
+        con.execute("UPDATE signups SET show_on_discord=1 WHERE discord_id=101")
+        hidden = activity.summaries(con)[0]
+        delta = notifications.changes({str(k): v for k, v in rows.items()}, hidden["rows"])
+        self.assertEqual(len(delta), 1)
+        self.assertIn("<@104>", delta[0])
+        private = notifications.summary_view(hidden, delta)
+        blocks = [item.content for container in private.children for item in container.children]
+        roster = next(block for block in blocks if block.startswith("### Hidden"))
+        self.assertIn("Quiet Player", roster)
+        self.assertNotIn("Alt", roster)
+        self.assertTrue(any(block.startswith("### Updates") for block in blocks))
         self.assertLessEqual(view.content_length(), 4000)
         self.assertEqual(activity.summary_ids(con), {})
         activity.save_summary(con, 1, 99)

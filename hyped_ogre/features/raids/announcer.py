@@ -71,17 +71,9 @@ def _member_chunks(names):
     return chunks or [[]]
 
 
-def roster_embeds(event, selected, *, path=None, acknowledged_ids=()):
-    """One standard V1 embed for all normal raid instances and both splits.
-
-    Each group uses six fields: the instance heading and Tanks in one
-    left-hand field, Healers on the right, then one row break, Melee and
-    Ranged alongside each other, and a final row break. Without the final
-    break Discord puts the next instance's heading in an unwanted third
-    column. Four groups fit in 24 of Discord's 25 fields.
-    Create a continuation embed only if the full roster exceeds Discord limits.
-    The V2 sign-up post is never modified by this renderer.
-    """
+def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
+                  check_marker=store.ACK_EMOJI):
+    """Render one standard embed per instance team, sharing one message budget."""
     entries = [
         (str(row[1]), str(row[2]), str(row[3]), str(row[4]),
          str(row[5]), str(row[0]))
@@ -110,11 +102,11 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=()):
         detail += f"\n[Warcraft Logs]({event['wcl_url']})"
     main.description = detail
     main.set_thumbnail(url=RAID_PANEL_IMAGE)
-    current = main
-
-    for group, players in roster_groups(
-        event, entries, by_role="four", acknowledged_ids=checked
-    ):
+    groups = roster_groups(
+        event, entries, by_role="four", acknowledged_ids=checked, check_marker=check_marker
+    )
+    # The full raid meets for Onyxia before splitting into Hyjal teams.
+    for group, players in sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony"):
         if not players:
             continue
         members = {role: [] for role in ROLES}
@@ -135,6 +127,7 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=()):
             title = f"{group} ({len(players)})"
         # The V1 role heading is a plain instance label. Leadership is used
         # only to build copyable /w commands sent 15 minutes before the raid.
+        current = discord.Embed(colour=RAID_PANEL_ACCENT) if result else main
         group_heading = title
         for page in range(pages):
             tanks = chunks["Tanks"][page] if page < len(chunks["Tanks"]) else []
@@ -170,9 +163,12 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=()):
             for name, value, inline in fields:
                 current.add_field(name=name, value=value, inline=inline)
 
-    if current.fields:
         result.append(current)
     if len(result) > 10 or sum(len(embed) for embed in result) > 5900:
+        if checked and check_marker == store.ACK_EMOJI:
+            # Custom emoji markup counts in full for each instance appearance.
+            return roster_embeds(event, selected, path=path, acknowledged_ids=checked,
+                                 check_marker="✅")
         raise ValueError("Confirmed raid roster exceeds Discord's embed limits.")
     return result
 
@@ -263,29 +259,26 @@ async def refresh(bot, path, raid_id, guild_id):
     entries = store.members(path, raid_id)
     waiting = [(member_id, name) for member_id, name, acked in entries
                if acked is None]
+    content = store.render(raid_id, waiting, len(entries))
+    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+    message = await channel.fetch_message(message_id)
+    if message.content != content:
+        # Keep the tag list current even when a roster edit fails. Discord
+        # preserves the existing embeds when the edit omits that field.
+        await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
+
     selected = [
         (member_id, name, assignment, klass, role, spec)
         for name, assignment, klass, role, spec, member_id
         in read_public_roster(path, raid_id, include_identity=True)
     ]
-    content = store.render(raid_id, waiting, len(entries))
     embeds = roster_embeds(
         event, selected, path=path,
         acknowledged_ids={member_id for member_id, _, acked in entries
                           if acked is not None},
     )
-    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-    message = await channel.fetch_message(message_id)
-    # Edit without notifying members again. The V1 group grid stays current
-    # when reaction acknowledgements refresh the public message.
-    if message.content != content or (
-        embeds and [e.to_dict() for e in message.embeds] !=
-        [e.to_dict() for e in embeds]
-    ):
-        await message.edit(
-            content=content, embeds=embeds,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+    if embeds and [e.to_dict() for e in message.embeds] != [e.to_dict() for e in embeds]:
+        await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
     # Keep the Sheet tick in the same retry boundary as the public message.
     # A configured but temporarily unavailable Sheet leaves needs_refresh set.
     await asyncio.to_thread(raid_sheets_v3.sync_acknowledgements, path, raid_id)
