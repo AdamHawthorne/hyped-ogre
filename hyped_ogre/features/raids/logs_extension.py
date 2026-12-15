@@ -5,6 +5,8 @@ report to a raid as before; /logs and /postlogs read the latest attached URL.
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 import asyncio
 import logging
 import os
@@ -50,6 +52,28 @@ def latest_link() -> tuple[int, str] | None:
     except logs.WCLReportError:
         return None
     return int(row[0]), canonical
+
+
+def recent_linked_reports(now_ms):
+    """Only explicit Forever raid links from the last 72 hours; no historical flood."""
+    with raid.database(raid.RAID_DB) as db:
+        rows = db.execute(
+            "SELECT raid_at, wcl_url FROM raids WHERE wcl_url IS NOT NULL "
+            "AND TRIM(wcl_url) <> '' ORDER BY raid_at DESC LIMIT 20"
+        ).fetchall()
+    result = []
+    for raid_at, url in rows:
+        try:
+            host, code, _ = logs.parse_report_url(url)
+            date = datetime.fromisoformat(raid_at)
+            if date.tzinfo is None:
+                continue
+            start = int(date.timestamp() * 1000)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if host == logs.FOREVER_HOST and now_ms - 72 * 3600000 <= start <= now_ms:
+            result.append({"code": code, "startTime": start, "endTime": -1, "linked": True})
+    return result
 
 
 def ensure_panel_table():
@@ -116,8 +140,8 @@ def safe_label(value) -> str:
     )
 
 
-def panel_text(raid_id: int | None, summary: dict | None, error: str = "") -> str:
-    if raid_id is None and summary is None:
+def panel_text(raid_id: int | None, summary: dict | None, error: str = "", *, linked=False) -> str:
+    if raid_id is None and summary is None and not linked:
         return ("## <Hyped> Logs\n"
                 "No raid report has been linked yet. Leadership can add "
                 "a Warcraft Logs URL when completing a raid.")
@@ -128,7 +152,7 @@ def panel_text(raid_id: int | None, summary: dict | None, error: str = "") -> st
             "Report statistics are currently unavailable."
         )
         return (
-            f"## <Hyped> Logs\n**Raid #{raid_id}** · Warcraft Logs\n"
+            "## <Hyped> Logs\n" + (f"**Raid #{raid_id}** · " if raid_id is not None else "") + "Warcraft Logs\n"
             f"{reason}\n-# Use View report to open the log."
         )
     fight = summary.get("latest_fight")
@@ -161,7 +185,7 @@ class LogsPanel(discord.ui.LayoutView):
         self.raid_id = raid_id
         self.add_item(discord.ui.Container(
             discord.ui.Section(
-                discord.ui.TextDisplay(panel_text(raid_id, summary, error)),
+                discord.ui.TextDisplay(panel_text(raid_id, summary, error, linked=bool(report_url))),
                 accessory=discord.ui.Thumbnail(
                     logs.WCL_IMAGE, description="Hyped Warcraft Logs image"
                 ),
@@ -298,16 +322,29 @@ class LogsCog(commands.Cog):
         return True
 
     async def discover_reports(self):
-        if not self.client.configured:
+        reports = []
+        if self.client.configured:
+            try:
+                reports = await self.client.discover(WCL_GUILD_ID)
+            except (logs.WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                LOG.warning("WCL guild discovery failed; checking explicitly linked reports", exc_info=True)
+        elif not getattr(self, "_missing_wcl_logged", False):
+            LOG.warning("WCL credentials missing; only explicitly linked reports can be posted")
+            self._missing_wcl_logged = True
+        now = int(time.time() * 1000)
+        # A guild query outage must not prevent posting explicitly linked raid logs.
+        by_code = {str(item.get("code") or ""): item for item in reports if isinstance(item, dict)}
+        for item in await asyncio.to_thread(recent_linked_reports, now):
+            by_code.setdefault(item["code"], item)
+        reports = list(by_code.values())
+        if not reports:
             return
-        reports = await self.client.discover(WCL_GUILD_ID)
         cutoff = await asyncio.to_thread(discovery_cutoff)
         known = {code: (message_id, end) for code, message_id, end
                  in await asyncio.to_thread(discovery_posts)}
         channel = self.bot.get_channel(LOGS_CHANNEL_ID) or await self.bot.fetch_channel(LOGS_CHANNEL_ID)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise logs.WCLReportError("Configured logs channel is not a Hyped text channel.")
-        now = int(time.time() * 1000)
         for report in sorted(reports, key=lambda item: item.get("startTime") or 0):
             code = str(report.get("code") or "")
             url = report_url_for(code)
@@ -318,17 +355,21 @@ class LogsCog(commands.Cog):
             except (ValueError, KeyError, TypeError):
                 continue
             previous = known.get(code)
-            if previous is None and start < cutoff:
+            linked = bool(report.get("linked"))
+            if previous is None and start < cutoff and not linked:
                 continue
-            if previous and previous[1] == end and end < now - 20 * 60 * 1000:
+            if previous and linked and previous[1] >= 0:
                 continue
-            # Keep old posts immutable once the report has stopped changing.
-            if previous and end < now - 48 * 3600 * 1000:
+            if previous and previous[1] >= 0 and previous[1] == end and end < now - 20 * 60 * 1000:
+                continue
+            # Keep old completed posts immutable; a link-only post can be enriched later.
+            if previous and previous[1] >= 0 and not linked and end < now - 48 * 3600 * 1000:
                 continue
             _, summary, error = await self.snapshot(force=True, report_url=url)
-            if summary is None:
-                continue
-            panel = LogsPanel(self, summary=summary, report_url=url)
+            if summary is None and previous:
+                continue  # Never replace an existing detailed post with a degraded card.
+            panel = LogsPanel(self, summary=summary, report_url=url, error=error)
+            recorded_end = (int(summary["report_end_ms"]) if summary else -1)
             if previous:
                 try:
                     message = await channel.fetch_message(previous[0])
@@ -350,7 +391,7 @@ class LogsCog(commands.Cog):
                     await message.edit(view=panel)
                 else:
                     message = await channel.send(view=panel, allowed_mentions=discord.AllowedMentions.none())
-            await asyncio.to_thread(remember_discovery, code, message.id, end)
+            await asyncio.to_thread(remember_discovery, code, message.id, recorded_end)
 
     @tasks.loop(seconds=60)
     async def maintenance(self):
