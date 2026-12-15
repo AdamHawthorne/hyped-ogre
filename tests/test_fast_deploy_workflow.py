@@ -41,6 +41,14 @@ class FastDeployWorkflowTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, workflow)
 
+    def test_inspect_uses_attached_volume_not_historical_volume(self):
+        workflow = DEPLOY.read_text(encoding="utf-8")
+        inspection = workflow.split("\n  inspect:\n", 1)[1]
+        self.assertIn('select(.path == "/data")', inspection)
+        self.assertIn('select(.id == $v and .name == "diceman_data"', inspection)
+        self.assertIn('snapshots list "$volume"', inspection)
+        self.assertNotIn("vol_42kplo0e06jq2x04", inspection)
+
     def test_full_safety_checks_still_run_on_pull_requests(self):
         workflow = SAFETY.read_text(encoding="utf-8")
         for required in (
