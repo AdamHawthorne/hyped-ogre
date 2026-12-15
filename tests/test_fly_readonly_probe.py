@@ -1,0 +1,31 @@
+"""Probe wiring and safety tests, no network or production data."""
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import fly_readonly_probe as probe
+
+M = {"id": "abc", "state": "started", "instance_id": "v1",
+     "config": {"image": "registry.fly.io/hyped-diceman:tag", "mounts": [{"volume": "vol_test", "path": "/data"}]}}
+OK = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK\n"}
+
+class ProbeTests(unittest.TestCase):
+    def test_probe_is_bounded_and_checks_same_version(self):
+        with patch.object(probe, "api", side_effect=[M, OK, M]) as api:
+            probe.probe("abc", "vol_test", "tag", "synthetic")
+            self.assertEqual([x.args[0] for x in api.call_args_list], ["GET", "POST", "GET"])
+            self.assertTrue(api.call_args_list[1].args[1].endswith("/exec"))
+            self.assertIn("mode=ro", api.call_args_list[1].kwargs["body"]["command"][2])
+    def test_unexpected_volume_or_guest_failure_blocks(self):
+        with patch.object(probe, "api", return_value=M) as api:
+            with self.assertRaises(probe.ReleaseUncertain):
+                probe.probe("abc", "vol_other", "tag", "synthetic")
+            api.assert_called_once()
+        with patch.object(probe, "api", side_effect=[M, {"exit_code": 1, "stdout": "secret"}]):
+            with self.assertRaisesRegex(probe.ReleaseUncertain, "no guest output logged"):
+                probe.probe("abc", "vol_test", "tag", "synthetic")
+    def test_instance_change_blocks(self):
+        with patch.object(probe, "api", side_effect=[M, OK, {**M, "instance_id": "v2"}]):
+            with self.assertRaises(probe.ReleaseUncertain):
+                probe.probe("abc", "vol_test", "tag", "synthetic")

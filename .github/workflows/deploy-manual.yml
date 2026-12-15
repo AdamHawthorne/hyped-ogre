@@ -54,6 +54,12 @@ jobs:
           CONFIRM_SHA: ${{ inputs.confirm_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python scripts/production_policy.py plan
+      - name: Verify recovered application while original incident gate remains closed
+        if: github.event_name == 'push' && steps.gate.outputs.allowed == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_readonly_probe.py incident
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         if: steps.gate.outputs.allowed == 'true'
         with:
@@ -127,6 +133,10 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           EXPECTED_IMAGE_TAG: git-${{ github.sha }}-${{ github.run_id }}
         run: python scripts/fly_release.py verify "$RUNNER_TEMP/hyped-release.json"
+      - name: Verify application process, SQLite and Discord REST read-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: python scripts/fly_readonly_probe.py release "$RUNNER_TEMP/hyped-release.json"
       - name: Close release latch only after verified infrastructure
         if: github.event_name != 'workflow_dispatch'
         env:

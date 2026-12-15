@@ -1,0 +1,101 @@
+"""Read-only guest and Discord REST checks, no bot messages or database writes."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from fly_production_once import APP, api, ReleaseUncertain
+
+# No live identifiers, token values, SQL records or response bodies are printed.
+GUEST = r'''
+import os, pathlib, sqlite3, urllib.request
+def check():
+    if os.environ.get("FLY_APP_NAME") != "hyped-diceman":
+        raise ValueError("wrong app")
+    if not any(len(p) > 4 and p[4] == "/data" for p in
+               (l.split() for l in pathlib.Path("/proc/self/mountinfo").read_text().splitlines())):
+        raise ValueError("missing mount")
+    for key, name, tables in (
+        ("DB_PATH", "bot.db", ("roll_coin_awards",)),
+        ("RAID_DB_PATH", "raid_signup.db", ("characters", "signups", "raids")),
+    ):
+        path = pathlib.Path("/data") / name
+        if os.environ.get(key) != str(path) or not path.is_file() or path.is_symlink():
+            raise ValueError("missing database")
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3) as con:
+            con.execute("PRAGMA query_only=ON")
+            if con.execute("PRAGMA quick_check(1)").fetchall() != [("ok",)]:
+                raise ValueError("database integrity")
+            for table in tables:
+                if con.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() is None:
+                    raise ValueError("missing guild records")
+    # A living bot process, plus its valid token and guild REST access. No post.
+    running = False
+    for p in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            args = p.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(x.rsplit(b"/", 1)[-1] == b"rollogre.py" for x in args):
+            running = True
+            break
+    if not running:
+        raise ValueError("bot process not found")
+    token = os.environ["DISCORD_TOKEN"]
+    guild = str(int(os.environ["HYPED_GUILD_ID"]))
+    request = urllib.request.Request("https://discord.com/api/v10/guilds/" + guild,
+        headers={"Authorization": "Bot " + token, "User-Agent": "DiscordBot (https://github.com/AdamHawthorne/hyped-ogre, 1.0)"})
+    with urllib.request.urlopen(request, timeout=6) as response:
+        if response.status != 200:
+            raise ValueError("Discord REST unavailable")
+try:
+    check()
+except Exception:
+    print("READ_ONLY_PROBE_FAILED")
+    raise SystemExit(1)
+print("READ_ONLY_PROBE_OK")
+'''
+
+def probe(machine_id, volume, tag, token):
+    if not re.fullmatch(r"[a-zA-Z0-9]+", machine_id or "") or not re.fullmatch(r"vol_[a-zA-Z0-9]+", volume or ""):
+        raise ValueError("Explicit machine and volume required")
+    path = f"/v1/apps/{APP}/machines/{machine_id}"
+    def state():
+        m = api("GET", path, token)
+        c = m.get("config") or {}
+        image_tag = c.get("image", "").split("@")[0].rsplit(":", 1)[-1]
+        if (m.get("id") != machine_id or m.get("state") != "started"
+                or not m.get("instance_id")
+                or not any(x.get("volume") == volume and x.get("path") == "/data" for x in c.get("mounts", []))
+                or tag not in (image_tag, (m.get("image_ref") or {}).get("tag"))):
+            raise ReleaseUncertain("Recovery probe: unexpected machine, volume, image or state")
+        return m["instance_id"]
+    version = state()
+    result = api("POST", path + "/exec", token,
+                 body={"command": ["python", "-c", GUEST], "timeout": 25}, timeout=35)
+    if result.get("exit_code") != 0 or result.get("stdout", "").strip() != "READ_ONLY_PROBE_OK":
+        raise ReleaseUncertain("Read-only application probe did not pass; no guest output logged")
+    if state() != version:
+        raise ReleaseUncertain("Machine changed during read-only probe")
+    print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
+
+def main():
+    token = os.environ["FLY_API_TOKEN"]
+    if sys.argv[1] == "incident":
+        issue = json.loads(subprocess.run(["gh", "api", "repos/" + os.environ["GITHUB_REPOSITORY"] + "/issues/195"], check=True, capture_output=True, text=True, timeout=20).stdout)
+        if issue.get("state") != "open" or issue.get("title") != "Hyped Ogre production release latch - do not close until verified":
+            print("No active original incident to inspect.")
+            return
+        probe("874deea0e11368", "vol_v3go8m103yo68014",
+              "git-c9d595bf4ab8ae23cb739805f86818b4436c889e-48304083137", token)
+    elif sys.argv[1] == "release":
+        record = json.loads(Path(sys.argv[2]).read_text())
+        probe(record["machine"], record["volume"],
+              "git-" + os.environ["GITHUB_SHA"] + "-" + os.environ["GITHUB_RUN_ID"], token)
+    else:
+        raise ValueError("Unknown probe mode")
+
+if __name__ == "__main__":
+    main()
