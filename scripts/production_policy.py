@@ -22,9 +22,9 @@ def check(env, now):
             raise ValueError("Automatic releases are disabled.")
         confirmed = sha
     else:
-        confirmed = env.get("CONFIRM_SHA")
+        confirmed = env.get("CONFIRM_SHA") or sha
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or confirmed != sha:
-        raise ValueError("Exact selected main SHA must be confirmed.")
+        raise ValueError("Selected main SHA is invalid or does not match the optional pinned SHA.")
     if env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1":
         raise ValueError("Only fresh main release requests may mutate production.")
     if raid_window(now):

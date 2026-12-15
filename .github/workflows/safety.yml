@@ -4,6 +4,11 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      fast_release:
+        description: 'Exact-main offline checks; the approved PR already ran Docker checks'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +28,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          cache: pip
       - name: Compile all Python modules
         run: python -m compileall -q rollogre.py cogs hyped_ogre tests scripts
       - name: Install runtime dependencies for interaction tests
@@ -32,8 +38,10 @@ jobs:
       - name: Run migration regression guards
         run: python -m unittest discover -s tests -v
       - name: Verify Docker build includes modules
+        if: ${{ !inputs.fast_release }}
         run: docker build -t hyped-ogre-test .
       - name: Construct countdown V2 views in real runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           from cogs.countdown import CountdownLayout
@@ -47,6 +55,7 @@ jobs:
           print("V2 countdown views built successfully")
           '
       - name: Construct suggestions V2 views in real runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           from cogs.suggestions import SuggestionsPanel, SuggestionPost
@@ -60,6 +69,7 @@ jobs:
           print("V2 suggestions views built successfully")
           '
       - name: Verify persistent Forever V2 panel in real runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           from cogs.forever_role import ForeverRoleV2Panel, LeadershipApplicationPost
@@ -81,6 +91,7 @@ jobs:
 
 
       - name: Verify persistent raid roster V2 controls in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           import discord
@@ -103,6 +114,7 @@ jobs:
           '
 
       - name: Construct private raid poster schedule and advanced V2 views in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           import tempfile
@@ -127,6 +139,7 @@ jobs:
           '
 
       - name: Verify legacy raid Sheets bridge is canonical in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           from cogs import raid_sheets, raid_sheets_v3, raid_signup
@@ -140,6 +153,7 @@ jobs:
           '
 
       - name: Verify per-raid Sheets dashboard import and cells in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           from cogs import raid_sheets_v3, raid_signup, raid_sheets
@@ -160,6 +174,7 @@ jobs:
           '
 
       - name: Verify live raid signup extension identity and SQLite schema
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           import tempfile
@@ -182,6 +197,7 @@ jobs:
           '
 
       - name: Verify read-only raid queries and shared LFG imports in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm -e HYPED_GUILD_ID=77 --entrypoint python hyped-ogre-test -c '
           import tempfile
@@ -203,6 +219,7 @@ jobs:
           '
 
       - name: Verify character write helpers and original Discord module in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm -e HYPED_GUILD_ID=77 --entrypoint python hyped-ogre-test -c '
           import tempfile
@@ -227,6 +244,7 @@ jobs:
           '
 
       - name: Verify signup and absence writes using original Discord extension
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           import tempfile
@@ -254,6 +272,7 @@ jobs:
           '
 
       - name: Construct canonical roll and gamble panels in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm --entrypoint python hyped-ogre-test -c '
           import discord
@@ -277,6 +296,7 @@ jobs:
           '
 
       - name: Verify legacy Discord extensions load feature sources in Docker image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm -e HYPED_GUILD_ID=77 --entrypoint python hyped-ogre-test -c '
           import inspect
@@ -297,6 +317,7 @@ jobs:
           '
 
       - name: Verify anonymous poll extension and persistent grey controls in runtime image
+        if: ${{ !inputs.fast_release }}
         run: |
           docker run --rm -e HYPED_GUILD_ID=77 --entrypoint python hyped-ogre-test -c '
           import asyncio, os, tempfile
@@ -330,6 +351,7 @@ jobs:
           '
 
       - name: Verify renamed executable reaches configuration guard without Discord token
+        if: ${{ !inputs.fast_release }}
         run: |
           set +e
           docker run --rm --entrypoint python \
@@ -350,6 +372,8 @@ jobs:
           echo "Original rollogre.py command reached the canonical bot safely"
 
   verify-windows:
+    # Windows is an on-demand diagnostic, not a production Linux release gate.
+    if: github.event_name == 'workflow_dispatch' && !inputs.fast_release
     name: Windows development checks
     runs-on: windows-2025
     # The full offline suite can exceed ten minutes on hosted Windows runners.

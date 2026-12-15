@@ -13,6 +13,9 @@ class ProductionPolicyTests(unittest.TestCase):
         self.safe = datetime(2026,12,9,12,tzinfo=timezone.utc)
     def test_valid(self):
         check(self.env,self.safe)
+    def test_manual_run_on_selected_main_needs_no_sha_copy(self):
+        check({**self.env, "GITHUB_EVENT_NAME":"workflow_dispatch", "CONFIRM_SHA":""}, self.safe)
+
     def test_fail_closed(self):
         for key,value in [("HYPED_PRODUCTION_ENABLED",""),("CONFIRM_SHA","b"*40),
                           ("GITHUB_REF","refs/heads/other"),("GITHUB_RUN_ATTEMPT","2")]:

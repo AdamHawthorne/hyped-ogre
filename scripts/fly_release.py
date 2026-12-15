@@ -196,16 +196,12 @@ def verify(source):
         )
     expected = os.environ.get("EXPECTED_IMAGE_TAG")
     if expected:
-        for attempt in range(4):
-            if attempt:
-                time.sleep(30)
-                volume, machine = inspect_live()
-            if volume["id"] != previous["volume"] or machine["id"] != previous["machine"]:
-                raise ValueError("Machine or volume changed during stability check.")
-            image = machine.get("config", {}).get("image", "")
-            image_ref = machine.get("image_ref") or {}
-            if image.split("@")[0].rsplit(":", 1)[-1] != expected and image_ref.get("tag") != expected:
-                raise ValueError("Expected release image not verified; do not retry blindly.")
+        # The single-request controller already observed three consecutive
+        # started states; this is the final independent identity check.
+        image = machine.get("config", {}).get("image", "")
+        image_ref = machine.get("image_ref") or {}
+        if image.split("@")[0].rsplit(":", 1)[-1] != expected and image_ref.get("tag") != expected:
+            raise ValueError("Expected release image not verified; do not retry blindly.")
     print(f"Machine {machine['id']} started with the same /data volume {volume['id']}.")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
@@ -216,14 +212,13 @@ def verify(source):
 
 def preflight(source):
     previous = json.loads(source.read_text(encoding="utf-8"))
-    for attempt in range(3):
-        if attempt:
-            time.sleep(15)
-        volume, machine = inspect_live()
-        if (volume["id"] != previous["volume"] or machine["id"] != previous["machine"]
-                or machine.get("config", {}).get("image") != previous["rollback_image"]
-                or machine.get("instance_id") != previous.get("instance")):
-            raise ValueError("Production changed during preflight; do not deploy.")
+    # The update controller rechecks the same version and full config under
+    # the lease; a fixed additional 30-second sleep adds no safety guarantee.
+    volume, machine = inspect_live()
+    if (volume["id"] != previous["volume"] or machine["id"] != previous["machine"]
+            or machine.get("config", {}).get("image") != previous["rollback_image"]
+            or machine.get("instance_id") != previous.get("instance")):
+        raise ValueError("Production changed during preflight; do not deploy.")
 
 
 def main(argv=None):

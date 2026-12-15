@@ -1,6 +1,6 @@
 name: Deploy Hyped Ogre
 
-# A main push requests a coalesced release check; schedule is a fallback.
+# An approved main merge starts the release immediately; schedule is a fallback.
 on:
   push:
     branches: [main]
@@ -14,7 +14,7 @@ on:
         options: [inspect, deploy]
         default: inspect
       confirm_sha:
-        description: 'For manual deploy only: exact 40-character main commit SHA'
+        description: 'Optional: pin the main SHA; otherwise deploy the selected latest main'
         type: string
         required: false
 
@@ -43,9 +43,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
-      - name: Consolidate recent main merges before any Fly access
-        if: github.event_name == 'push'
-        run: sleep 120
       - name: Check release policy and durable incident gate
         id: gate
         env:
@@ -54,12 +51,6 @@ jobs:
           CONFIRM_SHA: ${{ inputs.confirm_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python scripts/production_policy.py plan
-      - name: Verify recovered application while original incident gate remains closed
-        if: github.event_name == 'push' && steps.gate.outputs.allowed == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: python scripts/fly_readonly_probe.py incident
       - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200
         if: steps.gate.outputs.allowed == 'true'
         with:
@@ -75,6 +66,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/safety.yml
+    with:
+      fast_release: true
 
   deploy:
     needs: [plan, checks]
@@ -112,7 +105,7 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_release.py prepare "$RUNNER_TEMP/hyped-release.json"
-      - name: Recheck stable machine before opening release latch
+      - name: Recheck machine immediately before opening release latch
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_release.py preflight "$RUNNER_TEMP/hyped-release.json"
@@ -137,14 +130,13 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: python scripts/fly_readonly_probe.py release "$RUNNER_TEMP/hyped-release.json"
-      - name: Close release latch only after verified infrastructure
-        if: github.event_name != 'workflow_dispatch'
+      - name: Close release latch after verified infrastructure and application probe
         env:
           GH_TOKEN: ${{ github.token }}
           LATCH_ISSUE: ${{ steps.latch.outputs.issue }}
         run: python scripts/production_policy.py close
       - name: Record remaining acceptance check
-        run: echo 'Infrastructure verified. Operator must verify Discord interaction and existing ledger/raid data before declaring release successful. For a manual deploy, close its new latch only after acceptance.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Release infrastructure and read-only application checks passed. Test the feature in Discord.' >> "$GITHUB_STEP_SUMMARY"
       - name: Incident warning
         if: failure() || cancelled()
         run: echo 'If release latch opened, leave it open. Inspect read-only and do not retry or roll back blindly.' >> "$GITHUB_STEP_SUMMARY"

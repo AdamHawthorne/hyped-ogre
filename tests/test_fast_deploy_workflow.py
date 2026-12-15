@@ -9,11 +9,11 @@ SAFETY = ROOT / ".github" / "workflows" / "safety.yml"
 
 
 class FastDeployWorkflowTests(unittest.TestCase):
-    def test_main_merges_request_coalesced_release_and_retest(self):
+    def test_main_merges_request_immediate_release_and_fast_retest(self):
         workflow = DEPLOY.read_text(encoding="utf-8")
         self.assertIn("push:\n    branches: [main]", workflow)
-        self.assertIn("run: sleep 120", workflow)
-        self.assertLess(workflow.index("run: sleep 120"), workflow.index("production_policy.py plan"))
+        self.assertNotIn("run: sleep 120", workflow)
+        self.assertIn("fast_release: true", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("schedule:", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
@@ -45,7 +45,8 @@ class FastDeployWorkflowTests(unittest.TestCase):
         workflow = DEPLOY.read_text(encoding="utf-8")
         self.assertEqual(workflow.count("flyctl deploy "), 1)
         self.assertIn("--build-only --push", workflow)
-        self.assertIn("github.event_name != 'workflow_dispatch'", workflow)
+        self.assertNotIn("github.event_name != 'workflow_dispatch'", workflow)
+        self.assertLess(workflow.index("fly_readonly_probe.py release"), workflow.index("production_policy.py close"))
         self.assertLess(workflow.index("production_policy.py open"), workflow.index("fly_production_once.py"))
 
     def test_inspect_uses_attached_volume_not_historical_volume(self):
@@ -56,7 +57,7 @@ class FastDeployWorkflowTests(unittest.TestCase):
         self.assertIn('snapshots list "$volume"', inspection)
         self.assertNotIn("vol_42kplo0e06jq2x04", inspection)
 
-    def test_full_safety_checks_still_run_on_pull_requests(self):
+    def test_full_linux_safety_checks_still_run_on_pull_requests(self):
         workflow = SAFETY.read_text(encoding="utf-8")
         for required in (
             "pull_request:",
@@ -65,6 +66,9 @@ class FastDeployWorkflowTests(unittest.TestCase):
             "docker build -t hyped-ogre-test .",
             "verify-windows:",
             "Run offline tests on Windows",
+            "fast_release:",
+            "if: ${{ !inputs.fast_release }}",
+            "if: github.event_name == 'workflow_dispatch' && !inputs.fast_release",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, workflow)
