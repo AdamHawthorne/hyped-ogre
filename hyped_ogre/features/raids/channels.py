@@ -45,16 +45,35 @@ def all_events(path):
 
 
 def migration_candidates(events, now):
-    result = []
+    # The owner specifically selected the two upcoming dates. A legacy raid
+    # may have a different first instance, a missing panel ID, or a confirmed
+    # roster with signup_open false. Never recreate or complete a raid.
+    by_day = {}
     for event in events:
-        if (event.get("archived_at") or not event.get("signup_open")
-                or not event.get("panel_message_id") or event.get("dedicated_migrated")
-                or not (event.get("instance_1") or "").lower().startswith("hyjal")):
+        if event.get("archived_at") or event.get("dedicated_migrated"):
             continue
-        start = datetime.fromisoformat(event["raid_at"]).astimezone(UK)
-        if start > now and start.date().isoformat() in MIGRATION_DATES:
-            result.append(event)
-    return sorted(result, key=lambda e: datetime.fromisoformat(e["raid_at"]))
+        if not (event.get("signup_open") or event.get("roster_published")):
+            continue
+        try:
+            start = datetime.fromisoformat(event["raid_at"])
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=UK)
+            start = start.astimezone(UK)
+        except (TypeError, ValueError, KeyError):
+            continue
+        day = start.date().isoformat()
+        if start > now and day in MIGRATION_DATES:
+            by_day.setdefault(day, []).append(event)
+    result = []
+    for day, rows in sorted(by_day.items()):
+        hyjal = [e for e in rows if any("hyjal" in str(e.get(k) or "").lower()
+                 for k in ("instance_1", "instance_2", "instance_3", "custom_title", "title"))]
+        preferred = hyjal or rows
+        if len(preferred) == 1:
+            result.append(preferred[0])
+        else:
+            LOG.warning("Raid migration ambiguous on %s; owner can use the explicit command", day)
+    return result
 
 
 def owned(channel, guild, event):
@@ -85,6 +104,8 @@ async def ensure_channel(guild, path, event):
         if channel.name != channel_name(event):
             await channel.edit(name=channel_name(event), reason="Raid schedule updated")
     else:
+        if not category.permissions_for(guild.me).manage_channels:
+            raise ValueError("Ogre needs Manage Channels in the configured raid category.")
         if event.get("dedicated_channel_id") and any(
                 c.id == event["dedicated_channel_id"] for c in channels):
             raise ValueError("Saved dedicated channel no longer matches its ownership marker.")
@@ -133,6 +154,9 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
     if event.get("archived_at"):
         raise ValueError("Cannot publish a completed raid.")
     channel = await ensure_channel(guild, path, event)
+    permissions = channel.permissions_for(guild.me)
+    if not (permissions.view_channel and permissions.send_messages and permissions.read_message_history):
+        raise ValueError("Ogre needs View Channel, Send Messages and Read Message History in the dedicated raid channel.")
     old_channel, old_message = event.get("panel_channel_id"), event.get("panel_message_id")
     message = None
     if old_channel == channel.id and old_message:
@@ -252,6 +276,7 @@ async def maintain(cog, guild, path):
     for event in migration_candidates(events, datetime.now(timezone.utc)):
         try:
             await publish(cog, guild, path, event)
+            LOG.info("Migrated existing Raid #%s to its dedicated channel", event["raid_id"])
         except (discord.HTTPException, ValueError, sqlite3.Error):
             LOG.exception("Raid #%s migration delayed", event["raid_id"])
     for event in all_events(path):

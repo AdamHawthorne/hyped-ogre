@@ -55,6 +55,15 @@ jobs:
         if: steps.gate.outputs.allowed == 'true'
         with:
           version: '0.5.1'
+      - name: Diagnose selected raid channels without changing production
+        if: github.event_name == 'push' && steps.gate.outputs.allowed == 'true'
+        continue-on-error: true
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if ! git diff --quiet HEAD^ HEAD -- scripts/raid_channel_diagnostic.py; then
+            python scripts/raid_channel_diagnostic.py
+          fi
       - name: Check for new runtime changes on a healthy machine
         id: candidate
         if: steps.gate.outputs.allowed == 'true'

@@ -1996,6 +1996,8 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
                     guild = self.bot.get_guild(GUILD_ID)
                     if guild:
                         await raid_channels.maintain(self, guild, RAID_DB)
+                    else:
+                        LOGGER.warning("Dedicated raid migration: configured guild is not cached")
             except Exception:
                 LOGGER.exception("Dedicated raid channel maintenance delayed")
             await asyncio.sleep(60)
@@ -2629,6 +2631,18 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             )
             return
         await self.post_panel(interaction, event)
+
+    @app_commands.command(name="migratechannel", description="Move an existing raid into its own channel")
+    @app_commands.describe(number="Existing raid number to move")
+    async def migratechannel(self, interaction: discord.Interaction, number: int):
+        if not self.allowed(interaction):
+            await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
+            return
+        event = read_raid(RAID_DB, number)
+        if not event or event.get("archived_at"):
+            await interaction.response.send_message("Choose an existing, uncompleted raid.", ephemeral=True)
+            return
+        await self.post_panel(interaction, event, auto_channel=True)
 
     @app_commands.command(name="panel", description="Refresh the existing real raid panel")
     @app_commands.describe(number="Raid number (leave blank for latest)")
