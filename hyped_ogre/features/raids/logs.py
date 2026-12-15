@@ -14,6 +14,12 @@ GUILD_REPORTS = """query HypedGuildReports($guild: Int!) {
   } }
 }"""
 FOREVER_HOST = "forever.warcraftlogs.com"
+API_HOST = "www.warcraftlogs.com"
+
+
+def api_host(report_host: str) -> str:
+    """Forever report URLs use the main Warcraft Logs public API."""
+    return API_HOST if report_host in {FOREVER_HOST, "warcraftlogs.com"} else report_host
 WCL_IMAGE = "https://i.vgy.me/0GNJYq.png"
 ACCENT = 0xB84A3A
 UK = ZoneInfo("Europe/London")
@@ -195,9 +201,10 @@ class WarcraftLogsClient:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             token = await self._authorise(session)
             async with session.post(
-                f"https://{host}/api/v2/client",
+                f"https://{api_host(host)}/api/v2/client",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"query": GRAPHQL, "variables": {"code": code}},
+                allow_redirects=False,
             ) as response:
                 if response.status != 200:
                     raise WCLReportError(f"Warcraft Logs API error ({response.status}).")
@@ -216,7 +223,7 @@ class WarcraftLogsClient:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             token = await self._authorise(session)
             async with session.post(
-                f"https://{FOREVER_HOST}/api/v2/client",
+                f"https://{API_HOST}/api/v2/client",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"query": GUILD_REPORTS, "variables": {"guild": guild_id}},
                 allow_redirects=False,
