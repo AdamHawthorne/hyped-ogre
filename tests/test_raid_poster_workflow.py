@@ -47,8 +47,7 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initial.draft["instance_1"], "Hyjal (20m)")
         self.assertEqual(initial.draft["instance_2"], "Barrows (10m)")
         self.assertEqual(initial.draft["wowsims_policy"], "missing")
-        self.assertEqual(initial.draft["channel_id"],
-                         raid_poster.DEFAULT_RAID_CHANNEL_ID)
+        self.assertIsNone(initial.draft["channel_id"])
         self.assertEqual(initial.draft["time"], "20:00")
         self.assertIsNone(initial.draft["end_time"])
         self.assertEqual(initial.draft["ping_role_ids"], [])
@@ -63,7 +62,7 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
             following = raid_poster.RaidPosterView(self.cog, 42)
         self.assertEqual(following.draft["number"], 9)
         self.assertEqual(following.draft["day"], "2026-12-13")
-        self.assertEqual(following.draft["channel_id"], 777)
+        self.assertIsNone(following.draft["channel_id"])
 
     def test_schedule_vs_advanced_controls_and_bottom_commands(self):
         schedule_view = raid_poster.RaidPosterView(self.cog, 42)
@@ -166,7 +165,7 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.buttons(poster)["Post / Update Raid"].callback(interaction)
         confirmation = interaction.response.send_message.await_args.kwargs["view"]
-        self.assertIn("<#", interaction.response.send_message.await_args.args[0])
+        self.assertIn("Create #hyjal-", interaction.response.send_message.await_args.args[0])
         self.assertIn("No roles pinged",
                       interaction.response.send_message.await_args.args[0])
         await self.buttons(confirmation)["Cancel"].callback(interaction)
