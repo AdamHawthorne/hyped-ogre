@@ -30,3 +30,6 @@ Phase 3: active/passive application workers on distinct hosts; external database
 
 
 Incident 2026-12-09: application code restored to 8 December commit `cf77a0f3efc082cd2806dd7066454f9c9b875c20` (including the distinct CompanionRankExport cog name). The production startup guard is removed with the other 9 December runtime changes. Retain the release latch #195; do not retry production while machine replacement is unresolved. The CLI retried machine update requests despite the single workflow; investigate a truly single-request recovery mechanism before attempting another release. No data rollback or volume mutation is authorized by this source rollback.
+
+
+2026-12-15: read-only inspection confirmed the running image is built from c9d595bf4ab8ae23cb739805f86818b4436c889e. PR #197 reconciled main to this application revision; the incident latch remains open. The inspection must derive the snapshot volume from the current /data mount, not a historical ID. Verify current backups before releasing. Keep independent backup and staging acceptance outstanding.

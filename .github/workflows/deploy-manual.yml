@@ -152,6 +152,11 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           set -euo pipefail
-          flyctl machine list -a hyped-diceman --json | jq '[.[] | {id,state,region,instance_id,mounts:.config.mounts,image:.config.image}]'
-          flyctl volumes list -a hyped-diceman --json | jq '[.[] | {id,name,state,region}]'
-          flyctl volumes snapshots list vol_42kplo0e06jq2x04 -a hyped-diceman --json | jq '[.[] | {id,created_at,status,size}]'
+          machines="$(flyctl machine list -a hyped-diceman --json)"
+          volumes="$(flyctl volumes list -a hyped-diceman --json)"
+          jq '[.[] | {id,state,region,instance_id,mounts:.config.mounts,image:.config.image}]' <<< "$machines"
+          jq '[.[] | {id,name,state,region}]' <<< "$volumes"
+          volume="$(jq -er '[.[] | select(.state != "destroyed")] | if length == 1 then .[0] else error("expected one machine") end | [.config.mounts[] | select(.path == "/data") | .volume] | if length == 1 then .[0] else error("expected one /data mount") end | select(test("^vol_[a-zA-Z0-9]+$"))' <<< "$machines")"
+          jq -e --arg v "$volume" '[.[] | select(.id == $v and .name == "diceman_data" and .state == "created")] | length == 1' <<< "$volumes" > /dev/null
+          echo "Snapshots for current attached volume: $volume"
+          flyctl volumes snapshots list "$volume" -a hyped-diceman --json | jq '[.[] | {id,created_at,status,size}]'
