@@ -712,8 +712,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(poster.draft["time"], "20:00")
             self.assertEqual(poster.draft["instance_1"], "Hyjal (20m)")
             self.assertEqual(poster.draft["instance_2"], "Barrows (10m)")
-            self.assertEqual(poster.draft["channel_id"],
-                             raid_poster.DEFAULT_RAID_CHANNEL_ID)
+            self.assertIsNone(poster.draft["channel_id"])
             self.assertEqual(
                 date.fromisoformat(poster.draft["day"]).weekday(), 6
             )
@@ -748,7 +747,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft2["instance_1"], "Molten Core")
             self.assertIsNone(draft2["end_time"])
             self.assertIsNone(draft2["check_message_url"])
-            self.assertIn("Edit Raid #1", json.dumps(
+            self.assertIn("Molten Core", json.dumps(
                 raid_poster.RaidPosterView(dummy_cog, 42).to_components()
             ))
 
@@ -1095,16 +1094,37 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             message = SimpleNamespace(id=7654,
                 jump_url="https://discord.com/channels/77/55/7654", edit=AsyncMock())
             channel = Mock(spec=discord.TextChannel)
-            channel.id = raid.TEST_CHANNEL_ID
+            from hyped_ogre.features.raids import channels as managed
+            channel.id = 55
+            channel.category_id = managed.CATEGORY_ID
+            channel.topic = managed.marker(2)
+            channel.name = "molten-core-5-nov"
+            channel.position = 0
+            channel.edit = AsyncMock()
             channel.guild = SimpleNamespace(id=77, me=SimpleNamespace(), roles=[])
+            category = Mock(spec=discord.CategoryChannel)
+            category.id = managed.CATEGORY_ID
+            category.guild = channel.guild
+            visible_channels = [category]
+            channel.guild.fetch_channels = AsyncMock(side_effect=lambda: list(visible_channels))
+            async def create(*args, **kwargs):
+                visible_channels.append(channel)
+                return channel
+            channel.guild.create_text_channel = AsyncMock(side_effect=create)
+            async def history(**kwargs):
+                for item in []:
+                    yield item
+            channel.history = history
+            message.author = SimpleNamespace(id=500)
+            message.channel = channel
             channel.permissions_for.return_value = SimpleNamespace(
                 view_channel=True, send_messages=True, mention_everyone=False)
             channel.send = AsyncMock(return_value=message)
             channel.fetch_message = AsyncMock(return_value=message)
-            bot = SimpleNamespace(get_channel=lambda cid: channel)
+            bot = SimpleNamespace(get_channel=lambda cid: channel, user=SimpleNamespace(id=500))
             cog = raid.RaidPrototype(bot)
             interaction = SimpleNamespace(
-                user=SimpleNamespace(id=42), guild_id=77,
+                user=SimpleNamespace(id=42), guild_id=77, guild=channel.guild,
                 channel_id=raid.TEST_CHANNEL_ID, response=response,
                 channel=channel, followup=SimpleNamespace(send=AsyncMock()),
             )
@@ -1118,6 +1138,8 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
             await cog.raid_setup.callback(cog, interaction, 2,
                                           "2026-11-05 20:00", "Onyxia")
+            channel.guild.create_text_channel.assert_awaited_once()
+            self.assertEqual(raid_schedule.read_raid(raid.RAID_DB, 2)["dedicated_channel_id"], 55)
             channel.send.assert_awaited_once()
             message.edit.assert_awaited_once()
             self.assertIn("Onyxia", json.dumps(message.edit.await_args.kwargs["view"].to_components()))
