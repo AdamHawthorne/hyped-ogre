@@ -82,3 +82,44 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             await cog.discover_reports()
             channel.send.assert_awaited_once()
             channel.message.edit.assert_awaited_once()
+
+class InlineBreakdownTests(unittest.TestCase):
+    def test_new_art_and_breakdown_only_link_button(self):
+        summary = logs.summarize_report({"code": CODE, "startTime": 1000, "endTime": 5000,
+            "fights": [{"id": 1, "encounterID": 2, "name": "Test Boss", "startTime": 10,
+                        "endTime": 1000, "kill": True}]}, URL)
+        panel = ext.LogsPanel(object(), summary=summary, report_url=URL)
+        components = str(panel.to_components())
+        self.assertIn("https://i.vgy.me/dy0EEH.png", components)
+        self.assertIn("Test Boss", components)
+        self.assertIn("1 pull", components)
+        self.assertIn("Killed", components)
+        self.assertIn("View report", components)
+        self.assertNotIn("hyped_logs:bosses", components)
+        self.assertNotIn("hyped_logs:refresh", components)
+        empty = ext.LogsPanel(object())
+        self.assertEqual(len(empty.children), 1)
+
+class ExistingCardRestyleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completed_card_is_edited_once_even_outside_discovery(self):
+        channel = Channel()
+        bot = SimpleNamespace(user=SimpleNamespace(id=123), get_channel=lambda _: channel)
+        cog = ext.LogsCog(bot)
+        now = 1797350000000
+        end = now - 72 * 3600000
+        summary = logs.summarize_report({"code": CODE, "startTime": end - 60000,
+                                         "endTime": end, "fights": []}, URL)
+        cog.client = SimpleNamespace(configured=True, discover=AsyncMock(return_value=[]))
+        cog.snapshot = AsyncMock(return_value=((None, URL), summary, ""))
+        cog._restyle_pending = {CODE}
+        with patch.object(ext.discord, "TextChannel", Channel), \
+             patch.object(ext.time, "time", return_value=now / 1000), \
+             patch.object(ext, "recent_linked_reports", return_value=[]), \
+             patch.object(ext, "discovery_cutoff", return_value=now - 100000), \
+             patch.object(ext, "discovery_posts", return_value=[(CODE, 567, end)]), \
+             patch.object(ext, "remember_discovery"):
+            await cog.discover_reports()
+            await cog.discover_reports()
+        channel.message.edit.assert_awaited_once()
+        channel.send.assert_not_awaited()
+        self.assertEqual(cog._restyle_pending, set())
