@@ -167,6 +167,36 @@ class FlyReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed unexpectedly"):
                     release.verify(record)
 
+    def test_final_identity_check_is_immediate_and_rejects_wrong_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "record.json"
+            record.write_text(json.dumps({"machine": MACHINE["id"], "volume": VOLUME["id"]}))
+            with patch.dict(os.environ, {"EXPECTED_IMAGE_TAG": "working"}, clear=True), \
+                 patch.object(release, "inspect_live", return_value=(VOLUME, MACHINE)) as inspect, \
+                 patch.object(release.time, "sleep") as sleep:
+                release.verify(record)
+                inspect.assert_called_once()
+                sleep.assert_not_called()
+            with patch.dict(os.environ, {"EXPECTED_IMAGE_TAG": "wrong"}, clear=True), \
+                 patch.object(release, "inspect_live", return_value=(VOLUME, MACHINE)):
+                with self.assertRaisesRegex(ValueError, "Expected release image"):
+                    release.verify(record)
+
+    def test_preflight_checks_machine_version_without_fixed_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "record.json"
+            record.write_text(json.dumps({"machine": MACHINE["id"], "volume": VOLUME["id"],
+                                          "rollback_image": MACHINE["config"]["image"], "instance": "v1"}))
+            live = {**MACHINE, "instance_id": "v1"}
+            with patch.object(release, "inspect_live", return_value=(VOLUME, live)) as inspect, \
+                 patch.object(release.time, "sleep") as sleep:
+                release.preflight(record)
+                inspect.assert_called_once()
+                sleep.assert_not_called()
+            with patch.object(release, "inspect_live", return_value=(VOLUME, {**live, "instance_id": "v2"})):
+                with self.assertRaisesRegex(ValueError, "Production changed"):
+                    release.preflight(record)
+
     def test_missing_token_or_wrong_config_stops_before_fly(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "fly") as fly:
             with patch.dict(os.environ, {}, clear=True):
@@ -181,7 +211,7 @@ class FlyReleaseTests(unittest.TestCase):
 
 
 class DeploymentWiringTests(unittest.TestCase):
-    def test_coalesced_deploy_rechecks_exact_main_revision(self):
+    def test_immediate_deploy_rechecks_exact_main_revision(self):
         workflow = (ROOT / ".github/workflows/deploy-manual.yml").read_text()
         safety = (ROOT / ".github/workflows/safety.yml").read_text()
         self.assertIn("  push:\n    branches: [main]", workflow)
@@ -191,6 +221,8 @@ class DeploymentWiringTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
         # Recheck the exact merged revision before a manually approved release.
         self.assertIn("uses: ./.github/workflows/safety.yml", workflow)
+        self.assertIn("fast_release: true", workflow)
+        self.assertNotIn("run: sleep 120", workflow)
         self.assertIn("needs: [plan, checks]", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("environment: production", workflow)
