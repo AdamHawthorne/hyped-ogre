@@ -47,6 +47,10 @@ class RaidChannelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channels.migration_candidates([{**events[0], "archived_at":"done"}], now), [])
         self.assertEqual(channels.migration_candidates([{**events[0], "dedicated_migrated":1}], now), [])
         self.assertEqual(channels.migration_candidates(events, datetime(2026,12,21,tzinfo=timezone.utc)), [])
+        legacy = {**events[0], "instance_1":"Ony (40m)", "instance_2":"Hyjal (20m)",
+                  "panel_message_id":None, "signup_open":0, "roster_published":1}
+        self.assertEqual(channels.migration_candidates([legacy], now), [legacy])
+        self.assertEqual(channels.migration_candidates([legacy, {**legacy, "raid_id":9}], now), [])
 
     async def test_delete_only_owned_channel_after_completion_marker(self):
         guild = SimpleNamespace(id=77)
