@@ -142,7 +142,12 @@ class PublicCharacterBoard(discord.ui.LayoutView):
         elements = []
         if not continuation:
             elements.append(discord.ui.TextDisplay(f"**Characters ({total})**"))
-        elements.extend(discord.ui.TextDisplay(block) for block in blocks)
+        for index, block in enumerate(blocks):
+            elements.append(discord.ui.TextDisplay(block))
+            # Match the final role's blank line between role groups too.
+            # Only the final spacer needs the full minimum-width padding.
+            if index < len(blocks) - 1:
+                elements.append(discord.ui.TextDisplay("\u2800"))
         if not elements:
             elements.append(discord.ui.TextDisplay("-# No further characters."))
         # Identical invisible width floor on every public roster page.
