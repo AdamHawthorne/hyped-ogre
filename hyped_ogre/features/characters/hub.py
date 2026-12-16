@@ -1,12 +1,15 @@
 """Shared private character editor and a persistent guild character board."""
 
 import asyncio
+import io
 import logging
 import os
 import sqlite3
 import time
 
+import aiohttp
 import discord
+from PIL import Image
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -136,16 +139,14 @@ class PublicCharacterBoard(discord.ui.LayoutView):
     """Public V2 board with the existing persistent member controls."""
 
     def __init__(self, cog, channel_id, *, total=0, blocks=(), continuation=False,
-                 show_controls=True):
+                 show_controls=True, logo_markup=""):
         super().__init__(timeout=None)
         self.legacy = HubView(cog, channel_id)
         elements = []
         if not continuation:
-            elements.append(discord.ui.Section(
-                discord.ui.TextDisplay(f"**Characters ({total})**"),
-                accessory=discord.ui.Thumbnail(
-                    ROSTER_IMAGE, description="Hyped guild logo",
-                ),
+            prefix = f"{logo_markup} " if logo_markup else ""
+            elements.append(discord.ui.TextDisplay(
+                f"{prefix}**Characters ({total})**"
             ))
         for index, block in enumerate(blocks):
             elements.append(discord.ui.TextDisplay(block))
@@ -180,6 +181,8 @@ class CharacterHub(commands.Cog):
         self.announcement_cleanup_pending = True
         self.v2_member_lookup = {}
         self.v2_member_checked = {}
+        self.public_logo_markup = ""
+        self.public_logo_retry_at = 0.0
 
     async def cog_app_command_error(self, interaction, error):
         LOG.warning("Character hub command delayed: %s", type(getattr(error, "original", error)).__name__)
@@ -310,16 +313,52 @@ class CharacterHub(commands.Cog):
             return
         await cog.on_update(interaction)
 
+    async def get_public_logo_markup(self):
+        """Reuse one application emoji, creating it from the existing logo once."""
+        if self.public_logo_markup:
+            return self.public_logo_markup
+        if not isinstance(getattr(self.bot, "application_id", None), int):
+            return ""
+        if time.monotonic() < self.public_logo_retry_at:
+            return ""
+        self.public_logo_retry_at = time.monotonic() + 600
+        name = "hyped_roster_logo"
+        try:
+            async with asyncio.timeout(10):
+                emojis = await self.bot.fetch_application_emojis()
+                logo = next((emoji for emoji in emojis if emoji.name == name), None)
+                if logo is None:
+                    async with aiohttp.ClientSession() as session:
+                        async with session.get(ROSTER_IMAGE) as response:
+                            response.raise_for_status()
+                            data = await response.content.read(2_000_001)
+                            if len(data) > 2_000_000:
+                                raise ValueError("Roster logo exceeds size limit")
+                    with Image.open(io.BytesIO(data)) as original:
+                        image = original.convert("RGBA")
+                        image.thumbnail((64, 64))
+                        output = io.BytesIO()
+                        image.save(output, format="PNG")
+                    logo = await self.bot.create_application_emoji(
+                        name=name, image=output.getvalue()
+                    )
+                self.public_logo_markup = str(logo)
+        except (discord.HTTPException, aiohttp.ClientError, OSError,
+                ValueError, TimeoutError):
+            LOG.warning("Inline roster logo unavailable; retaining compact text heading.")
+        return self.public_logo_markup
+
     async def refresh(self, channel_id, message_id, page=0):
         channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise ValueError("Character board channel is not in Hyped.")
         total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
+        logo = await self.get_public_logo_markup()
         # Upgrade the same tracked anchor in place, clearing legacy embed content.
         await channel.get_partial_message(message_id).edit(
             content=None, embeds=[], attachments=[],
             view=PublicCharacterBoard(self, channel_id, total=total, blocks=pages[0],
-                                      show_controls=len(pages) == 1),
+                                      show_controls=len(pages) == 1, logo_markup=logo),
             allowed_mentions=discord.AllowedMentions.none())
         await self.sync_parts(channel, [
             PublicCharacterBoard(self, channel_id, blocks=page, continuation=True,
@@ -842,6 +881,7 @@ class CharacterHub(commands.Cog):
             message = None
             try:
                 total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
+                logo = await self.get_public_logo_markup()
                 if should_announce:
                     notice = await channel.send(
                         content=f"{forever_role.mention} {ROSTER_ANNOUNCEMENT}",
@@ -851,7 +891,7 @@ class CharacterHub(commands.Cog):
                     )
                 message = await channel.send(
                     view=PublicCharacterBoard(self, channel.id, total=total, blocks=pages[0],
-                                              show_controls=len(pages) == 1),
+                                              show_controls=len(pages) == 1, logo_markup=logo),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 with raid.database(raid.RAID_DB) as con:
