@@ -293,7 +293,8 @@ def public_pages(characters):
         members = sorted(grouped[role], key=roster.v1_class_ilvl_sort_key)
         if not members:
             continue
-        heading = f"**{role} ({len(members)})**"
+        # A subtext-height invisible line is the smallest practical gap.
+        heading = f"**{role} ({len(members)})**\n-# \u2800"
         lines = []
         for row in members:
             label = safe(row.get("board_name") or row["name"])
