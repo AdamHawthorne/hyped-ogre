@@ -135,7 +135,8 @@ class HubView(discord.ui.View):
 class PublicCharacterBoard(discord.ui.LayoutView):
     """Public V2 board with the existing persistent member controls."""
 
-    def __init__(self, cog, channel_id, *, total=0, blocks=(), continuation=False):
+    def __init__(self, cog, channel_id, *, total=0, blocks=(), continuation=False,
+                 show_controls=True):
         super().__init__(timeout=None)
         self.legacy = HubView(cog, channel_id)
         elements = []
@@ -145,7 +146,7 @@ class PublicCharacterBoard(discord.ui.LayoutView):
         if not elements:
             elements.append(discord.ui.TextDisplay("-# No further characters."))
         self.add_item(discord.ui.Container(*elements, accent_color=0xA87535))
-        if not continuation:
+        if show_controls:
             controls = discord.ui.ActionRow()
             for old in self.legacy.children:
                 button = discord.ui.Button(
@@ -267,6 +268,18 @@ class CharacterHub(commands.Cog):
             )
         for channel_id, message_id, _ in await asyncio.to_thread(self.panels):
             self.bot.add_view(PublicCharacterBoard(self, channel_id), message_id=message_id)
+        # Overflow messages may own the only visible action row. Restore
+        # callbacks on their tracked IDs too, before the first refresh.
+        with raid.database(raid.RAID_DB) as con:
+            parts = con.execute(
+                "SELECT p.channel_id,p.message_id FROM character_panel_parts p "
+                "JOIN character_panels a ON a.channel_id=p.channel_id "
+                "WHERE a.guild_id=?", (GUILD_ID,)
+            ).fetchall()
+        for channel_id, message_id in parts:
+            self.bot.add_view(
+                PublicCharacterBoard(self, channel_id), message_id=message_id
+            )
         self.maintenance.start()
 
     async def cog_unload(self):
@@ -293,11 +306,13 @@ class CharacterHub(commands.Cog):
         # Upgrade the same tracked anchor in place, clearing legacy embed content.
         await channel.get_partial_message(message_id).edit(
             content=None, embeds=[], attachments=[],
-            view=PublicCharacterBoard(self, channel_id, total=total, blocks=pages[0]),
+            view=PublicCharacterBoard(self, channel_id, total=total, blocks=pages[0],
+                                      show_controls=len(pages) == 1),
             allowed_mentions=discord.AllowedMentions.none())
         await self.sync_parts(channel, [
-            PublicCharacterBoard(self, channel_id, blocks=page, continuation=True)
-            for page in pages[1:]
+            PublicCharacterBoard(self, channel_id, blocks=page, continuation=True,
+                                 show_controls=index == len(pages) - 1)
+            for index, page in enumerate(pages[1:], 1)
         ])
         with raid.database(raid.RAID_DB) as con:
             con.execute("UPDATE character_panels SET page_index=0 WHERE channel_id=?", (channel_id,))
@@ -823,7 +838,8 @@ class CharacterHub(commands.Cog):
                         ),
                     )
                 message = await channel.send(
-                    view=PublicCharacterBoard(self, channel.id, total=total, blocks=pages[0]),
+                    view=PublicCharacterBoard(self, channel.id, total=total, blocks=pages[0],
+                                              show_controls=len(pages) == 1),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 with raid.database(raid.RAID_DB) as con:
@@ -852,8 +868,9 @@ class CharacterHub(commands.Cog):
                             "WHERE channel_id=?", (channel.id,),
                         )
                 await self.sync_parts(channel, [
-                    PublicCharacterBoard(self, channel.id, blocks=page, continuation=True)
-                    for page in pages[1:]
+                    PublicCharacterBoard(self, channel.id, blocks=page, continuation=True,
+                                         show_controls=index == len(pages) - 1)
+                    for index, page in enumerate(pages[1:], 1)
                 ])
             except (sqlite3.Error, discord.HTTPException) as exc:
                 LOG.warning("Could not post V2 roster: %s", type(exc).__name__)

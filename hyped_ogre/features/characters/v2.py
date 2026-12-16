@@ -265,8 +265,11 @@ class CharacterBoardV2(discord.ui.LayoutView):
         )
 
 
+PUBLIC_TEXT_LIMIT = 3950  # Reserve room for the board title within Discord's 4000.
+
+
 def public_pages(characters):
-    """Main-only roster, preserving public visibility, sorting and true Armory identity."""
+    """Keep role sections together when possible; split only at character rows."""
     from . import armory
 
     visible = [row for row in characters
@@ -277,33 +280,51 @@ def public_pages(characters):
             row.get("class_name"), row.get("spec"), row.get("role")
         )].append(row)
 
-    # Keep the entire message comfortably below Discord's text budget, even
-    # when every name contains a full URL. Never drop links to fit a role.
-    limit = 3700
     pages = [[]]
     used = 0
+
+    def new_page():
+        nonlocal used
+        pages.append([])
+        used = 0
+
     for role in ROLE_ORDER:
         members = sorted(grouped[role], key=roster.v1_class_ilvl_sort_key)
         if not members:
             continue
         heading = f"**{role} ({len(members)})**"
-        block = heading
+        lines = []
         for row in members:
             label = safe(row.get("board_name") or row["name"])
             url = armory.public_url(row["name"])
             linked = f"[{label}]({url})" if url else label
             icon = markup(row.get("class_name") or "Unknown") or ""
-            line = "-# " + " ".join(part for part in (icon, linked) if part)
-            if used + len(block) + len(line) + 1 > limit:
-                continued = block != heading
-                if continued:
+            lines.append("-# " + " ".join(part for part in (icon, linked) if part))
+
+        full = "\n".join([heading, *lines])
+        # Prefer a clean break between roles over splitting a normal section.
+        if len(full) <= PUBLIC_TEXT_LIMIT:
+            if used and used + len(full) > PUBLIC_TEXT_LIMIT:
+                new_page()
+            pages[-1].append(full)
+            used += len(full)
+            continue
+
+        # An exceptionally large role can span messages, but show its heading
+        # only once. Never duplicate names or replace direct Armory URLs.
+        block = heading
+        for line in lines:
+            candidate = block + "\n" + line if block else line
+            if used + len(candidate) > PUBLIC_TEXT_LIMIT:
+                if block and block != heading:
                     pages[-1].append(block)
-                pages.append([])
-                used = 0
-                block = heading + " · continued" if continued else heading
-            block += "\n" + line
-        pages[-1].append(block)
-        used += len(block)
+                    block = ""
+                new_page()
+                candidate = block + "\n" + line if block else line
+            block = candidate
+        if block:
+            pages[-1].append(block)
+            used += len(block)
     if not visible:
         pages[0].append("-# No mains registered.")
     return len(visible), pages
