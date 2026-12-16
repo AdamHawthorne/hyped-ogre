@@ -295,11 +295,12 @@ def public_pages(characters):
             icon = markup(row.get("class_name") or "Unknown") or ""
             line = "-# " + " ".join(part for part in (icon, linked) if part)
             if used + len(block) + len(line) + 1 > limit:
-                if block != heading:
+                continued = block != heading
+                if continued:
                     pages[-1].append(block)
                 pages.append([])
                 used = 0
-                block = heading + " · continued"
+                block = heading + " · continued" if continued else heading
             block += "\n" + line
         pages[-1].append(block)
         used += len(block)
