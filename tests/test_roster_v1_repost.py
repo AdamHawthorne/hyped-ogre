@@ -1,4 +1,4 @@
-"""Private tests for the V1 repost/ping workflow.
+"""Regression tests for the public roster repost/ping workflow.
 
 The public roster must never ping members on ordinary refreshes, and a
 manual repost must retire the previously tracked board and announcement.
@@ -27,7 +27,7 @@ class FakeChannel:
         )
 
 
-class PostV1Tests(unittest.IsolatedAsyncioTestCase):
+class PublicRosterRepostTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -71,7 +71,6 @@ class PostV1Tests(unittest.IsolatedAsyncioTestCase):
             patch.object(hub.discord, "TextChannel", FakeChannel),
             patch.object(hub.armory, "refresh", new_callable=AsyncMock),
             patch.object(hub, "rows", return_value=[]),
-            patch.object(hub, "render", return_value=[discord.Embed()]),
         ]
         for item in self.patches:
             item.start()
@@ -118,6 +117,7 @@ class PostV1Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("help us stay organised", notice.kwargs["content"])
         self.assertNotIn("Click **Add** to join!", notice.kwargs["content"])
         self.assertNotIn("content", self.channel.send.await_args_list[1].kwargs)
+        self.assertIsInstance(self.channel.send.await_args_list[1].kwargs["view"], hub.PublicCharacterBoard)
         self.assertEqual(
             notice.kwargs["allowed_mentions"].roles, [self.guild.roles[0]]
         )
