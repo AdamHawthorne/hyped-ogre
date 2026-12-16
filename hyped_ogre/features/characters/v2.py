@@ -265,7 +265,7 @@ class CharacterBoardV2(discord.ui.LayoutView):
         )
 
 
-PUBLIC_WIDTH_PADDING = "\u2800" * 38  # Aim just beyond the desktop action row.
+PUBLIC_WIDTH_PADDING = "\u2800" * 28  # Narrow the width floor by ten blank characters.
 PUBLIC_TEXT_LIMIT = 3900  # Reserve room for title and width padding within 4000.
 
 
@@ -293,7 +293,8 @@ def public_pages(characters):
         members = sorted(grouped[role], key=roster.v1_class_ilvl_sort_key)
         if not members:
             continue
-        heading = f"**{role} ({len(members)})**"
+        # A subtext-height invisible line is the smallest practical gap.
+        heading = f"**{role} ({len(members)})**\n-# \u2800"
         lines = []
         for row in members:
             label = safe(row.get("board_name") or row["name"])

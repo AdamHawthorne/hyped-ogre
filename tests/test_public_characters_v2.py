@@ -25,6 +25,7 @@ class PublicCharactersTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         block = pages[0][0]
         self.assertTrue(block.startswith("**Tanks (2)**\\n".replace("\\n", "\n")))
+        self.assertEqual(block.splitlines()[1], "-# \u2800")
         self.assertIn("-# ICON [Snore](https://worldofwarcraft.blizzard.com/en-gb/forever/eu/armory/character/big-snore)", block)
         self.assertIn("/other-warrior)", block)
         self.assertNotIn("Hidden Main", block)
@@ -73,11 +74,17 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         container, controls = view.children
         self.assertIsInstance(container, discord.ui.Container)
-        self.assertEqual(container.children[0].content, "**Characters (1)**")
+        header = container.children[0]
+        self.assertIsInstance(header, discord.ui.Section)
+        self.assertEqual(header.children[0].content, "**Characters (1)**")
+        self.assertIsInstance(header.accessory, discord.ui.Thumbnail)
+        self.assertEqual(header.accessory.media.url, v2.HEADER_IMAGE)
         self.assertEqual([(x.label, x.custom_id, x.style) for x in controls.children],
                          [(x.label, x.custom_id, x.style) for x in old.children])
         extra = hub.PublicCharacterBoard(None, 123, blocks=["extra"], continuation=True, show_controls=False)
         self.assertEqual(len(extra.children), 1)
+        self.assertFalse(any(isinstance(item, discord.ui.Section)
+                             for item in extra.children[0].children))
         first = hub.PublicCharacterBoard(None, 123, total=1, blocks=["first"], show_controls=False)
         self.assertEqual(len(first.children), 1)
         last = hub.PublicCharacterBoard(None, 123, blocks=["last"], continuation=True, show_controls=True)
@@ -87,7 +94,17 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         for page in (view, first, last):
             self.assertEqual(page.children[0].children[-1].content,
                              v2.PUBLIC_WIDTH_PADDING)
-        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 38)
+        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 28)
         self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
-                             + len("**Characters (999999)**"), 4000)
+                             + 3 + len("**Characters (999999)**"), 4000)
 
+
+    async def test_equal_blank_lines_between_role_groups(self):
+        roles = ["**Tanks (1)**", "**Healers (1)**", "**Melee (1)**"]
+        view = hub.PublicCharacterBoard(None, 123, total=3, blocks=roles)
+        header, *body = view.children[0].children
+        contents = [header.children[0].content] + [item.content for item in body]
+        self.assertEqual(contents, [
+            "**Characters (3)**", roles[0], "\u2800", roles[1],
+            "\u2800", roles[2], v2.PUBLIC_WIDTH_PADDING,
+        ])
