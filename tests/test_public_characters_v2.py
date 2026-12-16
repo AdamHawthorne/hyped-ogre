@@ -87,7 +87,7 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         for page in (view, first, last):
             self.assertEqual(page.children[0].children[-1].content,
                              v2.PUBLIC_WIDTH_PADDING)
-        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 38)
+        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 28)
         self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
                              + 3 + len("**Characters (999999)**"), 4000)
 
