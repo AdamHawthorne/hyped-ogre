@@ -12,7 +12,7 @@ from discord.ext import commands, tasks
 
 from cogs import raid_signup as raid
 from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
-from .roster import rows
+from .roster import rows, ROSTER_IMAGE
 from .absence_ui import AbsenceActions
 from . import armory
 from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages, PUBLIC_WIDTH_PADDING
@@ -141,7 +141,12 @@ class PublicCharacterBoard(discord.ui.LayoutView):
         self.legacy = HubView(cog, channel_id)
         elements = []
         if not continuation:
-            elements.append(discord.ui.TextDisplay(f"**Characters ({total})**"))
+            elements.append(discord.ui.Section(
+                discord.ui.TextDisplay(f"**Characters ({total})**"),
+                accessory=discord.ui.Thumbnail(
+                    ROSTER_IMAGE, description="Hyped guild logo",
+                ),
+            ))
         for index, block in enumerate(blocks):
             elements.append(discord.ui.TextDisplay(block))
             # Match the final role's blank line between role groups too.
