@@ -265,7 +265,7 @@ class CharacterBoardV2(discord.ui.LayoutView):
         )
 
 
-PUBLIC_WIDTH_PADDING = "\u2800" * 38  # Aim just beyond the desktop action row.
+PUBLIC_WIDTH_PADDING = "\u2800" * 28  # Narrow the width floor by ten blank characters.
 PUBLIC_TEXT_LIMIT = 3900  # Reserve room for title and width padding within 4000.
 
 
