@@ -331,9 +331,11 @@ class CharacterHub(commands.Cog):
                     async with aiohttp.ClientSession() as session:
                         async with session.get(ROSTER_IMAGE) as response:
                             response.raise_for_status()
-                            data = await response.content.read(2_000_001)
-                            if len(data) > 2_000_000:
-                                raise ValueError("Roster logo exceeds size limit")
+                            data = bytearray()
+                            async for chunk in response.content.iter_chunked(65536):
+                                data.extend(chunk)
+                                if len(data) > 2_000_000:
+                                    raise ValueError("Roster logo exceeds size limit")
                     with Image.open(io.BytesIO(data)) as original:
                         image = original.convert("RGBA")
                         image.thumbnail((64, 64))
