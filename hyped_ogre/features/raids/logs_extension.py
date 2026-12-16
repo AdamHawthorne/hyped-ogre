@@ -258,6 +258,7 @@ class LogsCog(commands.Cog):
             os.getenv("WCL_CLIENT_ID", ""), os.getenv("WCL_CLIENT_SECRET", "")
         )
         self.cache = {}
+        self.export_lock = asyncio.Lock()
         self.lock = asyncio.Lock()
         self._restyle_pending = set()
         self._saved_restyle_pending = False
@@ -419,6 +420,44 @@ class LogsCog(commands.Cog):
     @maintenance.before_loop
     async def before_maintenance(self):
         await self.bot.wait_until_ready()
+
+    @app_commands.command(name="logexport", description="Private Warcraft Logs export for analysis")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
+    @app_commands.guild_only()
+    @app_commands.describe(report="Public Warcraft Logs report URL; omit to use latest linked Hyped report",
+                           fight_id="Optional fight ID for a smaller export")
+    async def log_export(self, interaction: discord.Interaction, report: str = "", fight_id: int | None = None):
+        from hyped_ogre.features.startup_greeting import OGRE_CONTROL_CHANNEL_ID
+        from .log_export import export_report
+
+        if not leadership(interaction) or interaction.channel_id != OGRE_CONTROL_CHANNEL_ID:
+            await interaction.response.send_message("Only Leadership in the private Ogre channel can export logs.", ephemeral=True)
+            return
+        if self.export_lock.locked():
+            await interaction.response.send_message("An export is already running.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        async with self.export_lock:
+            try:
+                if not report:
+                    linked = await asyncio.to_thread(latest_link)
+                    if not linked:
+                        raise logs.WCLReportError("No linked Hyped report; supply a report URL.")
+                    report = linked[1]
+                code, archive, fights, events = await asyncio.wait_for(
+                    export_report(self.client, report, fight_id,
+                                  max_bytes=min(interaction.guild.filesize_limit, 24_000_000)),
+                    timeout=180)
+                await interaction.followup.send(
+                    f"Exported {fights} completed boss pulls and {events:,} events. "
+                    "Download the ZIP for analysis.",
+                    file=discord.File(archive, filename=f"wcl-{code}.zip"), ephemeral=True)
+            except logs.WCLReportError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, sqlite3.Error, discord.HTTPException):
+                LOG.exception("Private WCL export failed")
+                await interaction.followup.send("Export failed or timed out. Try a single fight ID.", ephemeral=True)
+
 
     @app_commands.command(name="logs", description="Show Hyped's latest Warcraft Logs raid report")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
