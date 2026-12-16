@@ -25,6 +25,7 @@ class PublicCharactersTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         block = pages[0][0]
         self.assertTrue(block.startswith("**Tanks (2)**\\n".replace("\\n", "\n")))
+        self.assertEqual(block.splitlines()[1], "-# \u2800")
         self.assertIn("-# ICON [Snore](https://worldofwarcraft.blizzard.com/en-gb/forever/eu/armory/character/big-snore)", block)
         self.assertIn("/other-warrior)", block)
         self.assertNotIn("Hidden Main", block)
