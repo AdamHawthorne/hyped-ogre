@@ -89,5 +89,14 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
                              v2.PUBLIC_WIDTH_PADDING)
         self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 38)
         self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
-                             + len("**Characters (999999)**"), 4000)
+                             + 3 + len("**Characters (999999)**"), 4000)
 
+
+    async def test_equal_blank_lines_between_role_groups(self):
+        roles = ["**Tanks (1)**", "**Healers (1)**", "**Melee (1)**"]
+        view = hub.PublicCharacterBoard(None, 123, total=3, blocks=roles)
+        contents = [item.content for item in view.children[0].children]
+        self.assertEqual(contents, [
+            "**Characters (3)**", roles[0], "\u2800", roles[1],
+            "\u2800", roles[2], v2.PUBLIC_WIDTH_PADDING,
+        ])
