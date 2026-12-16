@@ -84,3 +84,10 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(last.is_persistent())
         self.assertEqual(len(last.children), 2)
         self.assertEqual([x.custom_id for x in last.children[1].children], [x.custom_id for x in old.children])
+        for page in (view, first, last):
+            self.assertEqual(page.children[0].children[-1].content,
+                             v2.PUBLIC_WIDTH_PADDING)
+        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 38)
+        self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
+                             + len("**Characters (999999)**"), 4000)
+

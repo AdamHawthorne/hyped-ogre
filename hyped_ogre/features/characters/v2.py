@@ -265,7 +265,8 @@ class CharacterBoardV2(discord.ui.LayoutView):
         )
 
 
-PUBLIC_TEXT_LIMIT = 3950  # Reserve room for the board title within Discord's 4000.
+PUBLIC_WIDTH_PADDING = "\u2800" * 38  # Aim just beyond the desktop action row.
+PUBLIC_TEXT_LIMIT = 3900  # Reserve room for title and width padding within 4000.
 
 
 def public_pages(characters):

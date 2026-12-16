@@ -15,7 +15,7 @@ from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
 from .roster import rows
 from .absence_ui import AbsenceActions
 from . import armory
-from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages
+from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages, PUBLIC_WIDTH_PADDING
 
 LOG = logging.getLogger(__name__)
 ROSTER_ANNOUNCEMENT = (
@@ -145,6 +145,8 @@ class PublicCharacterBoard(discord.ui.LayoutView):
         elements.extend(discord.ui.TextDisplay(block) for block in blocks)
         if not elements:
             elements.append(discord.ui.TextDisplay("-# No further characters."))
+        # Identical invisible width floor on every public roster page.
+        elements.append(discord.ui.TextDisplay(PUBLIC_WIDTH_PADDING))
         self.add_item(discord.ui.Container(*elements, accent_color=0xA87535))
         if show_controls:
             controls = discord.ui.ActionRow()
