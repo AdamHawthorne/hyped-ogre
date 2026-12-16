@@ -12,10 +12,10 @@ from discord.ext import commands, tasks
 
 from cogs import raid_signup as raid
 from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
-from .roster import rows, render
+from .roster import rows
 from .absence_ui import AbsenceActions
 from . import armory
-from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks
+from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages
 
 LOG = logging.getLogger(__name__)
 ROSTER_ANNOUNCEMENT = (
@@ -132,6 +132,33 @@ class HubView(discord.ui.View):
             view=AbsenceActions(interaction.user.id), ephemeral=True)
 
 
+class PublicCharacterBoard(discord.ui.LayoutView):
+    """Public V2 board with the existing persistent member controls."""
+
+    def __init__(self, cog, channel_id, *, total=0, blocks=(), continuation=False):
+        super().__init__(timeout=None)
+        self.legacy = HubView(cog, channel_id)
+        elements = []
+        if not continuation:
+            elements.append(discord.ui.TextDisplay(f"**Characters ({total})**"))
+        elements.extend(discord.ui.TextDisplay(block) for block in blocks)
+        if not elements:
+            elements.append(discord.ui.TextDisplay("-# No further characters."))
+        self.add_item(discord.ui.Container(*elements, accent_color=0xA87535))
+        if not continuation:
+            controls = discord.ui.ActionRow()
+            for old in self.legacy.children:
+                button = discord.ui.Button(
+                    label=old.label, style=old.style, custom_id=old.custom_id,
+                )
+                button.callback = old.callback
+                controls.add_item(button)
+            self.add_item(controls)
+
+    async def interaction_check(self, interaction):
+        return await self.legacy.interaction_check(interaction)
+
+
 class CharacterHub(commands.Cog):
     def __init__(self, bot):
         self.bot, self.lock = bot, asyncio.Lock()
@@ -239,7 +266,7 @@ class CharacterHub(commands.Cog):
                 CharacterBoardV2(self, channel_id), message_id=message_id
             )
         for channel_id, message_id, _ in await asyncio.to_thread(self.panels):
-            self.bot.add_view(HubView(self, channel_id), message_id=message_id)
+            self.bot.add_view(PublicCharacterBoard(self, channel_id), message_id=message_id)
         self.maintenance.start()
 
     async def cog_unload(self):
@@ -262,13 +289,16 @@ class CharacterHub(commands.Cog):
         channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise ValueError("Character board channel is not in Hyped.")
-        embeds = render(await asyncio.to_thread(rows, raid.RAID_DB), channel.guild)
-        # Refresh the anchor first. A missing anchor is handled by /postcharacters.
+        total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
+        # Upgrade the same tracked anchor in place, clearing legacy embed content.
         await channel.get_partial_message(message_id).edit(
-            content=None,
-            embed=embeds[0], view=HubView(self, channel_id),
+            content=None, embeds=[], attachments=[],
+            view=PublicCharacterBoard(self, channel_id, total=total, blocks=pages[0]),
             allowed_mentions=discord.AllowedMentions.none())
-        await self.sync_parts(channel, embeds[1:])
+        await self.sync_parts(channel, [
+            PublicCharacterBoard(self, channel_id, blocks=page, continuation=True)
+            for page in pages[1:]
+        ])
         with raid.database(raid.RAID_DB) as con:
             con.execute("UPDATE character_panels SET page_index=0 WHERE channel_id=?", (channel_id,))
 
@@ -276,16 +306,22 @@ class CharacterHub(commands.Cog):
         with raid.database(raid.RAID_DB) as con:
             saved = dict(con.execute("SELECT position,message_id FROM character_panel_parts WHERE channel_id=?",
                                      (channel.id,)))
-        for position, embed in enumerate(embeds, 1):
+        for position, part in enumerate(embeds, 1):
+            is_v2 = isinstance(part, discord.ui.LayoutView)
+            edit_payload = (
+                dict(content=None, embeds=[], attachments=[], view=part)
+                if is_v2 else dict(embed=part)
+            )
+            send_payload = dict(view=part) if is_v2 else dict(embed=part)
             message_id = saved.get(position)
             if message_id:
                 try:
                     await channel.get_partial_message(message_id).edit(
-                        embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                        **edit_payload, allowed_mentions=discord.AllowedMentions.none())
                 except discord.NotFound:
                     message_id = None
             if not message_id:
-                message = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                message = await channel.send(**send_payload, allowed_mentions=discord.AllowedMentions.none())
                 with raid.database(raid.RAID_DB) as con:
                     con.execute("INSERT INTO character_panel_parts VALUES (?,?,?) "
                                 "ON CONFLICT(channel_id,position) DO UPDATE SET message_id=excluded.message_id",
@@ -695,7 +731,7 @@ class CharacterHub(commands.Cog):
         description="Refresh or repost the main-only guild roster",
     )
     @app_commands.describe(
-        repost="Publish a new V1 roster and remove the previous board",
+        repost="Publish a new V2 roster and remove the previous board",
         ping_forever="Ping @Forever on a new post or repost (never on refresh)",
     )
     @app_commands.guilds(discord.Object(id=GUILD_ID))
@@ -778,7 +814,7 @@ class CharacterHub(commands.Cog):
             notice = None
             message = None
             try:
-                embeds = render(await asyncio.to_thread(rows, raid.RAID_DB), channel.guild)
+                total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
                 if should_announce:
                     notice = await channel.send(
                         content=f"{forever_role.mention} {ROSTER_ANNOUNCEMENT}",
@@ -787,7 +823,7 @@ class CharacterHub(commands.Cog):
                         ),
                     )
                 message = await channel.send(
-                    embed=embeds[0], view=HubView(self, channel.id),
+                    view=PublicCharacterBoard(self, channel.id, total=total, blocks=pages[0]),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 with raid.database(raid.RAID_DB) as con:
@@ -815,9 +851,12 @@ class CharacterHub(commands.Cog):
                             "DELETE FROM character_panel_announcements "
                             "WHERE channel_id=?", (channel.id,),
                         )
-                await self.sync_parts(channel, embeds[1:])
+                await self.sync_parts(channel, [
+                    PublicCharacterBoard(self, channel.id, blocks=page, continuation=True)
+                    for page in pages[1:]
+                ])
             except (sqlite3.Error, discord.HTTPException) as exc:
-                LOG.warning("Could not post V1 roster: %s", type(exc).__name__)
+                LOG.warning("Could not post V2 roster: %s", type(exc).__name__)
                 if message is not None:
                     try:
                         await message.delete()
@@ -849,9 +888,9 @@ class CharacterHub(commands.Cog):
                     LOG.warning("Old roster/announcement %s not removable.", old_id)
 
         await interaction.followup.send(
-            "Ogre posted a fresh V1 roster with the @Forever invitation."
+            "Ogre posted a fresh V2 roster with the @Forever invitation."
             if notice is not None else
-            "Ogre posted a fresh V1 roster without a role ping.",
+            "Ogre posted a fresh V2 roster without a role ping.",
             ephemeral=True,
         )
 
