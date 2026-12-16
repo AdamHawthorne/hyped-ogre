@@ -263,3 +263,47 @@ class CharacterBoardV2(discord.ui.LayoutView):
             "with raid history are protected from deletion.",
             view=AbsenceActions(interaction.user.id), ephemeral=True,
         )
+
+
+def public_pages(characters):
+    """Main-only roster, preserving public visibility, sorting and true Armory identity."""
+    from . import armory
+
+    visible = [row for row in characters
+               if row.get("is_main") and not row.get("board_hidden")]
+    grouped = {role: [] for role in ROLE_ORDER}
+    for row in visible:
+        grouped[signup_role_group(
+            row.get("class_name"), row.get("spec"), row.get("role")
+        )].append(row)
+
+    # Keep the entire message comfortably below Discord's text budget, even
+    # when every name contains a full URL. Never drop links to fit a role.
+    limit = 3700
+    pages = [[]]
+    used = 0
+    for role in ROLE_ORDER:
+        members = sorted(grouped[role], key=roster.v1_class_ilvl_sort_key)
+        if not members:
+            continue
+        heading = f"**{role} ({len(members)})**"
+        block = heading
+        for row in members:
+            label = safe(row.get("board_name") or row["name"])
+            url = armory.public_url(row["name"])
+            linked = f"[{label}]({url})" if url else label
+            icon = markup(row.get("class_name") or "Unknown") or ""
+            line = "-# " + " ".join(part for part in (icon, linked) if part)
+            if used + len(block) + len(line) + 1 > limit:
+                continued = block != heading
+                if continued:
+                    pages[-1].append(block)
+                pages.append([])
+                used = 0
+                block = heading + " · continued" if continued else heading
+            block += "\n" + line
+        pages[-1].append(block)
+        used += len(block)
+    if not visible:
+        pages[0].append("-# No mains registered.")
+    return len(visible), pages

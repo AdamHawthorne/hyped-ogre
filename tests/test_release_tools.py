@@ -165,7 +165,7 @@ class DataFixture(unittest.TestCase):
         values = hub.rows(self.path)
         self.assertEqual(values[0]["attendance"], "100%")
         self.assertEqual(values[0]["ilvl"], "N/A")
-        embed = hub.render(values)[0]
+        embed = roster.render(values)[0]
         self.assertNotIn("Warcraft Logs", str(embed.to_dict()))
         self.assertNotIn("100%", str(embed.to_dict()))
         self.assertEqual([field.name for field in embed.fields[1:3]], ["Level (iLvl)", "Ony Attune (0/1)"])
@@ -174,7 +174,7 @@ class DataFixture(unittest.TestCase):
     def test_hub_shows_all_registered_characters_without_pagination(self):
         base = hub.rows(self.path)[0]
         values = [dict(base, name=f"Character {i:02}") for i in range(19)]
-        embeds = hub.render(values)
+        embeds = roster.render(values)
         self.assertEqual(len(embeds), 1)
         content = str(embeds[0].to_dict())
         for row in values:
@@ -198,7 +198,7 @@ class DataFixture(unittest.TestCase):
                  name="Healer Name", class_name="Priest", spec="Holy",
                  role="Healer", is_main=1),
         ]
-        embeds = hub.render(values)
+        embeds = roster.render(values)
         self.assertEqual(len(embeds), 1)
         content = str(embeds[0].to_dict())
         self.assertIn("Melee Character 00", content)
@@ -218,7 +218,7 @@ class DataFixture(unittest.TestCase):
                  class_name="Warrior", spec="Fury", role="DPS", is_main=1)
             for i in range(13)
         ]
-        embeds = hub.render(values)
+        embeds = roster.render(values)
         self.assertEqual(len(embeds), 1)
         melee = next(field for field in embeds[0].fields
                      if field.name.startswith("Melee ("))
@@ -514,6 +514,10 @@ class HubCommandTests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("content", channel.send.call_args.kwargs)
                             self.assertIsNone(message.edit.call_args.kwargs["content"])
                             self.assertTrue(channel.send.call_args.kwargs["view"].is_persistent())
+                            self.assertIsInstance(channel.send.call_args.kwargs["view"], hub.PublicCharacterBoard)
+                            self.assertIsInstance(message.edit.call_args.kwargs["view"], hub.PublicCharacterBoard)
+                            self.assertEqual(message.edit.call_args.kwargs["embeds"], [])
+                            self.assertEqual(message.edit.call_args.kwargs["attachments"], [])
                         finally:
                             await cog.cog_unload()
 
