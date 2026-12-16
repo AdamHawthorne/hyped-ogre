@@ -37,10 +37,28 @@ class PublicCharactersTests(unittest.TestCase):
         count, pages = v2.public_pages(entries)
         self.assertEqual(count, 100)
         self.assertGreater(len(pages), 1)
-        self.assertTrue(all(sum(map(len, page)) <= 3700 for page in pages))
+        self.assertTrue(all(sum(map(len, page)) <= v2.PUBLIC_TEXT_LIMIT for page in pages))
         text = "\n".join(block for page in pages for block in page)
+        self.assertNotIn("continued", text)
+        self.assertEqual(text.count("**Tanks (100)**"), 1)
         for i in range(100):
             self.assertEqual(text.count(f"/warrior-name{i})"), 1)
+
+    def test_normal_roles_never_split_across_pages(self):
+        entries = [row(i, f"Warrior Name{i}") for i in range(24)]
+        entries += [
+            {**row(i+24, f"Hunter Name{i}"), "class_name": "Hunter",
+             "spec": "Marksmanship", "role": "DPS"} for i in range(24)
+        ]
+        with patch.object(v2, "markup", return_value="<:warrior:123456789012345678>"):
+            count, pages = v2.public_pages(entries)
+        self.assertEqual(count, 48)
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(len(pages[0]), 1)
+        self.assertEqual(len(pages[1]), 1)
+        self.assertTrue(pages[0][0].startswith("**Tanks (24)**"))
+        self.assertTrue(pages[1][0].startswith("**Ranged (24)**"))
+        self.assertNotIn("continued", str(pages))
 
     def test_invalid_legacy_name_is_not_linked_to_fake_profile(self):
         _, pages = v2.public_pages([row(1, "Single")])
@@ -58,5 +76,11 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(container.children[0].content, "**Characters (1)**")
         self.assertEqual([(x.label, x.custom_id, x.style) for x in controls.children],
                          [(x.label, x.custom_id, x.style) for x in old.children])
-        extra = hub.PublicCharacterBoard(None, 123, blocks=["extra"], continuation=True)
+        extra = hub.PublicCharacterBoard(None, 123, blocks=["extra"], continuation=True, show_controls=False)
         self.assertEqual(len(extra.children), 1)
+        first = hub.PublicCharacterBoard(None, 123, total=1, blocks=["first"], show_controls=False)
+        self.assertEqual(len(first.children), 1)
+        last = hub.PublicCharacterBoard(None, 123, blocks=["last"], continuation=True, show_controls=True)
+        self.assertTrue(last.is_persistent())
+        self.assertEqual(len(last.children), 2)
+        self.assertEqual([x.custom_id for x in last.children[1].children], [x.custom_id for x in old.children])
