@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
 
 import discord
 
@@ -70,18 +71,17 @@ class PublicCharactersTests(unittest.TestCase):
 class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
     async def test_persistent_controls_match_legacy_public_controls(self):
         old = hub.HubView(None, 123)
-        view = hub.PublicCharacterBoard(None, 123, total=1, blocks=["**Tanks (1)**"])
+        logo = "<:hyped_roster_logo:123456789012345678>"
+        view = hub.PublicCharacterBoard(None, 123, total=1, blocks=["**Tanks (1)**"], logo_markup=logo)
         self.assertTrue(view.is_persistent())
         container, controls = view.children
         self.assertIsInstance(container, discord.ui.Container)
         header = container.children[0]
-        self.assertIsInstance(header, discord.ui.Section)
-        self.assertEqual(header.children[0].content, "**Characters (1)**")
-        self.assertIsInstance(header.accessory, discord.ui.Thumbnail)
-        self.assertEqual(header.accessory.media.url, v2.HEADER_IMAGE)
+        self.assertIsInstance(header, discord.ui.TextDisplay)
+        self.assertEqual(header.content, f"{logo} **Characters (1)**")
         self.assertEqual([(x.label, x.custom_id, x.style) for x in controls.children],
                          [(x.label, x.custom_id, x.style) for x in old.children])
-        extra = hub.PublicCharacterBoard(None, 123, blocks=["extra"], continuation=True, show_controls=False)
+        extra = hub.PublicCharacterBoard(None, 123, blocks=["extra"], continuation=True, show_controls=False, logo_markup=logo)
         self.assertEqual(len(extra.children), 1)
         self.assertFalse(any(isinstance(item, discord.ui.Section)
                              for item in extra.children[0].children))
@@ -96,15 +96,25 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
                              v2.PUBLIC_WIDTH_PADDING)
         self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 28)
         self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
-                             + 3 + len("**Characters (999999)**"), 4000)
+                             + 3 + len(logo + " **Characters (999999)**"), 4000)
 
 
     async def test_equal_blank_lines_between_role_groups(self):
         roles = ["**Tanks (1)**", "**Healers (1)**", "**Melee (1)**"]
         view = hub.PublicCharacterBoard(None, 123, total=3, blocks=roles)
         header, *body = view.children[0].children
-        contents = [header.children[0].content] + [item.content for item in body]
+        contents = [header.content] + [item.content for item in body]
         self.assertEqual(contents, [
             "**Characters (3)**", roles[0], "\u2800", roles[1],
             "\u2800", roles[2], v2.PUBLIC_WIDTH_PADDING,
         ])
+
+    async def test_reuses_application_logo_without_creating_duplicate(self):
+        logo = SimpleNamespace(name="hyped_roster_logo")
+        bot = SimpleNamespace(application_id=123, fetch_application_emojis=AsyncMock(return_value=[logo]),
+                              create_application_emoji=AsyncMock())
+        cog = hub.CharacterHub(bot)
+        self.assertEqual(await cog.get_public_logo_markup(), str(logo))
+        self.assertEqual(await cog.get_public_logo_markup(), str(logo))
+        bot.fetch_application_emojis.assert_awaited_once()
+        bot.create_application_emoji.assert_not_awaited()
