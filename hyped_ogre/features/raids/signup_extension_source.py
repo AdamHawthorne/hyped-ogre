@@ -2043,6 +2043,17 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
 
     async def raid_channel_loop(self):
         await self.bot.wait_until_ready()
+        # Once per startup, repair only published boards with proven duplicates.
+        # Never repost, finalize a raid or modify attendance during this pass.
+        try:
+            async with self._loot_lock:
+                for number in raid_loot.published_raids(RAID_DB):
+                    try:
+                        await raid_loot.refresh(self.bot, RAID_DB, read_raid(RAID_DB, number), number, GUILD_ID)
+                    except Exception:
+                        LOGGER.warning("Raid #%s loot repair skipped; use /raid lootrefresh", number, exc_info=True)
+        except Exception:
+            LOGGER.exception("Existing loot repair delayed")
         while True:
             try:
                 async with self._channel_lock:
@@ -2713,6 +2724,22 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
                                             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except (ValueError, UnicodeError, discord.HTTPException) as exc:
             await interaction.followup.send(f"Preview failed: {exc}", ephemeral=True)
+
+    @app_commands.command(name="lootrefresh", description="Correct duplicate awards and edit the existing loot board")
+    async def lootrefresh(self, interaction: discord.Interaction, number: int):
+        if not self.allowed(interaction):
+            await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            async with self._loot_lock:
+                link, removed = await raid_loot.refresh(self.bot, RAID_DB,
+                    read_raid(RAID_DB, number), number, GUILD_ID, force=True)
+            await interaction.followup.send(f"Updated loot board: {link}. Removed {removed} duplicate award(s).",
+                                            ephemeral=True)
+        except Exception as exc:
+            LOGGER.exception("Loot refresh failed")
+            await interaction.followup.send(f"Could not edit existing loot board: {exc}", ephemeral=True)
 
     @app_commands.command(name="lootretry", description="Retry publishing saved loot for a completed raid")
     async def lootretry(self, interaction: discord.Interaction, number: int):

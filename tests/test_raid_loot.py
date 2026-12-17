@@ -3,7 +3,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from hyped_ogre.features.raids import loot
 
 HEADER = "dateTime,character,itemID,offspec,id\n"
@@ -79,6 +80,75 @@ class LootTests(unittest.IsolatedAsyncioTestCase):
         from cogs import raid_signup
         self.assertIsInstance(raid_signup.RaidCompleteModal.loot_file.component,
                               discord.ui.FileUpload)
+
+    def duplicate_fixture(self):
+        base = {"checksum":"1", "itemID":278426, "awardedTo":"Stay Poor",
+                "itemLink":"[Gloomrunner's Ring]", "winnerClass":3,
+                "winningRollType":"MS", "timestamp":100, "received":False,
+                "itemGUID":"Item-1", "Rolls":[{"player":"Stay Poor","amount":96,
+                                               "time":90,"classification":"MS"}]}
+        repeat = {**base, "checksum":"2", "timestamp":133}
+        repeat.pop("itemGUID")
+        return base, repeat
+
+    async def test_duplicate_evidence_and_conservative_exceptions(self):
+        base, repeat = self.duplicate_fixture()
+        def ids(entries):
+            return [r["id"] for r in loot.parse(json.dumps(entries))]
+        self.assertEqual(ids([base, repeat]), ["1"])
+        self.assertEqual(ids([repeat, base]), ["1"])
+        self.assertEqual(ids([base, {**repeat, "itemGUID":"Item-2"}]), ["1","2"])
+        self.assertEqual(ids([base, {**repeat, "received":True}]), ["1","2"])
+        self.assertEqual(ids([base, {**repeat, "timestamp":300}]), ["1","2"])
+        self.assertEqual(ids([base, {**repeat, "awardedTo":"Other"}]), ["1","2"])
+        self.assertEqual(ids([base, {**repeat, "Rolls":[]}]), ["1","2"])
+        self.assertEqual(ids([base, {**repeat, "Rolls":[{**base["Rolls"][0],"time":110}]}]), ["1","2"])
+        self.assertEqual(ids([base, {**base,"checksum":"3","itemGUID":"Item-3"}, repeat]), ["1","3","2"])
+
+    async def test_refresh_edits_existing_message_preserves_raw(self):
+        base, repeat = self.duplicate_fixture()
+        raw = json.dumps([base, repeat])
+        with patch.object(loot.items, "catalog", return_value={}):
+            rows = loot.enrich("unused", loot.parse(json.dumps([base])))
+        rows.append({**rows[0], "id":"2", "item_guid":""})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            loot.stage(path, 1, rows, raw)
+            loot.remember(path, 1, 456)
+            message = SimpleNamespace(author=SimpleNamespace(id=99),
+                                      flags=SimpleNamespace(is_components_v2=True), edit=AsyncMock())
+            channel = SimpleNamespace(guild=SimpleNamespace(id=77, emojis=[]),
+                                      fetch_message=AsyncMock(return_value=message), send=AsyncMock())
+            bot = SimpleNamespace(user=SimpleNamespace(id=99), get_channel=lambda _: channel)
+            event = {"archived_at":"done", "title":"Hyjal"}
+            link, removed = await loot.refresh(bot, path, event, 1, 77)
+            self.assertEqual(removed, 1)
+            self.assertTrue(link.endswith("/456"))
+            message.edit.assert_awaited_once()
+            channel.send.assert_not_awaited()
+            self.assertEqual(loot.load(path, 1), (rows[:1], raw, "456"))
+            self.assertEqual((await loot.refresh(bot, path, event, 1, 77))[1], 0)
+            message.edit.assert_awaited_once()
+
+    async def test_refresh_failure_keeps_original_storage(self):
+        base, repeat = self.duplicate_fixture()
+        raw = json.dumps([base, repeat])
+        with patch.object(loot.items, "catalog", return_value={}):
+            rows = loot.enrich("unused", loot.parse(json.dumps([base])))
+        rows.append({**rows[0], "id":"2"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            loot.stage(path, 1, rows, raw)
+            loot.remember(path, 1, 456)
+            message = SimpleNamespace(author=SimpleNamespace(id=99),
+                                      flags=SimpleNamespace(is_components_v2=True),
+                                      edit=AsyncMock(side_effect=RuntimeError("offline")))
+            channel = SimpleNamespace(guild=SimpleNamespace(id=77, emojis=[]),
+                                      fetch_message=AsyncMock(return_value=message))
+            bot = SimpleNamespace(user=SimpleNamespace(id=99), get_channel=lambda _: channel)
+            with self.assertRaises(RuntimeError):
+                await loot.refresh(bot, path, {"archived_at":"done"}, 1, 77)
+            self.assertEqual(loot.load(path, 1), (rows, raw, "456"))
 
     async def test_unarchived_raid_never_publishes(self):
         with self.assertRaises(ValueError):

@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import logging
 import re
 import sqlite3
 from collections import defaultdict
@@ -14,6 +15,17 @@ from hyped_ogre.core.emojis import markup
 CHANNEL_ID = 1582922705311760504
 ACCENT = 0xA335EE
 MAX_CSV = 100_000
+LOGGER = logging.getLogger(__name__)
+OGRE_PHRASES = (
+    "You got lucky?",
+    "Rubbish! Ogre wanted shinies.",
+    "Shiny things! Ogre approves.",
+    "Big rolls. Little brains.",
+    "Ogre count loot. Ogre count good.",
+    "All this loot and none for Ogre?",
+    "More smashing. More shinies.",
+)
+DUPLICATE_WINDOW = 120
 # Seed mapping from the 16 December Hyjal loot export.
 HYJAL = {
     278210: ("Bandalar", "Moonwake Bands"),
@@ -59,6 +71,48 @@ REQUIRED = {"datetime", "character", "itemid", "offspec", "id"}
 
 CLASS_NAMES = {1:"Warrior", 2:"Paladin", 3:"Hunter", 4:"Rogue",
                5:"Priest", 7:"Shaman", 8:"Mage", 9:"Warlock", 11:"Druid"}
+
+
+def duplicate_checksums(entries):
+    """Suppress only an unreceived, GUID-less repeat of one real award.
+
+    Require identical nonempty roll history, same winner/item/context and
+    a single earlier physical item GUID within two minutes. Real second
+    GUIDs, rerolls, other recipients and uncertain cases remain untouched.
+    """
+    def signature(entry):
+        rolls = entry.get("Rolls")
+        timestamp = entry.get("timestamp")
+        if not isinstance(rolls, list) or not rolls or type(timestamp) is not int:
+            return None
+        if not all(isinstance(r, dict) and type(r.get("time")) is int for r in rolls):
+            return None
+        return (entry.get("itemID"), entry["awardedTo"].strip().casefold(),
+                entry.get("winningRollType"), entry.get("OS") is True,
+                entry.get("SR") is True, entry.get("softresID"),
+                entry.get("awardedBy"), entry.get("isBonusLoot") is True,
+                json.dumps(rolls, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+
+    anchors = defaultdict(list)
+    candidates = []
+    for entry in entries:
+        key = signature(entry)
+        if key is None:
+            continue
+        guid = entry.get("itemGUID")
+        if isinstance(guid, str) and guid.strip():
+            anchors[key].append(entry)
+        elif guid in (None, "") and entry.get("received") is False:
+            candidates.append((key, entry))
+    suppressed = set()
+    for key, entry in candidates:
+        earlier = [a for a in anchors[key]
+                   if 0 <= entry["timestamp"] - a["timestamp"] <= DUPLICATE_WINDOW
+                   and a["checksum"] != entry["checksum"]]
+        # Multiple physical items with identical rolls are ambiguous.
+        if len({a["itemGUID"] for a in earlier}) == 1:
+            suppressed.add(entry["checksum"])
+    return suppressed
 
 
 def parse_json(raw):
@@ -111,7 +165,8 @@ def parse_json(raw):
         if award in result and result[award] != rec:
             raise ValueError("Conflicting duplicate Gargul award ID.")
         result[award] = rec
-    return list(result.values())
+    suppressed = duplicate_checksums(data)
+    return [row for key, row in result.items() if key not in suppressed]
 
 
 def parse(raw):
@@ -200,17 +255,18 @@ def groups(rows, guild=None, armory_links=True, icons=True, item_links=True):
     return [f"**{safe(boss)}**\n" + "\n".join(lines) for boss, lines in by_boss.items()]
 
 
-def payload(event, raid_id, rows, guild=None):
+def payload(event, raid_id, rows, guild=None, *, prefer_v2=True):
     title = safe(event.get("title") or "Raid")
     date = str(event.get("raid_at") or "")[:10]
     marker = f"Raid #{raid_id}"
-    head = f"## {title} | Loot\n-# {date} · {marker}"
+    phrase = OGRE_PHRASES[int(raid_id) % len(OGRE_PHRASES)]
+    head = f"## {title} | Loot\n-# {date} · {marker}\n*{phrase}*"
     ids = {r["softres_id"] for r in rows if r.get("softres_id")}
     sr_url = event.get("softres_url") or ("https://softres.it/raid/" + next(iter(ids)) if len(ids) == 1 else None)
     links = [(label, url) for label, url in (
         ("Warcraft Logs", event.get("wcl_url")), ("SoftRes", sr_url))
         if url and str(url).startswith("https://")]
-    for arm, icons in ((True, True), (False, True), (False, False)):
+    for arm, icons in (((True, True), (False, True), (False, False)) if prefer_v2 else ()):
         blocks = groups(rows, guild, arm, icons)
         if len("\n\n".join([head] + blocks)) <= 3900:
             view = discord.ui.LayoutView(timeout=None)
@@ -227,7 +283,7 @@ def payload(event, raid_id, rows, guild=None):
                 parts.extend([discord.ui.Separator(), buttons])
             view.add_item(discord.ui.Container(*parts, accent_color=ACCENT))
             return {"view": view}
-    embed = discord.Embed(title=f"{title} | Loot", description=date, colour=ACCENT)
+    embed = discord.Embed(title=f"{title} | Loot", description=date + "\n*" + phrase + "*", colour=ACCENT)
     embed.set_footer(text=marker)
     for block in groups(rows, guild, False, False):
         label, _, body = block.partition("\n")
@@ -245,7 +301,7 @@ def payload(event, raid_id, rows, guild=None):
     result = {"embed": embed, **({"view": view} if links else {})}
     if len(embed) > 6000 or len(embed.fields) > 25 or any(len(f.value) > 1024 for f in embed.fields):
         embed.clear_fields()
-        embed.description = date + "\nFull boss-grouped loot list attached (Discord size limit)."
+        embed.description = date + "\n*" + phrase + "*\nFull boss-grouped loot list attached (Discord size limit)."
         plain = "\n\n".join(groups(rows, guild, False, False, False))
         result["file"] = discord.File(io.BytesIO(plain.encode("utf-8")), filename=f"raid-{raid_id}-loot.txt")
     return result
@@ -279,6 +335,64 @@ def remember(path, raid_id, message_id):
     with closing(sqlite3.connect(path, timeout=20)) as con, con:
         _schema(con)
         con.execute("UPDATE raid_loot_posts SET message_id=? WHERE raid_id=?", (str(message_id), raid_id))
+
+
+def corrected_rows(rows, raw):
+    """Filter stored enriched rows using the original export, not display text."""
+    if not raw.strip().lstrip("\ufeff").startswith("["):
+        return rows
+    kept = {row["id"] for row in parse(raw)}
+    stored = {row["id"] for row in rows}
+    # A mismatch in saved metadata is not a license to rewrite the post.
+    if not kept.issubset(stored):
+        raise ValueError("Saved loot does not match original Gargul export.")
+    return [row for row in rows if row["id"] in kept]
+
+
+def published_raids(path):
+    with closing(sqlite3.connect(path, timeout=20)) as con, con:
+        _schema(con)
+        return [row[0] for row in con.execute(
+            "SELECT raid_id FROM raid_loot_posts WHERE message_id IS NOT NULL")]
+
+
+def save_corrected(path, raid_id, rows, message_id):
+    with closing(sqlite3.connect(path, timeout=20)) as con, con:
+        _schema(con)
+        con.execute("UPDATE raid_loot_posts SET awards_json=? WHERE raid_id=? AND message_id=?",
+                    (json.dumps(rows, ensure_ascii=False), raid_id, str(message_id)))
+
+
+async def refresh(bot, path, event, raid_id, guild_id, *, force=False):
+    """Edit the original bot-owned loot message; never send a replacement."""
+    if not event or not event.get("archived_at"):
+        raise ValueError("Choose a completed raid.")
+    saved = load(path, raid_id)
+    if not saved or not saved[2]:
+        raise ValueError("No published loot board for this raid.")
+    rows, raw, message_id = saved
+    corrected = corrected_rows(rows, raw)
+    removed = len(rows) - len(corrected)
+    link = f"https://discord.com/channels/{guild_id}/{CHANNEL_ID}/{message_id}"
+    if not removed and not force:
+        return link, 0
+    channel = bot.get_channel(CHANNEL_ID) or await bot.fetch_channel(CHANNEL_ID)
+    if getattr(getattr(channel, "guild", None), "id", None) != guild_id:
+        raise ValueError("Loot channel does not belong to the configured guild.")
+    message = await channel.fetch_message(int(message_id))
+    if message.author.id != bot.user.id:
+        raise ValueError("Stored loot message is not owned by Ogre.")
+    is_v2 = bool(message.flags.is_components_v2)
+    result = payload(event, raid_id, corrected, channel.guild, prefer_v2=is_v2)
+    if is_v2 and "embed" in result:
+        raise ValueError("Cannot safely change a V2 loot board into V1.")
+    file = result.pop("file", None)
+    if not is_v2:
+        result["attachments"] = [file] if file else []
+        result.setdefault("view", None)
+    await message.edit(**result, allowed_mentions=discord.AllowedMentions.none())
+    save_corrected(path, raid_id, corrected, message_id)
+    return link, removed
 
 
 async def publish(bot, path, event, raid_id, guild_id):
