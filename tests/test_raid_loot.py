@@ -1,4 +1,5 @@
 """Regression coverage for Gargul loot imports."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +48,37 @@ class LootTests(unittest.IsolatedAsyncioTestCase):
             loot.remember(path, 1, 456)
             loot.stage(path, 1, [], "")
             self.assertEqual(loot.load(path, 1), (rows, RAW, "456"))
+
+    async def test_json_winner_reroll_sr_de_and_exact_name(self):
+        award = {"checksum":"123456789012345678901", "itemID":279041,
+                 "awardedTo":"Noxxy Lightblessed", "itemLink":"[Corrupted Boots of the Sentinel]",
+                 "winnerClass":2, "winningRollType":"MS", "SR":True, "softresID":"QeZ4BYEb",
+                 "timestamp":50, "Rolls":[
+                     {"player":"Noxxy Lightblessed","amount":7,"time":10,"classification":"MS"},
+                     {"player":"Another","amount":99,"time":20,"classification":"MS"},
+                     {"player":"Noxxy Lightblessed","amount":91,"time":30,"classification":"MS"},
+                     {"player":"Noxxy Lightblessed","amount":100,"time":40,"classification":"OS"}]}
+        de = {**award, "checksum":"2", "awardedTo":"|de|", "Rolls":[]}
+        raw = json.dumps([award, award, de])
+        rows = loot.parse(raw)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["roll"], "91")
+        self.assertEqual(rows[0]["class_name"], "Paladin")
+        self.assertEqual(rows[1]["character"], "_disenchanted")
+        with patch.object(loot.items, "catalog", return_value={}):
+            rows = loot.enrich("unused", rows)
+        text = "\n".join(loot.groups(rows, armory_links=False, icons=False))
+        self.assertIn("Noxxy Lightblessed (SR · 91)", text)
+        self.assertIn("Disenchanted", text)
+        panel = loot.payload({"title":"Hyjal"}, 1, rows)["view"]
+        buttons = [c for c in panel.walk_children() if getattr(c, "label", None) == "SoftRes"]
+        self.assertEqual(buttons[0].url, "https://softres.it/raid/QeZ4BYEb")
+
+    async def test_complete_modal_supports_file_upload(self):
+        import discord
+        from cogs import raid_signup
+        self.assertIsInstance(raid_signup.RaidCompleteModal.loot_file.component,
+                              discord.ui.FileUpload)
 
     async def test_unarchived_raid_never_publishes(self):
         with self.assertRaises(ValueError):

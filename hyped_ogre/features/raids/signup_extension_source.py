@@ -1494,10 +1494,12 @@ async def refresh_management_poster(cog, owner_id, message, draft):
 class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
     wcl = discord.ui.TextInput(label="Warcraft Logs URL (optional)", required=False,
                                max_length=500)
-    loot = discord.ui.TextInput(label="Gargul CSV export (optional)", required=False,
+    loot = discord.ui.TextInput(label="Gargul CSV / short JSON (optional)", required=False,
                                 max_length=4000, style=discord.TextStyle.paragraph)
     notes = discord.ui.TextInput(label="Raid notes (optional)", required=False,
                                  max_length=600, style=discord.TextStyle.paragraph)
+    loot_file = discord.ui.Label(text="Gargul JSON or CSV file (optional)",
+                                component=discord.ui.FileUpload(required=False, min_values=0, max_values=1))
     def __init__(self, cog, raid_id, *,
                  poster_owner_id=None, poster_message=None, poster_draft=None):
         super().__init__()
@@ -1526,21 +1528,35 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             return
         notes = str(self.notes).strip()
         loot = str(self.loot).strip()
+        files = self.loot_file.component.values or []
+        if loot and files:
+            await interaction.response.send_message("Paste an export or attach a file, not both.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if files:
+            try:
+                if files[0].size > raid_loot.MAX_CSV:
+                    raise ValueError("Gargul export must be under 100 KB.")
+                loot = (await files[0].read()).decode("utf-8-sig").strip()
+                if not loot or len(loot) > raid_loot.MAX_CSV:
+                    raise ValueError("Gargul export is empty or too large.")
+            except (ValueError, UnicodeError, discord.HTTPException) as exc:
+                await interaction.followup.send(f"Could not read loot file: {exc}", ephemeral=True)
+                return
         combined = notes
         try:
             candidates = await asyncio.to_thread(raid_sheets_v3.attendance_candidates,
                                                  RAID_DB, self.raid_id)
         except Exception as exc:
-            await interaction.response.send_message(f"Roster check failed: {exc}", ephemeral=True)
+            await interaction.followup.send(f"Roster check failed: {exc}", ephemeral=True)
             return
         loot_rows = None
         if loot:
             try:
                 parsed = raid_loot.parse(loot)
             except ValueError as exc:
-                await interaction.response.send_message(str(exc), ephemeral=True)
+                await interaction.followup.send(str(exc), ephemeral=True)
                 return
-            await interaction.response.defer(ephemeral=True)
             try:
                 loot_rows = await asyncio.to_thread(raid_loot.enrich, RAID_DB, parsed)
                 preview_event = dict(event, wcl_url=url or event.get("wcl_url"))
@@ -1551,8 +1567,7 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
                 LOGGER.exception("Loot preview failed")
                 await interaction.followup.send("Loot preview failed; raid remains open.", ephemeral=True)
                 return
-        send = interaction.followup.send if loot else interaction.response.send_message
-        await send(
+        await interaction.followup.send(
             f"**Complete Raid #{self.raid_id}?**\n"
             f"Selected and bench players: **{len(candidates)}**. "
             "Pending attendance will become Attended; existing no-shows, late "
@@ -2681,14 +2696,14 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             return
         await self.post_panel(interaction, event)
 
-    @app_commands.command(name="lootpreview", description="Preview a Gargul CSV without changing the raid")
+    @app_commands.command(name="lootpreview", description="Preview a Gargul JSON or CSV without changing the raid")
     async def lootpreview(self, interaction: discord.Interaction, number: int, export: discord.Attachment):
         if not self.allowed(interaction):
             await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
             return
         event = read_raid(RAID_DB, number)
         if not event or export.size > raid_loot.MAX_CSV:
-            await interaction.response.send_message("Choose a raid and a CSV under 100 KB.", ephemeral=True)
+            await interaction.response.send_message("Choose a raid and a JSON or CSV under 100 KB.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         try:
