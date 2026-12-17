@@ -46,6 +46,8 @@ async def create_export(bot: Any, path: str | None = None) -> dict:
     if guild is None or role is None or role_id == GUILD_ID:
         raise RankExportError("The configured Forever Discord role is unavailable in Hyped.")
     characters = await asyncio.to_thread(registered_characters, path or raid.RAID_DB)
+    from hyped_ogre.features.raids import raider_rank
+    ids, credit = await asyncio.to_thread(raider_rank.read, path or raid.RAID_DB)
     started = int(time.time())
     gate = asyncio.Semaphore(4)
 
@@ -67,7 +69,9 @@ async def create_export(bot: Any, path: str | None = None) -> dict:
     members = []
     for row in characters:
         present, eligible = membership[int(row["discord_id"])]
-        members.append({"character": row["name"], "characterId": row["character_id"],
+        state, count, total = raider_rank.assessment(ids, credit, row["discord_id"])
+        members.append({"raiderStatus": state, "raiderCount": count, "raiderTotal": total,
+                        "character": row["name"], "characterId": row["character_id"],
                         "discordId": str(row["discord_id"]), "isMain": bool(row["is_main"]),
                         "memberPresent": present, "eligible": eligible})
     return {"format": "HGT_DISCORD_RANKS", "version": 1, "guild": "Hyped",
@@ -85,7 +89,8 @@ def member_export_text(snapshot: dict) -> str:
     members = snapshot.get("members")
     if not isinstance(members, list) or not 1 <= len(members) <= 1000:
         raise RankExportError("Export requires 1 to 1000 registered characters.")
-    lines = [f"HGT|3|MEMBERS|Hyped|{stamp}"]
+    version = 4 if all("raiderStatus" in row for row in members) else 3
+    lines = [f"HGT|{version}|MEMBERS|Hyped|{stamp}"]
     seen = set()
     groups = {}
     for row in members:
@@ -104,7 +109,16 @@ def member_export_text(snapshot: dict) -> str:
         membership = "left" if not row["memberPresent"] else "forever" if row["eligible"] else "no_role"
         owner = row.get("discordId", name)
         group = groups.setdefault(owner, f"G{len(groups)+1}")
-        lines.append(f"CHAR|{name}|{main}|{membership}|unknown|{group}")
+        plus = "unknown"
+        if version == 4:
+            state, count, total = (row.get(k) for k in ("raiderStatus", "raiderCount", "raiderTotal"))
+            if (state not in ("unknown", "eligible", "grace", "demote")
+                    or type(count) is not int or type(total) is not int or not 0 <= count <= total <= 4
+                    or (state == "unknown") != (total < 3)
+                    or (state == "eligible") != (count >= 3)):
+                raise RankExportError("Invalid Hyjal eligibility facts.")
+            plus = f"{state}:{count}/{total}"
+        lines.append(f"CHAR|{name}|{main}|{membership}|{plus}|{group}")
     lines.append("END")
     text = "\n".join(lines)
     if len(text.encode("utf-8")) > 32768:
@@ -141,7 +155,7 @@ class GuildRankSync(commands.Cog):
                 await interaction.followup.send(
                     "Open the attached text file and copy all its contents into /hyped import. "
                     "Preview, Accept Import, then open Discord Members. View valid for 24 hours; prepare promotions within 15 minutes. "
-                    "Choose the target rank and whether to include alts in the addon, then Prepare rank sync. Confirm each promotion in Rank Review. Regular+ is not assessed." + inline,
+                    "Choose the target rank and whether to include alts in the addon, then Prepare rank sync. Confirm each promotion in Rank Review. Hyjal eligibility and grace are included; each proposed rank change requires review." + inline,
                     file=discord.File(io.BytesIO(text.encode("utf-8")), filename="hyped-members.txt"),
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except (RankExportError, sqlite3.Error) as exc:
