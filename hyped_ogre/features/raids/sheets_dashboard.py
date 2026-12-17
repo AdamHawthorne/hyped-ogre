@@ -1169,8 +1169,9 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
     attendance_map = {(str(row[0]), str(row[2])): (i + 6, row)
                       for i, row in enumerate(old_attendance[1:])
                       if len(row) > 2 and str(row[0]).isdigit() and str(row[2]).isdigit()}
-    window, attended = rolling_attendance(raids, old_attendance[1:])
-    migrating_counts = not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Season 1 · last 4 raids"
+    from hyped_ogre.features.raids import raider_rank
+    window, attended = raider_rank.read(db_path)
+    migrating_counts = not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Season 1 · Hyjal rank"
     roster_next = len(old_roster) + 5
     attendance_next = len(old_attendance) + 5
     raw_updates = []
@@ -1195,7 +1196,7 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
         values = [cid, did, name, character["name"], character["class_name"],
                   character["spec"], character["role"],
                   "Main" if character["is_main"] else "Alt",
-                  f"{len(attended.get(did, set()))}/{len(window)} · " + ("Eligible" if len(attended.get(did, set())) >= 3 else "Not eligible"), gear_date, ratio, *counts,
+                  raider_rank.label(window, attended, did), gear_date, ratio, *counts,
                   old[14] if len(old) > 14 else ""]
         # Formulas recalculate in Sheets; avoid rewriting unchanged profiles.
         if migrating_counts or not previous or old[:10] != [str(v) for v in values[:10]]:
@@ -1220,7 +1221,7 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
                 f"{raid_sheets.API}/{raid_sheets.SPREADSHEET_ID}/values:batchUpdate",
                 json={"valueInputOption": mode, "data": updates})
     if migrating_counts:
-        _permanent_write_cell(session, "Forever Roster", "I5", "Season 1 · last 4 raids")
+        _permanent_write_cell(session, "Forever Roster", "I5", "Season 1 · Hyjal rank")
     for raid_id, players in raid_rosters.items():
         event = raids.get(raid_id)
         if not event or not (event.get("roster_published") or event.get("archived_at")):
