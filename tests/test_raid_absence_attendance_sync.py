@@ -38,14 +38,14 @@ class AbsenceAttendanceTests(unittest.TestCase):
         row[9], row[16], row[17] = ("Not selected" if absent else "Selected"), "42", str(self.cid)
         return row
 
-    def permanent(self, player, existing=None):
+    def permanent(self, player, existing=None, *, header="Season 1 · Hyjal rank"):
         attendance = [list(sheets.COLUMNS[:15])]
         if existing is not None:
             row = [""] * 15
             row[0], row[2], row[4], row[9] = "1", "42", str(self.cid), existing
             attendance.append(row)
         roster_header = [""] * 15
-        roster_header[8] = "Season 1 · last 4 raids"
+        roster_header[8] = header
         with patch.object(sheets.raid_sheets, "_raid_snapshot",
                           return_value=([], {1: self.event}, [], [], [])), \
              patch.object(sheets, "_permanent_read",
@@ -63,6 +63,14 @@ class AbsenceAttendanceTests(unittest.TestCase):
         self.assertEqual(args[3][9], "Absent")
         self.assertEqual(args[3][4], str(self.cid))
         self.assertEqual(cells, [])
+
+    def test_legacy_rank_header_migrates_without_overwriting_attendance(self):
+        writes, cells = self.permanent(self.player_row(absent=True),
+                                       existing="Attended",
+                                       header="Season 1 · last 4 raids")
+        self.assertEqual(writes, [])
+        self.assertEqual([call.args[1:] for call in cells],
+                         [("Forever Roster", "I5", "Season 1 · Hyjal rank")])
 
     def test_new_selected_defaults_to_pending(self):
         writes, _ = self.permanent(self.player_row(absent=False))
