@@ -382,7 +382,7 @@ async def refresh(bot, path, event, raid_id, guild_id, *, force=False):
     message = await channel.fetch_message(int(message_id))
     if message.author.id != bot.user.id:
         raise ValueError("Stored loot message is not owned by Ogre.")
-    is_v2 = bool(message.flags.is_components_v2)
+    is_v2 = bool(message.flags.components_v2)
     result = payload(event, raid_id, corrected, channel.guild, prefer_v2=is_v2)
     if is_v2 and "embed" in result:
         raise ValueError("Cannot safely change a V2 loot board into V1.")

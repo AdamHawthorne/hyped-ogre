@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import discord
 from hyped_ogre.features.raids import loot
 
 HEADER = "dateTime,character,itemID,offspec,id\n"
@@ -116,7 +117,7 @@ class LootTests(unittest.IsolatedAsyncioTestCase):
             loot.stage(path, 1, rows, raw)
             loot.remember(path, 1, 456)
             message = SimpleNamespace(author=SimpleNamespace(id=99),
-                                      flags=SimpleNamespace(is_components_v2=True), edit=AsyncMock())
+                                      flags=discord.MessageFlags(components_v2=True), edit=AsyncMock())
             channel = SimpleNamespace(guild=SimpleNamespace(id=77, emojis=[]),
                                       fetch_message=AsyncMock(return_value=message), send=AsyncMock())
             bot = SimpleNamespace(user=SimpleNamespace(id=99), get_channel=lambda _: channel)
@@ -130,6 +131,27 @@ class LootTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await loot.refresh(bot, path, event, 1, 77))[1], 0)
             message.edit.assert_awaited_once()
 
+    async def test_refresh_existing_v1_uses_real_message_flags(self):
+        base, repeat = self.duplicate_fixture()
+        raw = json.dumps([base, repeat])
+        with patch.object(loot.items, "catalog", return_value={}):
+            rows = loot.enrich("unused", loot.parse(json.dumps([base])))
+        rows.append({**rows[0], "id":"2", "item_guid":""})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            loot.stage(path, 1, rows, raw)
+            loot.remember(path, 1, 456)
+            message = SimpleNamespace(author=SimpleNamespace(id=99),
+                                      flags=discord.MessageFlags(), edit=AsyncMock())
+            channel = SimpleNamespace(guild=SimpleNamespace(id=77, emojis=[]),
+                                      fetch_message=AsyncMock(return_value=message), send=AsyncMock())
+            bot = SimpleNamespace(user=SimpleNamespace(id=99), get_channel=lambda _: channel)
+            link, removed = await loot.refresh(bot, path, {"archived_at":"done"}, 1, 77)
+            self.assertEqual(removed, 1)
+            self.assertTrue(link.endswith("/456"))
+            self.assertIn("embed", message.edit.await_args.kwargs)
+            channel.send.assert_not_awaited()
+
     async def test_refresh_failure_keeps_original_storage(self):
         base, repeat = self.duplicate_fixture()
         raw = json.dumps([base, repeat])
@@ -141,7 +163,7 @@ class LootTests(unittest.IsolatedAsyncioTestCase):
             loot.stage(path, 1, rows, raw)
             loot.remember(path, 1, 456)
             message = SimpleNamespace(author=SimpleNamespace(id=99),
-                                      flags=SimpleNamespace(is_components_v2=True),
+                                      flags=discord.MessageFlags(components_v2=True),
                                       edit=AsyncMock(side_effect=RuntimeError("offline")))
             channel = SimpleNamespace(guild=SimpleNamespace(id=77, emojis=[]),
                                       fetch_message=AsyncMock(return_value=message))
