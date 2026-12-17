@@ -9,6 +9,7 @@ from contextlib import closing
 
 import discord
 from hyped_ogre.features.characters import armory, items
+from hyped_ogre.core.emojis import markup
 
 CHANNEL_ID = 1582922705311760504
 ACCENT = 0xA335EE
@@ -56,9 +57,68 @@ NAME_BOSS = {n.casefold(): b for b, names in EXTRA.items() for n in names.split(
 REQUIRED = {"datetime", "character", "itemid", "offspec", "id"}
 
 
+CLASS_NAMES = {1:"Warrior", 2:"Paladin", 3:"Hunter", 4:"Rogue",
+               5:"Priest", 7:"Shaman", 8:"Mage", 9:"Warlock", 11:"Druid"}
+
+
+def parse_json(raw):
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid Gargul JSON.") from exc
+    if not isinstance(data, list) or not data:
+        raise ValueError("Expected a non-empty Gargul JSON award array.")
+    result = {}
+    for entry in data:
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid Gargul JSON award.")
+        award, item, char = entry.get("checksum"), entry.get("itemID"), entry.get("awardedTo")
+        if (not isinstance(award, str) or not re.fullmatch(r"\d{1,40}", award)
+                or type(item) is not int or not 0 < item < 1_000_000_000
+                or not isinstance(char, str) or not char.strip() or len(char) > 80):
+            raise ValueError("Invalid Gargul JSON award fields.")
+        char = char.strip()
+        if char.casefold() in ("|de|", "_disenchanted"):
+            char = "_disenchanted"
+        classification = entry.get("winningRollType")
+        offspec = entry.get("OS") is True or classification == "OS"
+        rolls = entry.get("Rolls", [])
+        if not isinstance(rolls, list):
+            raise ValueError("Invalid Gargul roll history.")
+        # The actual awarded recipient and winning classification are authoritative.
+        # A reroll can retain older rolls: choose the latest matching valid roll.
+        matching = [r for r in rolls if isinstance(r, dict)
+                    and isinstance(r.get("player"), str)
+                    and r["player"].strip().casefold() == char.casefold()
+                    and (not classification or r.get("classification") == classification)
+                    and type(r.get("amount")) is int and 0 <= r["amount"] <= 1_000_000
+                    and type(r.get("time")) is int
+                    and (type(entry.get("timestamp")) is not int or r["time"] <= entry["timestamp"])]
+        winner = max(enumerate(matching), key=lambda pair: (pair[1]["time"], pair[0]))[1] if matching else {}
+        name = entry.get("itemLink")
+        name = name[1:-1] if isinstance(name, str) and name.startswith("[") and name.endswith("]") else ""
+        if len(name) > 120 or "|" in name:
+            name = ""
+        softres = entry.get("softresID")
+        softres = softres if isinstance(softres, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", softres) else ""
+        klass = entry.get("winnerClass")
+        rec = dict(id=award, item_id=item, character=char, offspec=offspec,
+                   roll=str(winner["amount"]) if winner and char != "_disenchanted" else "",
+                   boss="", name=name, sr=entry.get("SR") is True,
+                   class_name=CLASS_NAMES.get(klass, "") if type(klass) is int else "",
+                   softres_id=softres, received=entry.get("received") is True,
+                   item_guid=entry.get("itemGUID") if isinstance(entry.get("itemGUID"), str) else "")
+        if award in result and result[award] != rec:
+            raise ValueError("Conflicting duplicate Gargul award ID.")
+        result[award] = rec
+    return list(result.values())
+
+
 def parse(raw):
     if not raw or len(raw) > MAX_CSV:
         raise ValueError("Gargul CSV is empty or too large.")
+    if raw.strip().lstrip("\ufeff").startswith("["):
+        return parse_json(raw.strip().lstrip("\ufeff"))
     reader = csv.DictReader(io.StringIO(raw.strip().lstrip("\ufeff")), strict=True)
     headers = [h.strip().casefold() for h in (reader.fieldnames or [])]
     if not REQUIRED.issubset(headers) or len(headers) != len(set(headers)):
@@ -94,7 +154,7 @@ def enrich(path, rows):
     for row in rows:
         rec = dict(row)
         known = HYJAL.get(rec["item_id"])
-        name = items.lookup(catalog, rec["item_id"]).get("name") or (
+        name = rec.get("name") or items.lookup(catalog, rec["item_id"]).get("name") or (
             known[1] if known else "Item %s" % rec["item_id"])
         rec["name"] = name
         rec["boss"] = rec["boss"] or (known[0] if known else NAME_BOSS.get(
@@ -123,10 +183,19 @@ def groups(rows, guild=None, armory_links=True, icons=True, item_links=True):
             url = armory.public_url(char) if armory_links else None
             if url:
                 winner = f"[{winner}]({url})"
+            if icons and row.get("class_name"):
+                klass_icon = markup(row["class_name"])
+                if klass_icon:
+                    winner = klass_icon + " " + winner
+            tags = []
+            if row.get("sr"):
+                tags.append("SR")
             if row["offspec"]:
-                winner += " (OS)"
+                tags.append("OS")
             if row["roll"]:
-                winner += " (%s)" % row["roll"]
+                tags.append(row["roll"])
+            if tags:
+                winner += " (" + " · ".join(tags) + ")"
         by_boss[row["boss"]].append(f"{icon + ' ' if icon else ''}{item} · {winner}")
     return [f"**{safe(boss)}**\n" + "\n".join(lines) for boss, lines in by_boss.items()]
 
@@ -136,8 +205,10 @@ def payload(event, raid_id, rows, guild=None):
     date = str(event.get("raid_at") or "")[:10]
     marker = f"Raid #{raid_id}"
     head = f"## {title} | Loot\n-# {date} · {marker}"
+    ids = {r["softres_id"] for r in rows if r.get("softres_id")}
+    sr_url = event.get("softres_url") or ("https://softres.it/raid/" + next(iter(ids)) if len(ids) == 1 else None)
     links = [(label, url) for label, url in (
-        ("Warcraft Logs", event.get("wcl_url")), ("SoftRes", event.get("softres_url")))
+        ("Warcraft Logs", event.get("wcl_url")), ("SoftRes", sr_url))
         if url and str(url).startswith("https://")]
     for arm, icons in ((True, True), (False, True), (False, False)):
         blocks = groups(rows, guild, arm, icons)
