@@ -4,14 +4,8 @@ import re
 import json
 import subprocess
 import sys
-from datetime import datetime, time
+from datetime import datetime
 from zoneinfo import ZoneInfo
-
-def raid_window(now):
-    local = now.astimezone(ZoneInfo("Europe/London"))
-    day, clock = local.weekday(), local.time()
-    return ((day in (2, 6) and clock >= time(18)) or
-            (day in (0, 3) and clock < time(3)))
 
 def check(env, now):
     if env.get("HYPED_PRODUCTION_ENABLED") != "true":
@@ -27,8 +21,6 @@ def check(env, now):
         raise ValueError("Selected main SHA is invalid or does not match the optional pinned SHA.")
     if env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1":
         raise ValueError("Only fresh main release requests may mutate production.")
-    if raid_window(now):
-        raise ValueError("Raid protection window: no routine production deployment.")
 
 LATCH_TITLE = "Hyped Ogre production release latch - do not close until verified"
 

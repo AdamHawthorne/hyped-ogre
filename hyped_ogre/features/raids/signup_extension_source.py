@@ -20,6 +20,7 @@ from cogs.raid_poster import RaidPosterView
 from hyped_ogre.features.raids.signup_schema import ensure_signup_schema_on_connection
 from hyped_ogre.features.characters import queries as character_queries
 from hyped_ogre.features.characters import mutations as character_mutations
+from hyped_ogre.features.raids import loot as raid_loot
 from hyped_ogre.features.raids import signup_queries
 from hyped_ogre.features.raids import signup_mutations
 from hyped_ogre.features.raids.leaders import set_group_leader, GROUPS
@@ -1493,8 +1494,8 @@ async def refresh_management_poster(cog, owner_id, message, draft):
 class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
     wcl = discord.ui.TextInput(label="Warcraft Logs URL (optional)", required=False,
                                max_length=500)
-    loot = discord.ui.TextInput(label="Loot log / link (optional)", required=False,
-                                max_length=800, style=discord.TextStyle.paragraph)
+    loot = discord.ui.TextInput(label="Gargul CSV export (optional)", required=False,
+                                max_length=4000, style=discord.TextStyle.paragraph)
     notes = discord.ui.TextInput(label="Raid notes (optional)", required=False,
                                  max_length=600, style=discord.TextStyle.paragraph)
     def __init__(self, cog, raid_id, *,
@@ -1525,14 +1526,33 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             return
         notes = str(self.notes).strip()
         loot = str(self.loot).strip()
-        combined = notes + ("\nLoot: " + loot if loot else "")
+        combined = notes
         try:
             candidates = await asyncio.to_thread(raid_sheets_v3.attendance_candidates,
                                                  RAID_DB, self.raid_id)
         except Exception as exc:
             await interaction.response.send_message(f"Roster check failed: {exc}", ephemeral=True)
             return
-        await interaction.response.send_message(
+        loot_rows = None
+        if loot:
+            try:
+                parsed = raid_loot.parse(loot)
+            except ValueError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True)
+            try:
+                loot_rows = await asyncio.to_thread(raid_loot.enrich, RAID_DB, parsed)
+                preview_event = dict(event, wcl_url=url or event.get("wcl_url"))
+                await interaction.followup.send(**raid_loot.payload(
+                    preview_event, self.raid_id, loot_rows, interaction.guild),
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                LOGGER.exception("Loot preview failed")
+                await interaction.followup.send("Loot preview failed; raid remains open.", ephemeral=True)
+                return
+        send = interaction.followup.send if loot else interaction.response.send_message
+        await send(
             f"**Complete Raid #{self.raid_id}?**\n"
             f"Selected and bench players: **{len(candidates)}**. "
             "Pending attendance will become Attended; existing no-shows, late "
@@ -1541,7 +1561,7 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             f"WCL: {url or 'Not provided'}\n"
             f"Loot: {'Provided' if loot else 'Not provided'}",
             view=RaidCompletionConfirm(
-                self.cog, self.raid_id, url, combined,
+                self.cog, self.raid_id, url, combined, loot_rows=loot_rows, loot_raw=loot,
                 poster_owner_id=self.poster_owner_id,
                 poster_message=self.poster_message,
                 poster_draft=self.poster_draft,
@@ -1550,10 +1570,11 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
 
 
 class RaidCompletionConfirm(discord.ui.View):
-    def __init__(self, cog, raid_id, url, notes, *,
+    def __init__(self, cog, raid_id, url, notes, *, loot_rows=None, loot_raw="",
                  poster_owner_id=None, poster_message=None, poster_draft=None):
         super().__init__(timeout=180)
         self.cog, self.raid_id, self.url, self.notes = cog, raid_id, url, notes
+        self.loot_rows, self.loot_raw = loot_rows, loot_raw
         self.poster_owner_id, self.poster_message = poster_owner_id, poster_message
         self.poster_draft = poster_draft
 
@@ -1573,6 +1594,12 @@ class RaidCompletionConfirm(discord.ui.View):
             # Prevent the minute-by-minute Sheets worker from racing
             # attendance completion or the archive transition.
             async with self.cog._sync_lock:
+                if self.loot_rows:
+                    current = read_raid(RAID_DB, self.raid_id)
+                    if not current or current.get("archived_at"):
+                        raise ValueError("Raid already completed; use /raid lootretry.")
+                    await asyncio.to_thread(raid_loot.stage, RAID_DB, self.raid_id,
+                                            self.loot_rows, self.loot_raw)
                 count = await asyncio.to_thread(raid_sheets_v3.attendance_complete,
                                                 RAID_DB, self.raid_id)
                 raid_status(RAID_DB, self.raid_id, "archive",
@@ -1597,6 +1624,16 @@ class RaidCompletionConfirm(discord.ui.View):
         # The raid is now archived locally, regardless of downstream Sheets,
         # Discord acknowledgement or public-panel update failures.
         post_errors = []
+        loot_detail = ""
+        if self.loot_rows:
+            try:
+                async with self.cog._loot_lock:
+                    link = await raid_loot.publish(self.cog.bot, RAID_DB,
+                        read_raid(RAID_DB, self.raid_id), self.raid_id, GUILD_ID)
+                loot_detail = f" Loot: {link}"
+            except Exception:
+                LOGGER.exception("Loot posting failed; export retained")
+                loot_detail = " Loot saved; posting failed. Use /raid lootretry."
         try:
             await self.cog.cleanup_completed_announcement(self.raid_id)
         except Exception as exc:
@@ -1632,7 +1669,7 @@ class RaidCompletionConfirm(discord.ui.View):
                   if post_errors else " Attendance and WCL saved.")
         await interaction.followup.send(
             f"Raid #{self.raid_id} completed and archived. "
-            f"{count} selected/bench players recorded." + detail, ephemeral=True)
+            f"{count} selected/bench players recorded." + detail + loot_detail, ephemeral=True)
         # Send the completion acknowledgement before deleting any channel.
         # The independent maintenance task retries if Discord is unavailable.
         try:
@@ -1791,6 +1828,7 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         self._sync_lock = asyncio.Lock()
         self._ack_lock = asyncio.Lock()
         self._channel_lock = asyncio.Lock()
+        self._loot_lock = asyncio.Lock()
         self._channel_task = None
 
     def allowed(self, interaction):
@@ -2642,6 +2680,38 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             )
             return
         await self.post_panel(interaction, event)
+
+    @app_commands.command(name="lootpreview", description="Preview a Gargul CSV without changing the raid")
+    async def lootpreview(self, interaction: discord.Interaction, number: int, export: discord.Attachment):
+        if not self.allowed(interaction):
+            await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
+            return
+        event = read_raid(RAID_DB, number)
+        if not event or export.size > raid_loot.MAX_CSV:
+            await interaction.response.send_message("Choose a raid and a CSV under 100 KB.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            raw = (await export.read()).decode("utf-8-sig")
+            rows = await asyncio.to_thread(raid_loot.enrich, RAID_DB, raid_loot.parse(raw))
+            await interaction.followup.send(**raid_loot.payload(event, number, rows, interaction.guild),
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except (ValueError, UnicodeError, discord.HTTPException) as exc:
+            await interaction.followup.send(f"Preview failed: {exc}", ephemeral=True)
+
+    @app_commands.command(name="lootretry", description="Retry publishing saved loot for a completed raid")
+    async def lootretry(self, interaction: discord.Interaction, number: int):
+        if not self.allowed(interaction):
+            await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            async with self._loot_lock:
+                link = await raid_loot.publish(self.bot, RAID_DB, read_raid(RAID_DB, number), number, GUILD_ID)
+            await interaction.followup.send(f"Loot: {link}", ephemeral=True)
+        except Exception:
+            LOGGER.exception("Loot retry failed")
+            await interaction.followup.send("Could not publish saved loot. Check raid status and channel permissions.", ephemeral=True)
 
     @app_commands.command(name="migratechannel", description="Move an existing raid into its own channel")
     @app_commands.describe(number="Existing raid number to move")

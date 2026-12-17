@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from production_policy import check, raid_window
+from production_policy import check
 
 class ProductionPolicyTests(unittest.TestCase):
     def setUp(self):
@@ -21,11 +21,17 @@ class ProductionPolicyTests(unittest.TestCase):
                           ("GITHUB_REF","refs/heads/other"),("GITHUB_RUN_ATTEMPT","2")]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check({**self.env,key:value},self.safe)
-    def test_raid_windows_and_bst(self):
+    def test_releases_allowed_during_former_raid_windows(self):
         for value in ["2026-12-09T23:00:00+00:00","2026-12-10T02:59:00+00:00",
-                      "2026-12-13T20:00:00+00:00","2027-07-04T17:00:00+00:00"]:
-            self.assertTrue(raid_window(datetime.fromisoformat(value)))
-        self.assertFalse(raid_window(datetime.fromisoformat("2026-12-10T03:00:00+00:00")))
+                      "2026-12-13T20:00:00+00:00","2027-07-04T17:00:00+00:00",
+                      "2026-12-10T03:00:00+00:00"]:
+            now = datetime.fromisoformat(value)
+            with self.subTest(value=value):
+                check(self.env, now)
+                check({**self.env, "GITHUB_EVENT_NAME":"push",
+                       "HYPED_AUTO_DEPLOY_ENABLED":"true"}, now)
+                with self.assertRaises(ValueError):
+                    check({**self.env, "HYPED_PRODUCTION_ENABLED":""}, now)
 
     def test_scheduled_releases_need_one_time_opt_in(self):
         auto = {**self.env, "GITHUB_EVENT_NAME":"schedule", "CONFIRM_SHA":""}

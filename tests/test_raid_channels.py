@@ -83,10 +83,18 @@ class RaidChannelTests(unittest.IsolatedAsyncioTestCase):
         with schedule.database(self.path) as db:
             db.execute("UPDATE raids SET dedicated_channel_id=201 WHERE raid_id=1")
             db.execute("UPDATE raids SET dedicated_channel_id=202 WHERE raid_id=2")
-        with patch.object(channels.discord, "TextChannel", Text), patch.object(channels.discord, "CategoryChannel", Category):
+        # Both raids are upcoming at this fixed reference time, independent of CI date.
+        with patch.object(channels.discord, "TextChannel", Text), patch.object(channels.discord, "CategoryChannel", Category), patch.object(channels, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 15, tzinfo=timezone.utc)
             await channels.order_channels(guild, self.path)
         self.assertEqual(guild._state.http.bulk_channel_update.await_args.args[1],
                          [{"id":201,"position":0},{"id":202,"position":1},{"id":203,"position":2}])
+
+    def test_upcoming_raid_precedes_uncompleted_past_raid(self):
+        events = [{**e, "dedicated_channel_id": e["raid_id"] + 200}
+                  for e in channels.all_events(self.path)]
+        now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+        self.assertEqual([e["raid_id"] for e in channels.ordered_events(events, now)], [2, 1])
 
     async def test_reuse_marked_channel_instead_of_duplicate(self):
         guild = SimpleNamespace(id=77, create_text_channel=AsyncMock())
