@@ -793,16 +793,33 @@ def raid_panel_when(value, end_at=None):
         f" - {format_discord_date(end.isoformat(), style='t', with_relative=False)}"
     )
 
+def combined_raid_label(event):
+    """Use the selected instances, independent of slot order or custom title."""
+    names = {
+        (event.get(key) or "").partition("(")[0].strip().casefold()
+        for key in ("instance_1", "instance_2", "instance_3")
+    }
+    if names & {"ony", "onyxia", "onyxia's lair"} and names & {"hyjal", "mount hyjal"}:
+        return "Ony + Hyjal"
+    return ""
+
+
+def raid_display_title(event):
+    """Shared heading for the private draft and public sign-up panel."""
+    number = event.get("raid_id", event.get("number"))
+    title = f"<Hyped> Raid #{number}"
+    combined = combined_raid_label(event)
+    if combined:
+        title += f" · {combined}"
+    custom = " ".join((event.get("custom_title") or "").split())
+    if custom and custom.casefold() != combined.casefold():
+        title += " - " + discord.utils.escape_mentions(discord.utils.escape_markdown(custom))
+    return title
+
+
 def raid_panel_intro(event):
     """Compact header; raid times are UK, announcement timestamps localise."""
-    number = event["raid_id"]
-    # Escape only the user-provided suffix; keep the guild prefix stable.
-    title = f"<Hyped> Raid #{number}"
-    if event.get("custom_title"):
-        suffix = discord.utils.escape_mentions(
-            discord.utils.escape_markdown(event["custom_title"])
-        )
-        title += f" - {suffix}"
+    title = raid_display_title(event)
     instances = [
         discord.utils.escape_mentions(discord.utils.escape_markdown(event[key]))
         for key in ("instance_1", "instance_2", "instance_3")
