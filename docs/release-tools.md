@@ -98,11 +98,15 @@ Returning to Attend after an absence sends a correction, so Leadership does
 not see only an older absence notification.
 No old notes/absences are backfilled on migration.
 
-Alerts go to the existing private Leadership chat `1564086170315395164`, pinging
-only Leadership `1225004372396867685`. The bot checks that the target is in
-Hyped and is not visible to general-member roles. Ogre needs View Channel,
-Send Messages, Read Message History, Embed Links and the ability to mention
-Leadership. The note author is displayed without an additional member ping.
+Ogre posts silent raid sign-up summaries in the private Leadership updates
+channel `1583907712880869407`. Roster alerts use the same channel and ping
+only Leadership `1225004372396867685`. Active summaries are recreated there
+on the next refresh. Existing messages in the old channel stay in place.
+
+The bot checks that the target is in Hyped and is not visible to general-member
+roles. Ogre needs View Channel, Send Messages, Read Message History, Embed
+Links and the ability to mention Leadership. Allow Attach Files for oversized
+summaries.
 
 An immediate event hook attempts delivery after successful player actions;
 a 30-second worker retries pending changes. A saved activity marker and the
@@ -168,8 +172,8 @@ Live checks still require Discord and the connected Google workbook:
 2. Use a private test raid with consenting selected members to check the
    selected-player ping and custom check reaction. Acknowledgement removes the
    name from that message and does not remove the signup or ping again.
-3. Add/change a note and submit absence. Verify the private Leadership ping
-   and that an identical repeat causes no additional change alert.
+3. Add/change a note and submit absence. Verify the silent summary
+   in the private updates channel and that an identical repeat causes no repost.
 4. Use an isolated workbook/database or a genuine completed raid to verify
    the real completion/archive round-trip. Do not insert fake completed raids
    into live guild attendance/rank eligibility history.

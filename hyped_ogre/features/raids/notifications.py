@@ -14,7 +14,7 @@ from hyped_ogre.features.characters import availability
 from hyped_ogre.features.classrooms.config import BOT_ROLE_ID, GUILD_ID, LEADERSHIP_ROLE_ID
 
 LOG = logging.getLogger(__name__)
-CHANNEL_ID = 1564086170315395164
+CHANNEL_ID = 1583907712880869407
 
 
 def changes(previous, rows):
