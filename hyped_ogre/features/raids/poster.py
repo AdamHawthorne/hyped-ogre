@@ -9,7 +9,7 @@ from hyped_ogre.features.raids.channels import channel_name, raid_picker_label
 
 from cogs.raid_schedule import (
     RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
-    raid_panel_when,
+    raid_display_title, raid_panel_when,
     list_raids, parse_uk_datetime, read_raid, save_raid,
     validate_softres_url, validate_banner_url, set_softres_url,
     roster_groups, roster_group_heading,
@@ -476,16 +476,14 @@ class RaidPosterView(discord.ui.LayoutView):
         except ValueError:
             raid_date = f'{d.get("day") or "Choose date"} · {d["time"]} UK'
             confirm_date = ANNOUNCEMENTS.get(d["announce"], "Choose date")
-        name = f"<Hyped> Raid #{d['number']}"
-        title = " ".join((d.get("custom_title") or "").split())
-        if title:
-            name += " - " + discord.utils.escape_mentions(
-                discord.utils.escape_markdown(title)
-            )
-        channel = (
-            f"<#{d['channel_id']}>" if d.get("channel_id")
-            else f"Automatic: #{channel_name(d)}"
-        )
+        name = raid_display_title(d)
+        if not d.get("channel_id"):
+            channel = f"Automatic: #{channel_name(d)}"
+        else:
+            channel = f"<#{d['channel_id']}>"
+            if (event and d["channel_id"] == event.get("dedicated_channel_id")
+                    and channel_name(d) != channel_name(event)):
+                channel += f" → #{channel_name(d)}"
         common = (
             f"## Raid Poster · {name}\n"
             f"**Status:** {state}\n"

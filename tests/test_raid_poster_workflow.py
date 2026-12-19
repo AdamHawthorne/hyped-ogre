@@ -97,6 +97,26 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
                       advanced.to_components()[-1]["components"][0]["content"])
         self.assertLessEqual(advanced.total_children_count, 40)
 
+    async def test_ony_hyjal_draft_confirmation_and_public_heading(self):
+        draft = dict(raid_poster.draft_from_event(None), day="2026-12-20",
+                     instance_2="Ony (40m)", custom_title="Progression")
+        poster = raid_poster.RaidPosterView(self.cog, 42, draft)
+        heading = "<Hyped> Raid #1 · Ony + Hyjal - Progression"
+        self.assertIn(heading, poster.description())
+        self.assertIn("Automatic: #ony-hyj-dec-20", poster.description())
+        interaction = SimpleNamespace(user=SimpleNamespace(id=42),
+                                      response=SimpleNamespace(send_message=AsyncMock()))
+        await self.buttons(poster)["Post / Update Raid"].callback(interaction)
+        self.assertIn("Create #ony-hyj-dec-20", interaction.response.send_message.await_args.args[0])
+
+        event = schedule.save_raid(self.path, 1, "2026-12-20 20:00", "Hyjal (20m)",
+                                   "Ony (40m)", custom_title="Progression")
+        self.assertTrue(schedule.raid_panel_intro(event).startswith("## " + heading + "\n"))
+        self.assertIn("**Instances:** Hyjal (20m), Ony (40m)", schedule.raid_panel_intro(event))
+        self.assertIn("Ony + Hyjal · Progression", raid_poster.raid_picker_label(event))
+        manual = raid_poster.RaidPosterView(self.cog, 42, dict(draft, channel_id=777))
+        self.assertIn("**Destination:** <#777>", manual.description())
+
     async def test_navigation_preserves_unposted_changes(self):
         initial = raid_poster.RaidPosterView(self.cog, 42)
         initial.draft["softres_url"] = "https://softres.it/raid/example"

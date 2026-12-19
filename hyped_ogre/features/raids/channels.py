@@ -10,7 +10,7 @@ import re
 import sqlite3
 
 import discord
-from .schedule import database, read_raid
+from .schedule import combined_raid_label, database, read_raid
 
 CATEGORY_ID = 1582473842612379778
 UK = ZoneInfo("Europe/London")
@@ -52,19 +52,25 @@ async def fetch_raid_channels(guild):
 
 
 def channel_name(event):
-    raw = (event.get("instance_1") or "raid").split(" (", 1)[0].lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-") or "raid"
     if event.get("day"):
         day = datetime.fromisoformat(event["day"])
     else:
         day = datetime.fromisoformat(event["raid_at"]).astimezone(UK)
-    return f"{slug[:75]}-{day.day}-{day.strftime('%b').lower()}"
+    month = day.strftime("%b").lower()
+    if combined_raid_label(event):
+        return f"ony-hyj-{month}-{day.day}"
+    raw = (event.get("instance_1") or "raid").split(" (", 1)[0].lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-") or "raid"
+    return f"{slug[:75]}-{day.day}-{month}"
 
 
 def raid_picker_label(event):
     date = datetime.fromisoformat(event["raid_at"]).astimezone(UK)
-    title = (event.get("custom_title") or event.get("instance_1")
+    combined = combined_raid_label(event)
+    title = (event.get("custom_title") or combined or event.get("instance_1")
              or event.get("title") or "Raid").strip()
+    if combined and title.casefold() != combined.casefold():
+        title = f"{combined} · {title}"
     suffix = f" · {date.strftime('%a')} {date.day} {date.strftime('%b')} · #{event['raid_id']}"
     return title[:100-len(suffix)] + suffix
 

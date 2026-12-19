@@ -52,6 +52,52 @@ class RaidChannelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channels.migration_candidates([legacy], now), [legacy])
         self.assertEqual(channels.migration_candidates([legacy, {**legacy, "raid_id":9}], now), [])
 
+    def test_combined_name_uses_selected_instances_and_uk_day(self):
+        event = {"raid_id": 3, "raid_at": "2027-06-30T23:30:00+00:00",
+                 "instance_1": "Ony (40m)", "instance_2": "Hyjal (20m)"}
+        self.assertEqual(channels.channel_name(event), "ony-hyj-jul-1")
+        self.assertTrue(channels.raid_picker_label(event).startswith("Ony + Hyjal · Thu 1 Jul"))
+        third = dict(event, instance_1="Barrows (10m)", instance_3="Onyxia")
+        self.assertEqual(channels.channel_name(third), "ony-hyj-jul-1")
+        single = dict(event, instance_2=None, custom_title="Hyjal next week")
+        self.assertEqual(channels.channel_name(single), "ony-1-jul")
+        self.assertNotIn("Ony + Hyjal", schedule.raid_panel_intro(single))
+
+    async def test_create_combined_channel(self):
+        event = schedule.save_raid(self.path, 3, "2026-12-20 20:00", "Ony (40m)", "Hyjal (20m)")
+        guild = SimpleNamespace(id=77, me=object())
+        category = Category(guild)
+        category.permissions_for = lambda _: SimpleNamespace(manage_channels=True)
+        guild.fetch_channels = AsyncMock(return_value=[category])
+        guild.create_text_channel = AsyncMock(return_value=Text(guild, 3, 203))
+        with patch.object(channels.discord, "CategoryChannel", Category):
+            await channels.ensure_channel(guild, self.path, event)
+        self.assertEqual(guild.create_text_channel.await_args.args[0], "ony-hyj-dec-20")
+        self.assertEqual(schedule.read_raid(self.path, 3)["dedicated_channel_id"], 203)
+
+    async def test_combined_update_keeps_existing_channel_and_signup_message(self):
+        guild = SimpleNamespace(id=77, me=object(), create_text_channel=AsyncMock())
+        ch = Text(guild, 1, 201)
+        ch.edit, ch.send = AsyncMock(), AsyncMock()
+        ch.permissions_for = lambda _: SimpleNamespace(
+            view_channel=True, send_messages=True, read_message_history=True)
+        author = SimpleNamespace(id=42)
+        message = SimpleNamespace(id=101, author=author, edit=AsyncMock())
+        ch.fetch_message = AsyncMock(return_value=message)
+        guild.fetch_channels = AsyncMock(return_value=[Category(guild), ch])
+        cog = SimpleNamespace(bot=SimpleNamespace(user=author), make_panel=schedule.RaidEventPanel)
+        with schedule.database(self.path) as db:
+            db.execute("UPDATE raids SET dedicated_channel_id=201, panel_channel_id=201 WHERE raid_id=1")
+        event = schedule.save_raid(self.path, 1, "2026-12-16 20:00", "Hyjal (20m)", "Ony (40m)")
+        with patch.object(channels.discord, "TextChannel", Text), patch.object(channels.discord, "CategoryChannel", Category):
+            await channels.publish(cog, guild, self.path, event, ping_role_ids=[123])
+        self.assertEqual(ch.edit.await_args.kwargs["name"], "ony-hyj-dec-16")
+        guild.create_text_channel.assert_not_awaited()
+        ch.fetch_message.assert_awaited_once_with(101)
+        message.edit.assert_awaited_once()
+        ch.send.assert_not_awaited()
+        self.assertEqual(schedule.read_raid(self.path, 1)["panel_message_id"], 101)
+
     async def test_delete_only_owned_channel_after_completion_marker(self):
         guild = SimpleNamespace(id=77)
         ch = Text(guild, 1, 200)
