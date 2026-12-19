@@ -299,6 +299,26 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(user=SimpleNamespace(id=200), get_channel=lambda ident: self.channel)
         self.cog = notifications.RaidNotifications(self.bot)
 
+    async def test_dedicated_channel_recreates_old_summary_once(self):
+        with raid.database(self.path) as con:
+            activity.summary_ids(con)
+            activity.save_summary(con, 1, 123)
+        self.bot.get_channel = MagicMock(return_value=None)
+        self.bot.fetch_channel = AsyncMock(return_value=self.channel)
+        missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"),
+                                   {"code": 10008, "message": "Unknown Message"})
+        with patch.object(self.channel, "fetch_message", side_effect=missing) as fetch:
+            await self.cog.flush()
+            fetch.assert_awaited_once_with(123)
+        self.bot.fetch_channel.assert_awaited_once_with(1583907712880869407)
+        self.bot.get_channel = MagicMock(return_value=self.channel)
+        await self.cog.flush()
+        self.bot.get_channel.assert_called_once_with(1583907712880869407)
+        self.channel.send.assert_awaited_once()
+        self.assertTrue(self.channel.send.call_args.kwargs["silent"])
+        with raid.database(self.path) as con:
+            self.assertEqual(activity.summary_ids(con), {1: self.sent[0].id})
+
     async def test_private_summary_is_silently_reposted_on_change(self):
         await self.cog.flush()
         await self.cog.flush()
