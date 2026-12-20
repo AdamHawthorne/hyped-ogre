@@ -75,6 +75,30 @@ class RaidSignupAbsenceMutationTests(unittest.TestCase):
         self.assertEqual(raid.my_signup(1, 42, self.path),
                          ("Snore Mon", "Available"))
 
+    def test_successful_signup_including_alt_restores_only_own_main(self):
+        from hyped_ogre.features.characters import board_overrides
+        raid.save_character(42, "Alt", "Warrior", "Fury", "DPS", self.path)
+        raid.save_character(43, "Other", "Warrior", "Fury", "DPS", self.path)
+        alt = next(cid for cid, name, *_ in raid.member_characters(42, self.path)
+                   if name == "Alt")
+        other = raid.member_characters(43, self.path)[0][0]
+        with raid.database(self.path) as db:
+            board_overrides.rename(db, self.cid, "Custom")
+            board_overrides.set_hidden(db, self.cid, True)
+            board_overrides.set_hidden(db, other, True)
+        raid.save_absence(1, 42, "Away", self.path)
+        with self.assertRaises(ValueError):
+            raid.save_signup(1, 42, other, self.path)
+        with raid.database(self.path) as db:
+            self.assertEqual(sum(row[3] for row in board_overrides.changed(db)), 2)
+        for cid in (alt, self.cid):
+            with raid.database(self.path) as db:
+                board_overrides.set_hidden(db, self.cid, True)
+            raid.save_signup(1, 42, cid, self.path)
+            with raid.database(self.path) as db:
+                self.assertEqual(dict((row[0], row[2:]) for row in board_overrides.changed(db)),
+                                 {self.cid: ("Custom", 0), other: ("", 1)})
+
     def test_notes_are_trimmed_and_repeat_signup_retains_time(self):
         raid.save_signup(1, 42, self.cid, self.path, note="  Ready at 21:00  ")
         first = self.state()[0][0]

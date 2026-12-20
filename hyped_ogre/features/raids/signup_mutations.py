@@ -73,6 +73,14 @@ def record_signup(con, raid_id, discord_id, character_id, path, note,
     # persistent Characters board and Forever Roster, reusing the same ID.
     from hyped_ogre.features.characters.mutations import promote_to_roster
     promote_to_roster(con, discord_id, character_id)
+    # The board lists mains even when a member signs up on an alt. Restore
+    # only their current main, preserving any leadership display name.
+    con.execute(
+        "UPDATE character_board_overrides SET hidden=0 WHERE hidden=1 "
+        "AND character_id IN (SELECT character_id FROM characters "
+        "WHERE discord_id=? AND is_main=1 AND roster_visible=1)",
+        (discord_id,),
+    )
     # Returning after an absence restores the player's Available status.
     con.execute(
         "DELETE FROM raid_absences WHERE raid_id=? AND discord_id=?",
