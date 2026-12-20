@@ -2487,6 +2487,46 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             ephemeral=True,
         )
 
+    @app_commands.command(name="export", description="Export a selected raid team and parties to Hyped Guild Tools")
+    @app_commands.describe(number="Published raid number", team="Specific instance and split",
+                           parties="Optional exact layout: G1: Name, Name; G2: Name, Name")
+    @app_commands.choices(team=[
+        app_commands.Choice(name="Onyxia", value="Ony"),
+        app_commands.Choice(name="Hyjal (single)", value="Hyjal"),
+        app_commands.Choice(name="Hyjal Orange", value="Hyjal 🔸"),
+        app_commands.Choice(name="Hyjal Blue", value="Hyjal 🔹"),
+        app_commands.Choice(name="Barrows Orange", value="Barrows 🔸"),
+        app_commands.Choice(name="Barrows Blue", value="Barrows 🔹"),
+        app_commands.Choice(name="UBRS", value="UBRS"),
+    ])
+    async def export(self, interaction: discord.Interaction, number: int, team: str,
+                     parties: str | None = None):
+        from io import BytesIO
+        from hyped_ogre.features.raids.party_export import build_export, TEAM_SLUGS
+        if not self.allowed(interaction):
+            await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            event = read_raid(RAID_DB, number)
+            if not event or event.get("archived_at") or not event.get("roster_published"):
+                raise ValueError("Publish the active raid roster first.")
+            approved = await asyncio.to_thread(raid_sheets_v3.read_selected, RAID_DB, number)
+            data, preview, count = build_export(number, team, approved, parties)
+        except (ValueError, RuntimeError, sqlite3.Error) as exc:
+            await interaction.followup.send(f"Raid export: {exc}", ephemeral=True)
+            return
+        label = "Exact party plan" if parties else "Suggested parties (review before import)"
+        message = f"**Raid #{number} · {team} · {count} selected**\n{label}\n{preview}"
+        if len(message) > 1900:
+            message = f"Raid #{number} · {team} · {count} selected. {label}; preview in the addon."
+        await interaction.followup.send(
+            message + "\nOpen the attachment, copy all text, then /hyped import in game.",
+            file=discord.File(BytesIO(data.encode("utf-8")),
+                              filename=f"hyped-raid-{number}-{TEAM_SLUGS[team]}.txt"),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     @app_commands.command(
         name="reopen", description="Reopen a confirmed raid roster for corrections"
     )
