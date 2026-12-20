@@ -84,6 +84,9 @@ def coin_status(guild, headers):
 def raid_names(guild, headers):
     """Compare the active, dedicated raid channels without exposing names or IDs."""
     import json
+    # Machine exec does not always inherit Docker's working directory.
+    import sys
+    sys.path.insert(0, "/app")
     from hyped_ogre.features.raids.channels import CATEGORY_ID, channel_name, marker
     path = pathlib.Path("/data/raid_signup.db")
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
