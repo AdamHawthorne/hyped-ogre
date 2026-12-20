@@ -104,7 +104,7 @@ class RaidScheduleMigrationTests(unittest.TestCase):
                 "hyped_raid_7_absent",
             },
         )
-        self.assertIn("<Hyped> Raid #7", canonical.raid_panel_intro(event))
+        self.assertIn("## <Hyped> Hyjal + Barrows - Guild raid", canonical.raid_panel_intro(event))
         self.assertIn("WoWSims:", legacy.raid_panel_intro(event))
         self.assertNotIn("### Roster", legacy.raid_panel_text(event))
 

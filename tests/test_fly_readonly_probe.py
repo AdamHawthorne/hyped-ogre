@@ -50,6 +50,12 @@ class ProbeTests(unittest.TestCase):
                     probe.probe("abc", "vol_test", "tag", "synthetic")
                     log.assert_any_call("Active raid channel names verified:", value)
 
+    def test_poster_heading_report_only_exposes_counts(self):
+        reply = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK claimed 5/5 4/5"}
+        with patch.object(probe, "api", side_effect=[M, reply, M]), patch("builtins.print") as log:
+            probe.probe("abc", "vol_test", "tag", "synthetic")
+            log.assert_any_call("Active raid poster headings verified:", "4/5")
+
     def test_instance_change_blocks(self):
         with patch.object(probe, "api", side_effect=[M, OK, {**M, "instance_id": "v2"}]):
             with self.assertRaises(probe.ReleaseUncertain):
