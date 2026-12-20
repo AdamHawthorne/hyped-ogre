@@ -1,4 +1,4 @@
-"""Read-only diagnosis for the two explicitly selected raid dates.
+"""Read-only diagnosis of active dedicated raid channels.
 
 Uses the production bot's existing credentials in the guest. No tokens,
 member names, signup details, or raw response bodies are logged.
@@ -26,27 +26,36 @@ def report():
     guild = str(int(os.environ["HYPED_GUILD_ID"]))
     path = Path(os.environ["RAID_DB_PATH"])
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3) as db:
+        db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
-        for r in db.execute("SELECT * FROM raids"):
-            try:
-                start = datetime.fromisoformat(r["raid_at"]).astimezone(ZoneInfo("Europe/London"))
-            except (TypeError, ValueError):
-                continue
-            if start.date().isoformat() not in {"2026-12-16","2026-12-20"}:
-                continue
-            d = dict(r)
-            print(json.dumps({"raid":d["raid_id"], "date":start.isoformat(),
-                "primary":str(d.get("instance_1") or "")[:80],
-                "secondary":str(d.get("instance_2") or "")[:80],
-                "signup_open":bool(d.get("signup_open")), "published":bool(d.get("roster_published")),
-                "archived":bool(d.get("archived_at")), "old_panel":bool(d.get("panel_message_id")),
-                "dedicated_id":d.get("dedicated_channel_id"), "migrated":bool(d.get("dedicated_migrated"))}))
+        events = [dict(row) for row in db.execute(
+            "SELECT raid_id,raid_at,instance_1,instance_2,instance_3,dedicated_channel_id "
+            "FROM raids WHERE archived_at IS NULL AND dedicated_channel_id IS NOT NULL"
+        )]
     channels = get("/guilds/" + guild + "/channels")
-    print(json.dumps({"channel_types":sorted({c["type"] for c in channels})}))
     category = next((c for c in channels if c["id"] == "1582473842612379778"), None)
-    print(json.dumps({"category_found":bool(category), "type":category.get("type") if category else None,
-                     "dedicated_channels":[c["name"] for c in channels if c.get("parent_id")=="1582473842612379778"
-                                           and c.get("name","").startswith("hyjal-")]}))
+    dedicated = {int(c["id"]): c for c in channels
+                 if c.get("parent_id") == "1582473842612379778" and c["type"] in (0, 5)}
+    # Check the UK date independently even when the runtime module is unavailable.
+    import sys
+    sys.path.insert(0, "/app")
+    try:
+        from hyped_ogre.features.raids.channels import channel_name
+    except Exception as exc:
+        print("Raid migration diagnostic formatter", type(exc).__name__)
+        channel_name = None
+    owned = dated = matched = 0
+    for event in events:
+        channel = dedicated.get(event["dedicated_channel_id"])
+        if not channel or channel.get("topic") != f"Hyped Ogre dedicated raid #{event['raid_id']}":
+            continue
+        owned += 1
+        start = datetime.fromisoformat(event["raid_at"]).astimezone(ZoneInfo("Europe/London"))
+        dated += channel["name"].endswith(f"-{start:%A}-{start.day}-{start:%b}".lower())
+        if channel_name:
+            matched += channel["name"] == channel_name(event)
+    print(json.dumps({"active":len(events), "owned":owned, "correct_uk_weekday_date":dated,
+                      "exact_channel_names":matched if channel_name else None}))
     if not category:
         return
     bot = get("/users/@me")
