@@ -101,7 +101,7 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
         draft = dict(raid_poster.draft_from_event(None), day="2026-12-20",
                      instance_2="Ony (40m)", custom_title="Progression")
         poster = raid_poster.RaidPosterView(self.cog, 42, draft)
-        heading = "<Hyped> Raid #1 · Ony + Hyjal - Progression"
+        heading = "<Hyped> Ony + Hyjal - Progression"
         self.assertIn(heading, poster.description())
         self.assertIn("Automatic: #ony-hyj-sunday-20-dec", poster.description())
         interaction = SimpleNamespace(user=SimpleNamespace(id=42),
@@ -114,6 +114,10 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(schedule.raid_panel_intro(event).startswith("## " + heading + "\n"))
         self.assertIn("**Instances:** Hyjal (20m), Ony (40m)", schedule.raid_panel_intro(event))
         self.assertIn("Ony + Hyjal · Progression", raid_poster.raid_picker_label(event))
+        for title in ("", "   ", "Ony + Hyjal"):
+            intro = schedule.raid_panel_intro(dict(event, custom_title=title))
+            self.assertEqual(intro.splitlines()[0], "## <Hyped> Ony + Hyjal")
+            self.assertNotIn("Raid #", intro)
         manual = raid_poster.RaidPosterView(self.cog, 42, dict(draft, channel_id=777))
         self.assertIn("**Destination:** <#777>", manual.description())
 

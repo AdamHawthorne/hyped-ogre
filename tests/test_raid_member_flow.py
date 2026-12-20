@@ -111,6 +111,21 @@ class RaidMemberFlowTests(unittest.IsolatedAsyncioTestCase):
                 await cog.cog_load()
             bot.add_view.assert_called_once_with(view, message_id=12345)
 
+    async def test_startup_refreshes_open_and_published_posters_only(self):
+        message = SimpleNamespace(edit=AsyncMock())
+        channel = SimpleNamespace(fetch_message=AsyncMock(return_value=message), send=AsyncMock())
+        cog = raid.RaidPrototype(SimpleNamespace(get_channel=Mock(return_value=channel)))
+        events = [dict(raid_id=i, panel_channel_id=10, panel_message_id=100+i,
+                       roster_published=i == 2, archived_at="done" if i == 3 else None)
+                  for i in (1, 2, 3)]
+        with patch.object(raid, "active_panels", return_value=events), \
+             patch.object(raid, "read_raid", side_effect=lambda _, n: events[n-1]), \
+             patch.object(cog, "make_panel", return_value="updated"):
+            await cog.refresh_active_posters()
+        self.assertEqual([c.args[0] for c in channel.fetch_message.await_args_list], [101, 102])
+        self.assertEqual(message.edit.await_count, 2)
+        channel.send.assert_not_awaited()
+
     async def test_sheet_sync_refreshes_public_destination(self):
         bot_message = SimpleNamespace(edit=AsyncMock())
         channel = SimpleNamespace(fetch_message=AsyncMock(return_value=bot_message))

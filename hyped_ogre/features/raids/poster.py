@@ -874,7 +874,7 @@ class RaidPosterView(discord.ui.LayoutView):
                 return
             await interaction.response.send_modal(PosterTextModal(
                 self, self.owner_id, interaction.message.id,
-                "custom_title", "Optional raid title", "Text after Raid #",
+                "custom_title", "Optional raid title", "Text after the raid names",
                 "e.g. First clear / Progression", required=False,
             ))
 

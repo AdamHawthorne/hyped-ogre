@@ -66,7 +66,8 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
                 event, on_register=AsyncMock(), on_characters=AsyncMock()
             )
             text = json.dumps(panel.to_components())
-            self.assertIn("<Hyped> Raid #1", text)
+            self.assertIn("## <Hyped> Molten Core", text)
+            self.assertNotIn("Raid #1", text)
             self.assertIn("**Instances:** Molten Core", text)
             self.assertNotIn("Raid instance #1:", text)
             self.assertIn("asI88C.png", text)
@@ -345,7 +346,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event["title"], "<Hyped> Raid #7 - First Clear")
             self.assertEqual(event["custom_title"], "First Clear")
             self.assertIn(
-                "## <Hyped> Raid #7 - First Clear",
+                "## <Hyped> Hyjal - First Clear",
                 raid_schedule.raid_panel_intro(event),
             )
             draft = raid_poster.draft_from_event(event)
@@ -471,7 +472,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             poster = raid_poster.RaidPosterView(cog, 42)
             modal = raid_poster.PosterTextModal(
                 poster, 42, 55, "custom_title", "Optional raid title",
-                "Text after Raid #", "First Clear", required=False,
+                "Text after the raid names", "First Clear", required=False,
             )
             self.assertFalse(modal.text_field.required)
             self.assertEqual(modal.text_field.max_length, 70)

@@ -806,13 +806,22 @@ def combined_raid_label(event):
 
 def raid_display_title(event):
     """Shared heading for the private draft and public sign-up panel."""
-    number = event.get("raid_id", event.get("number"))
-    title = f"<Hyped> Raid #{number}"
-    combined = combined_raid_label(event)
-    if combined:
-        title += f" · {combined}"
+    names = []
+    for key in ("instance_1", "instance_2", "instance_3"):
+        name = (event.get(key) or "").partition("(")[0].strip()
+        if name.casefold() in {"onyxia", "onyxia's lair"}:
+            name = "Ony"
+        elif name.casefold() == "mount hyjal":
+            name = "Hyjal"
+        if name and name not in names:
+            names.append(name)
+    if combined_raid_label(event):
+        names = ["Ony", "Hyjal"] + [name for name in names
+                                    if name.casefold() not in {"ony", "hyjal"}]
+    label = " + ".join(names) or "Raid"
+    title = "<Hyped> " + discord.utils.escape_mentions(discord.utils.escape_markdown(label))
     custom = " ".join((event.get("custom_title") or "").split())
-    if custom and custom.casefold() != combined.casefold():
+    if custom and custom.casefold() != label.casefold():
         title += " - " + discord.utils.escape_mentions(discord.utils.escape_markdown(custom))
     return title
 

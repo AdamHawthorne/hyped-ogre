@@ -2041,8 +2041,22 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         if self._channel_task:
             self._channel_task.cancel()
 
+    async def refresh_active_posters(self):
+        """Update headings and confirmation links in place, independently of Sheets."""
+        for event in active_panels(RAID_DB):
+            if event.get("archived_at") or not event.get("panel_channel_id"):
+                continue
+            try:
+                await self.refresh_saved_panel(event["raid_id"])
+            except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
+                LOGGER.warning("Raid #%s poster refresh delayed: %s", event["raid_id"], exc)
+
     async def raid_channel_loop(self):
         await self.bot.wait_until_ready()
+        try:
+            await self.refresh_active_posters()
+        except Exception:
+            LOGGER.exception("Startup poster refresh delayed")
         # Once per startup, repair only published boards with proven duplicates.
         # Never repost, finalize a raid or modify attendance during this pass.
         try:
@@ -2079,15 +2093,6 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
 
     async def sheet_sync_loop(self):
         await self.bot.wait_until_ready()
-        # One silent startup edit repairs older V2 panels that still point to
-        # the manual Check message. No new announcements or member pings.
-        for event in active_panels(RAID_DB):
-            if event.get("roster_published") and not event.get("archived_at"):
-                try:
-                    await self.refresh_saved_panel(event["raid_id"])
-                except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
-                    LOGGER.warning("Raid #%s confirmation link update delayed: %s",
-                                   event["raid_id"], exc)
         while True:
             try:
                 await self.sync_raid_sheets()
