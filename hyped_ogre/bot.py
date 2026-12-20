@@ -32,6 +32,7 @@ from hyped_ogre.features.rolls.ogre_events import (
     previous_day_ogre_won, reserve_ogre_event, register_drop,
     claim_drop, is_unclaimed_drop,
 )
+from hyped_ogre.features.rolls.returned_coin import return_coin
 from hyped_ogre.features.rolls.scoring import reconcile_scores
 from hyped_ogre.features.rolls.crown import eligible_lucky_gamer
 from cogs.ogre_voice import pick as ogre_say
@@ -1443,6 +1444,30 @@ def _message_contains_ogre_ledger(message):
     return any(walk(component) for component in message.components)
 
 
+async def refresh_coin_boards():
+    """Refresh the top five and today's existing public leaderboard."""
+    for refresh in (refresh_todays_public_ledger, refresh_daily_coin_panel):
+        try:
+            await refresh()
+        except Exception as exc:
+            log_error(f"COIN BOARD REFRESH FAILED: {exc!r}")
+
+
+async def refresh_daily_coin_panel():
+    async with DAILY_POST_LOCK:
+        today = datetime.now(UK).date()
+        record = db().execute(
+            "SELECT message_id FROM daily_reset_posts WHERE roll_date=? AND channel_id=?",
+            (today.isoformat(), ROLL_CHANNEL_ID),
+        ).fetchone()
+        if record:
+            channel = bot.get_channel(ROLL_CHANNEL_ID) or await bot.fetch_channel(ROLL_CHANNEL_ID)
+            message = await channel.fetch_message(record[0])
+            if message.author.id == bot.user.id:
+                await message.edit(view=build_daily_roll_panel(day=today),
+                                   allowed_mentions=discord.AllowedMentions.none())
+
+
 async def refresh_todays_public_ledger():
     """Edit today's existing public Ledger in place without making a new claim."""
     from datetime import time as datetime_time
@@ -2158,6 +2183,22 @@ async def on_ready():
                 log_error(f"HISTORIC ROLL DICE FAILED: {exc!r}")
         asyncio.create_task(historical_dice_job())
         async def public_ledger_job():
+            guild = bot.get_guild(HYPED_GUILD_ID)
+            if guild and ROLL_CHANNEL_ID:
+                for attempt in range(3):
+                    try:
+                        channel = bot.get_channel(ROLL_CHANNEL_ID) or await bot.fetch_channel(ROLL_CHANNEL_ID)
+                        if await return_coin(db(), guild, channel, ogre_coin_emoji()):
+                            await refresh_coin_boards()
+                            return
+                        break
+                    except (discord.HTTPException, asyncio.TimeoutError) as exc:
+                        log_error(f"COIN RETURN DELAYED: {exc!r}")
+                        if attempt < 2:
+                            await asyncio.sleep(10 * (attempt + 1))
+                    except Exception as exc:
+                        log_error(f"COIN RETURN FAILED: {exc!r}")
+                        break
             try:
                 await refresh_todays_public_ledger()
             except Exception as exc:
@@ -2337,7 +2378,7 @@ async def claim_ogre_dropped_coin(payload):
     """The first member reacting to Ogre's original coin reaction wins."""
     if payload.guild_id != HYPED_GUILD_ID or payload.channel_id != ROLL_CHANNEL_ID:
         return
-    if not payload.emoji.is_custom_emoji() or payload.emoji.name != "ogrecoin":
+    if str(payload.emoji) != ogre_coin_emoji():
         return
     if bot.user is None or payload.user_id == bot.user.id:
         return
@@ -2355,11 +2396,14 @@ async def claim_ogre_dropped_coin(payload):
         if not any(str(r.emoji) == str(payload.emoji) and r.me
                    for r in message.reactions):
             return
-        member = payload.member or await bot.fetch_user(payload.user_id)
+        member = payload.member or await channel.guild.fetch_member(payload.user_id)
+        if member.bot:
+            return
         with db() as con:
             won = claim_drop(con, payload.guild_id, payload.message_id,
                              payload.user_id, member.display_name)
         if won:
+            await refresh_coin_boards()
             await channel.send(
                 f"<@{payload.user_id}> found Ogre's coin. "
                 "Finders keepers... for now.",

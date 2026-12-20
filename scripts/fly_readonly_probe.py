@@ -50,12 +50,47 @@ def check():
     with urllib.request.urlopen(request, timeout=6) as response:
         if response.status != 200:
             raise ValueError("Discord REST unavailable")
+    return guild, request.headers
+
+
+def coin_status(guild, headers):
+    # Report only the state of this request. No identifiers or message content.
+    path = pathlib.Path("/data/bot.db")
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
+        con.execute("PRAGMA query_only=ON")
+        row = con.execute("""
+            SELECT r.user_id IS NOT NULL, r.message_id, d.claimed_by IS NOT NULL
+            FROM roll_coin_returns r LEFT JOIN roll_coin_drops d
+            ON r.message_id=d.message_id AND r.guild_id=d.guild_id WHERE r.guild_id=?
+        """, (int(guild),)).fetchone()
+    if not row:
+        return "pending"
+    if not row[0]:
+        return "no-unique-holder"
+    if row[2]:
+        return "claimed"
+    if not row[1]:
+        return "pending"
+    import json
+    channel = int(os.environ["ROLL_CHANNEL_ID"])
+    url = f"https://discord.com/api/v10/channels/{channel}/messages/{int(row[1])}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3) as response:
+        reactions = json.load(response).get("reactions", [])
+    if any(r.get("me") and r["emoji"]["name"] == "ogrecoin" for r in reactions):
+        return "reaction-ready"
+    return "pending"
+
+
 try:
-    check()
+    guild, headers = check()
 except Exception:
     print("READ_ONLY_PROBE_FAILED")
     raise SystemExit(1)
-print("READ_ONLY_PROBE_OK")
+try:
+    status = coin_status(guild, headers)
+except Exception:
+    status = "unavailable"
+print("READ_ONLY_PROBE_OK", status)
 '''
 
 def probe(machine_id, volume, tag, token):
@@ -75,10 +110,16 @@ def probe(machine_id, volume, tag, token):
     version = state()
     result = api("POST", path + "/exec", token,
                  body={"command": ["python", "-c", GUEST], "timeout": 25}, timeout=35)
-    if result.get("exit_code") != 0 or result.get("stdout", "").strip() != "READ_ONLY_PROBE_OK":
+    verified = re.fullmatch(
+        r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?",
+        result.get("stdout", "").strip(),
+    )
+    if result.get("exit_code") != 0 or not verified:
         raise ReleaseUncertain("Read-only application probe did not pass; no guest output logged")
     if state() != version:
         raise ReleaseUncertain("Machine changed during read-only probe")
+    if verified[1]:
+        print("Returned coin status:", verified[1])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
 
 def main():

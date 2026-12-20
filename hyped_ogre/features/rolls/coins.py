@@ -55,6 +55,14 @@ def ensure_coin_schema(con):
     )""")
     con.execute("""CREATE INDEX IF NOT EXISTS idx_roll_coin_drops_claim
                    ON roll_coin_drops(guild_id, claimed_by)""")
+    # One requested return per guild. A NULL message is not a debit.
+    # A NULL user records a completed scan without a unique candidate so
+    # this release cannot collect from an unrelated future departure.
+    con.execute("""CREATE TABLE IF NOT EXISTS roll_coin_returns (
+        guild_id INTEGER PRIMARY KEY, user_id INTEGER,
+        message_id INTEGER UNIQUE REFERENCES roll_coin_drops(message_id) ON DELETE SET NULL,
+        CHECK(message_id IS NULL OR (user_id IS NOT NULL AND user_id > 0))
+    )""")
     # Atomic, once-a-day gamble outcomes. A returned stake never generates
     # another coin; a lost stake subtracts from the currently held balance.
     con.execute("""CREATE TABLE IF NOT EXISTS roll_coin_gambles (
@@ -151,6 +159,14 @@ def settle_completed_days(con, guild_id, now=None):
     return added
 
 
+def returned_coin_holder(con, guild_id):
+    row = con.execute("""
+        SELECT user_id FROM roll_coin_returns
+        WHERE guild_id=? AND message_id IS NOT NULL
+    """, (guild_id,)).fetchone()
+    return row[0] if row else None
+
+
 def coin_total(con, guild_id, user_id):
     """Spendable coin balance, never destructive edits to earned award rows."""
     earned = con.execute("""
@@ -165,6 +181,12 @@ def coin_total(con, guild_id, user_id):
         SELECT COUNT(*) FROM roll_coin_drops
         WHERE guild_id=? AND claimed_by=?
     """, (guild_id, user_id)).fetchone()[0]
+    # Returned coins pass through Ogre to the reaction drop. The matching
+    # drop already charges Ogre, so offset it and debit the original holder.
+    holder = returned_coin_holder(con, guild_id)
+    if holder:
+        earned += int(user_id == 0)
+        lost += int(user_id == holder)
     if user_id == 0:
         # Ogre receives lost gamble stakes, but dropped coins leave the pouch
         # immediately, even while no member has claimed the message yet.
@@ -222,6 +244,11 @@ def coin_standings(con, guild_id):
     """, (guild_id,)).fetchone()[0]
     if drops:
         balances[0] = balances.get(0, 0) - drops
+
+    holder = returned_coin_holder(con, guild_id)
+    if holder:
+        balances[holder] = balances.get(holder, 0) - 1
+        balances[0] = balances.get(0, 0) + 1
 
     ranked = []
     previous, rank = None, 0

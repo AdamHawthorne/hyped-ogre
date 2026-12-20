@@ -25,6 +25,19 @@ class ProbeTests(unittest.TestCase):
         with patch.object(probe, "api", side_effect=[M, {"exit_code": 1, "stdout": "secret"}]):
             with self.assertRaisesRegex(probe.ReleaseUncertain, "no guest output logged"):
                 probe.probe("abc", "vol_test", "tag", "synthetic")
+    def test_only_known_coin_status_is_reported(self):
+        compile(probe.GUEST, "<probe>", "exec")
+        for status in ("claimed", "reaction-ready", "pending", "no-unique-holder", "unavailable", "unexpected"):
+            reply = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK " + status}
+            with patch.object(probe, "api", side_effect=[M, reply, M]), patch("builtins.print") as log:
+                if status == "unexpected":
+                    with self.assertRaises(probe.ReleaseUncertain):
+                        probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_not_called()
+                else:
+                    probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_any_call("Returned coin status:", status)
+
     def test_instance_change_blocks(self):
         with patch.object(probe, "api", side_effect=[M, OK, {**M, "instance_id": "v2"}]):
             with self.assertRaises(probe.ReleaseUncertain):

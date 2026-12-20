@@ -47,6 +47,22 @@ class ForeverNewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(header["accessory"]["media"]["url"], "https://eu.forums.blizzard.com/avatars/120.png")
         self.assertEqual(gallery["items"][0]["media"]["url"], "https://eu.forums.blizzard.com/uploads/dungeon.jpg")
 
+    async def test_news_subtext_keeps_flat_and_nested_hotfix_headings(self):
+        body = ("December 18, 2026\nCamping\nCamping buffs are no longer lost.\n"
+                "Developers’ notes: The buff resumes.\nClasses\nWarrior\n"
+                "• Fixed an issue with Iron Will.\nDungeons and Raids\nBlackmaw Hold\n"
+                "The door now opens.")
+        story = Story("id", "Forever Hotfixes", "https://www.wowhead.com/news=123",
+                      datetime.now(timezone.utc), "Wowhead", body, "")
+        header, _, details, _ = story_card(story).to_components()[0]["components"]
+        self.assertIn("## Forever Hotfixes", header["content"])
+        self.assertEqual(details["content"].splitlines(), [
+            "December 18, 2026", "Camping", "-# Camping buffs are no longer lost.",
+            "-# Developers’ notes: The buff resumes.", "Classes", "Warrior",
+            "-# • Fixed an issue with Iron Will.", "Dungeons and Raids",
+            "Blackmaw Hold", "-# The door now opens.",
+        ])
+
     async def test_long_story_retries_as_one_embed(self):
         cog = ForeverNews(None)
         channel = AsyncMock()

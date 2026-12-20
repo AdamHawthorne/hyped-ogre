@@ -39,7 +39,7 @@ WOWHEAD_CONTENT_CLASSES = {
     "news-article-content", "article-body", "article-content",
 }
 HOTFIX_LABELS = {
-    "classes", "dungeons", "raids", "dungeons and raids", "items",
+    "camping", "classes", "dungeons", "raids", "dungeons and raids", "items",
     "items and rewards", "quests", "professions", "pvp", "player versus player",
     "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage",
     "warlock", "druid", "arms", "fury", "protection", "holy", "retribution",
@@ -479,6 +479,23 @@ def story_copy(story, body):
     return title[:256], description
 
 
+def news_body(description):
+    """Discord subtext applies to one physical line, including wrapped prose."""
+    rendered = []
+    for line in description.splitlines():
+        label = line.removeprefix("- ").rstrip(":")
+        # Wowhead often flattens hotfix headings into ordinary text or
+        # nested list labels. Preserve those and the existing bold headings.
+        if (not line or line.startswith(("**", "# ", "## ", "### ", "-# "))
+                or DATE.fullmatch(line) or label.casefold() in HOTFIX_LABELS
+                or (len(label) <= 65 and (line.endswith(":") or
+                    re.fullmatch(r"[A-Z][\w'’.-]*(?: (?:[A-Z][\w'’.-]*|of|the|and|in)){0,6}", label)))):
+            rendered.append(line)
+        else:
+            rendered.append("-# " + ("• " + line[2:] if line.startswith("- ") else line))
+    return trim_description("\n".join(rendered))
+
+
 def story_card(story):
     title, description = story_copy(story, story.body)
     ui = discord.ui
@@ -493,7 +510,7 @@ def story_card(story):
     else:
         card.add_item(heading)
     card.add_item(ui.Separator())
-    card.add_item(ui.TextDisplay(description))
+    card.add_item(ui.TextDisplay(news_body(description)))
     if story.image:
         card.add_item(ui.MediaGallery(discord.MediaGalleryItem(story.image)))
     label = "Read on Wowhead" if story.source == "Wowhead" else "Read on Blizzard"
