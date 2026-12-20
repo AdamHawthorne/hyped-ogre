@@ -103,11 +103,11 @@ class RaidPosterWorkflowTests(unittest.IsolatedAsyncioTestCase):
         poster = raid_poster.RaidPosterView(self.cog, 42, draft)
         heading = "<Hyped> Raid #1 · Ony + Hyjal - Progression"
         self.assertIn(heading, poster.description())
-        self.assertIn("Automatic: #ony-hyj-dec-20", poster.description())
+        self.assertIn("Automatic: #ony-hyj-sunday-20-dec", poster.description())
         interaction = SimpleNamespace(user=SimpleNamespace(id=42),
                                       response=SimpleNamespace(send_message=AsyncMock()))
         await self.buttons(poster)["Post / Update Raid"].callback(interaction)
-        self.assertIn("Create #ony-hyj-dec-20", interaction.response.send_message.await_args.args[0])
+        self.assertIn("Create #ony-hyj-sunday-20-dec", interaction.response.send_message.await_args.args[0])
 
         event = schedule.save_raid(self.path, 1, "2026-12-20 20:00", "Hyjal (20m)",
                                    "Ony (40m)", custom_title="Progression")

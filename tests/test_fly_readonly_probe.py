@@ -38,6 +38,18 @@ class ProbeTests(unittest.TestCase):
                     probe.probe("abc", "vol_test", "tag", "synthetic")
                     log.assert_any_call("Returned coin status:", status)
 
+    def test_raid_name_check_reports_counts_only(self):
+        for value in ("2/2", "1/2", "unavailable", "unexpected"):
+            reply = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK claimed " + value}
+            with patch.object(probe, "api", side_effect=[M, reply, M]), patch("builtins.print") as log:
+                if value == "unexpected":
+                    with self.assertRaises(probe.ReleaseUncertain):
+                        probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_not_called()
+                else:
+                    probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_any_call("Active raid channel names verified:", value)
+
     def test_instance_change_blocks(self):
         with patch.object(probe, "api", side_effect=[M, OK, {**M, "instance_id": "v2"}]):
             with self.assertRaises(probe.ReleaseUncertain):
