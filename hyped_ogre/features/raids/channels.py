@@ -56,12 +56,25 @@ def channel_name(event):
         day = datetime.fromisoformat(event["day"])
     else:
         day = datetime.fromisoformat(event["raid_at"]).astimezone(UK)
-    month = day.strftime("%b").lower()
-    if combined_raid_label(event):
-        return f"ony-hyj-{month}-{day.day}"
-    raw = (event.get("instance_1") or "raid").split(" (", 1)[0].lower()
-    slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-") or "raid"
-    return f"{slug[:75]}-{day.day}-{month}"
+    # Keep the familiar Ony + Hyjal order regardless of the picker slots.
+    combined = combined_raid_label(event)
+    raids = ["ony", "hyj"] if combined else []
+    for slot in ("instance_1", "instance_2", "instance_3"):
+        raw = (event.get(slot) or "").partition("(")[0].strip().lower()
+        if combined and raw in {"ony", "onyxia", "onyxia's lair", "hyjal", "mount hyjal"}:
+            continue
+        slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
+        if slug and slug not in raids:
+            raids.append(slug)
+    prefix = "-".join(raids)[:75].rstrip("-") or "raid"
+    return f"{prefix}-{day:%A}-{day.day}-{day:%b}".lower()
+
+
+async def sync_channel_name(channel, event):
+    expected = channel_name(event)
+    if channel.name != expected:
+        await bounded(channel.edit(name=expected, reason="Raid schedule updated"),
+                      "renaming raid channel")
 
 
 def raid_picker_label(event):
@@ -142,8 +155,7 @@ async def ensure_channel(guild, path, event):
         saved = event.get("dedicated_channel_id")
         if saved and saved != channel.id:
             raise ValueError("Saved dedicated channel ID differs from marked channel.")
-        if channel.name != channel_name(event):
-            await bounded(channel.edit(name=channel_name(event), reason="Raid schedule updated"), "renaming raid channel")
+        await sync_channel_name(channel, event)
     else:
         if not category.permissions_for(guild.me).manage_channels:
             raise ValueError("Ogre needs Manage Channels in the configured raid category.")
@@ -270,6 +282,12 @@ async def order_channels(guild, path):
         channel = by_id.get(event["dedicated_channel_id"])
         if owned(channel, guild, event):
             managed.append(channel)
+            # Startup and regular maintenance also cover already published
+            # raids, even when the channel positions are already correct.
+            try:
+                await sync_channel_name(channel, event)
+            except (discord.HTTPException, ValueError):
+                LOG.warning("Raid #%s channel rename delayed", event["raid_id"], exc_info=True)
     if not managed:
         return
     ordered = managed + [c for c in siblings if c.id not in {m.id for m in managed}]

@@ -81,6 +81,30 @@ def coin_status(guild, headers):
     return "pending"
 
 
+def raid_names(guild, headers):
+    """Compare the active, dedicated raid channels without exposing names or IDs."""
+    import json
+    from hyped_ogre.features.raids.channels import CATEGORY_ID, channel_name, marker
+    path = pathlib.Path("/data/raid_signup.db")
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
+        con.row_factory = sqlite3.Row
+        events = [dict(row) for row in con.execute(
+            "SELECT raid_id,raid_at,instance_1,instance_2,instance_3,dedicated_channel_id "
+            "FROM raids WHERE archived_at IS NULL AND dedicated_channel_id IS NOT NULL"
+        )]
+    url = f"https://discord.com/api/v10/guilds/{guild}/channels"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3) as response:
+        channels = {int(c["id"]): c for c in json.load(response)
+                    if c.get("parent_id") == str(CATEGORY_ID) and c["type"] in (0, 5)}
+    matched = 0
+    for event in events:
+        channel = channels.get(event["dedicated_channel_id"])
+        if (channel and channel.get("topic") == marker(event["raid_id"])
+                and channel["name"] == channel_name(event)):
+            matched += 1
+    return f"{matched}/{len(events)}"
+
+
 try:
     guild, headers = check()
 except Exception:
@@ -90,7 +114,11 @@ try:
     status = coin_status(guild, headers)
 except Exception:
     status = "unavailable"
-print("READ_ONLY_PROBE_OK", status)
+try:
+    names = raid_names(guild, headers)
+except Exception:
+    names = "unavailable"
+print("READ_ONLY_PROBE_OK", status, names)
 '''
 
 def probe(machine_id, volume, tag, token):
@@ -111,7 +139,8 @@ def probe(machine_id, volume, tag, token):
     result = api("POST", path + "/exec", token,
                  body={"command": ["python", "-c", GUEST], "timeout": 25}, timeout=35)
     verified = re.fullmatch(
-        r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?",
+        r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?"
+        r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?",
         result.get("stdout", "").strip(),
     )
     if result.get("exit_code") != 0 or not verified:
@@ -120,6 +149,8 @@ def probe(machine_id, volume, tag, token):
         raise ReleaseUncertain("Machine changed during read-only probe")
     if verified[1]:
         print("Returned coin status:", verified[1])
+    if verified[2]:
+        print("Active raid channel names verified:", verified[2])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
 
 def main():
