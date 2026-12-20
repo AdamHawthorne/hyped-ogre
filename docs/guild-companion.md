@@ -67,3 +67,9 @@ python -m compileall -q hyped_ogre
 ```
 
 Tests mock Discord membership, permission failures, signed requests, duplicate bank IDs, opt-in behaviour, full names and roster persistence. They do not prove a live deployment is reachable or that the Forever client accepts game actions. Follow [the addon client checklist](https://github.com/AdamHawthorne/hyped-addon/blob/feature/forever-rank-sync-testing/docs/TESTING.md).
+
+## Raid roster and party export (Guild Tools 0.7.0)
+
+In private #ogre, after publishing the roster, run `/raid export` with the raid number and one specific instance/split. This uses the same fresh visible/selected/available Sheet snapshot as roster confirmation; bench, absent and other split members are excluded. It does not change the Sheet or the published roster. The private file preserves exact character names and five-player party assignments. The default suggested plan prioritises tank/melee support, healer/mana clusters, hunters and casters. It is a heuristic based on class/spec/assigned role, not verified talent coverage or a WoWSims simulation.
+
+To reproduce a manual party board exactly, use the optional complete `parties` argument: `G1: Name One, Name Two; G2: Name Three`. All selected players must appear exactly once, groups cannot exceed five, and there are no silent substitutions. Review the exported preview before copying the text into `/hyped import` in the updated addon. `/hyped raid` opens the new raid tab. Invites are click-driven, and sorting only starts after the complete selected raid has joined. The export expires after six hours. Test the secure invite and subgroup APIs in the live Forever client before relying on them for progression.
