@@ -1,5 +1,5 @@
 import unittest
-from hyped_ogre.features.raids.party_export import build_export
+from hyped_ogre.features.raids.party_export import build_export, build_bundle
 
 def row(i, name, assignment, klass="Mage", role="DPS", spec="Fire"):
     return str(i), name, assignment, klass, role, spec
@@ -15,6 +15,21 @@ class PartyExportTests(unittest.TestCase):
         self.assertNotIn("Blue Mage", preview)
         with self.assertRaises(ValueError):
             build_export(9,"Hyjal",rows)
+    def test_all_teams_preserve_roster_and_specs(self):
+        selected = [row(1, "Big Snore", "Ony, Hyjal 🔸", "Warrior", "Tank", "Protection"),
+                    row(2, "Two Ears", "Ony, Hyjal 🔹", "Shaman", "Healer", "Restoration"),
+                    row(3, "Third Mage", "Hyjal", "Mage", "DPS", "Fire")]
+        data, summary = build_bundle(9, selected, now=123)
+        sections = data.split("END\n")
+        self.assertEqual(len(sections), 4)
+        self.assertIn("|ony|123|40", sections[0])
+        self.assertIn("|hyjal-orange|123|20", sections[1])
+        self.assertIn("|hyjal-blue|123|20", sections[2])
+        self.assertIn("Third Mage", sections[1])
+        self.assertNotIn("Third Mage", sections[2])
+        self.assertIn("|restoration", sections[2])
+        self.assertIn("Ony: 2", summary)
+
     def test_auto_and_validation(self):
         rows = [row(1, "Tank One", "Hyjal","Warrior","Tank","Protection"),
                 row(2,"Healer One","Hyjal","Priest","Healer","Holy"),

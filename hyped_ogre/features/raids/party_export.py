@@ -168,7 +168,7 @@ def explicit_plan(raiders, text, limit):
     return parties
 
 
-def build_export(raid_id, team, entries, override=None, now=None):
+def build_export(raid_id, team, entries, override=None, now=None, *, include_specs=False):
     raiders = select_team(entries, team)
     limit = TEAM_LIMITS[team]
     parties = explicit_plan(raiders, override, limit) if override else optimise(raiders, limit)
@@ -178,5 +178,44 @@ def build_export(raid_id, team, entries, override=None, now=None):
         if not members:
             continue
         preview.append(f"**G{number}** " + ", ".join(f"{r.name} ({r.tag})" for r in members))
-        lines.extend(f"CHAR|{number}|{r.name}|{r.klass.upper()}|{r.tag}" for r in members)
+        for r in members:
+            spec = re.sub(r"[^a-z0-9 -]", "", r.spec)[:30] or "unknown"
+            lines.append(f"CHAR|{number}|{r.name}|{r.klass.upper()}|{r.tag}" +
+                         (f"|{spec}" if include_specs else ""))
     return "\n".join(lines + ["END"]) + "\n", "\n".join(preview), len(raiders)
+
+
+def build_bundle(raid_id, entries, now=None):
+    """One copy/paste for all selected instance/split plans; never mix teams."""
+    stamp = int(time.time() if now is None else now)
+    tokens = {token.strip().lower() for row in entries
+              for token in row[2].split(",")}
+    split = bool(tokens & {"hyjal 🔸", "hyjal 🔹"})
+    teams = []
+    for team in TEAM_LIMITS:
+        if team == "Hyjal" and split:
+            continue
+        if team == "Hyjal 🔸" and split and "hyjal" in tokens:
+            teams.append(team)
+        elif team.lower() in tokens:
+            teams.append(team)
+    if not teams:
+        raise ValueError("No assigned raid teams. Check the selected Sheet rows.")
+    data, summary = [], []
+    for team in teams:
+        plan, _, count = build_export(raid_id, team, entries, now=stamp, include_specs=True)
+        data.append(plan)
+        summary.append(f"{team}: {count}")
+    combined = "".join(data)
+    if len(combined.encode("utf-8")) > 32768:
+        raise ValueError("All-team export is too large; export individual teams.")
+    return combined, " · ".join(summary)
+
+
+def bundle_attachment(raid_id, entries):
+    """Discord adapter; roster publication has already been committed."""
+    from io import BytesIO
+    import discord
+    data, summary = build_bundle(raid_id, entries)
+    return (f"**Raid addon export** — {summary}\nOpen the attachment, copy all, /hyped import, then paste.",
+            discord.File(BytesIO(data.encode("utf-8")), filename=f"hyped-raid-{raid_id}-all.txt"))

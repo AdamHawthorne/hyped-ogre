@@ -2481,14 +2481,19 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
                 discord.HTTPException) as exc:
             await interaction.followup.send(f"Raid confirm: {exc}", ephemeral=True)
             return
-        await interaction.followup.send(
-            f"Raid #{number} roster published. Sign-ups remain open and "
-            "Sheet assignments stay editable. Announce selected players from /raid poster.",
-            ephemeral=True,
-        )
+        from hyped_ogre.features.raids.party_export import bundle_attachment
+        response = (f"Raid #{number} roster published. Sign-ups remain open and "
+                    "Sheet assignments stay editable.")
+        try:
+            export_note, attachment = bundle_attachment(number, approved)
+        except ValueError as exc:
+            await interaction.followup.send(response + f" Addon export unavailable: {exc}", ephemeral=True)
+        else:
+            await interaction.followup.send(response + "\n" + export_note, file=attachment,
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="export", description="Export a selected raid team and parties to Hyped Guild Tools")
-    @app_commands.describe(number="Published raid number", team="Specific instance and split",
+    @app_commands.describe(number="Published raid number", team="Optional specific instance/split (default: all teams)",
                            parties="Optional exact layout: G1: Name, Name; G2: Name, Name")
     @app_commands.choices(team=[
         app_commands.Choice(name="Onyxia", value="Ony"),
@@ -2499,10 +2504,10 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         app_commands.Choice(name="Barrows Blue", value="Barrows 🔹"),
         app_commands.Choice(name="UBRS", value="UBRS"),
     ])
-    async def export(self, interaction: discord.Interaction, number: int, team: str,
+    async def export(self, interaction: discord.Interaction, number: int, team: str | None = None,
                      parties: str | None = None):
         from io import BytesIO
-        from hyped_ogre.features.raids.party_export import build_export, TEAM_SLUGS
+        from hyped_ogre.features.raids.party_export import build_export, TEAM_SLUGS, bundle_attachment
         if not self.allowed(interaction):
             await interaction.response.send_message("Owner-only in private #ogre.", ephemeral=True)
             return
@@ -2512,16 +2517,23 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
             if not event or event.get("archived_at") or not event.get("roster_published"):
                 raise ValueError("Publish the active raid roster first.")
             approved = await asyncio.to_thread(raid_sheets_v3.read_selected, RAID_DB, number)
+            if team is None:
+                if parties:
+                    raise ValueError("Choose a team for a manual group layout.")
+                note, attachment = bundle_attachment(number, approved)
+                await interaction.followup.send(note, file=attachment, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+                return
             data, preview, count = build_export(number, team, approved, parties)
         except (ValueError, RuntimeError, sqlite3.Error) as exc:
             await interaction.followup.send(f"Raid export: {exc}", ephemeral=True)
             return
-        label = "Exact party plan" if parties else "Suggested parties (review before import)"
+        label = "Exact party plan" if parties else "Suggested parties"
         message = f"**Raid #{number} · {team} · {count} selected**\n{label}\n{preview}"
         if len(message) > 1900:
             message = f"Raid #{number} · {team} · {count} selected. {label}; preview in the addon."
         await interaction.followup.send(
-            message + "\nOpen the attachment, copy all text, then /hyped import in game.",
+            message + "\nOpen the attachment, copy all text, then paste into /hyped import in game.",
             file=discord.File(BytesIO(data.encode("utf-8")),
                               filename=f"hyped-raid-{number}-{TEAM_SLUGS[team]}.txt"),
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
