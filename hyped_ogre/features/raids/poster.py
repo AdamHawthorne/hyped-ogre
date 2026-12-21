@@ -389,7 +389,15 @@ class RaidRosterPreview(discord.ui.View):
                 response += f" Ogre could not announce: {exc}"
             else:
                 response += f" Ogre pinged selected raiders once: {link}"
-        await interaction.followup.send(response, ephemeral=True)
+        # The successful confirmation includes the exact approved roster snapshot.
+        from hyped_ogre.features.raids.party_export import bundle_attachment
+        try:
+            export_note, attachment = bundle_attachment(self.raid_id, current)
+        except ValueError as exc:
+            await interaction.followup.send(response + f" Addon export unavailable: {exc}", ephemeral=True)
+        else:
+            await interaction.followup.send(response + "\n" + export_note, file=attachment,
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.button(label="Publish roster only", style=discord.ButtonStyle.success)
     async def publish_only(self, interaction: discord.Interaction, button: discord.ui.Button):
