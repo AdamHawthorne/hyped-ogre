@@ -58,6 +58,41 @@ def record_announcement(path, raid_id, channel_id, message_id, selected):
         )
 
 
+def reconcile_roster(con, raid_id, roster):
+    """Keep the active post's recipients in the public roster transaction."""
+    active = con.execute(
+        "SELECT 1 FROM raid_ack_announcements a JOIN raids r USING (raid_id) "
+        "WHERE raid_id=? AND r.roster_published=1 AND r.archived_at IS NULL "
+        "AND a.retracted_at IS NULL AND a.deleted_at IS NULL", (raid_id,)
+    ).fetchone()
+    if not active:
+        return
+    # Guests appear in the grid but cannot react on behalf of a raid spot.
+    desired = {}
+    for name, _, _, _, _, member_id in roster:
+        if member_id.isdecimal() and int(member_id) > 0:
+            desired[member_id] = name[:80]
+    existing = con.execute(
+        "SELECT discord_id, character FROM raid_ack_members "
+        "WHERE raid_id=? ORDER BY position", (raid_id,)
+    ).fetchall()
+    if existing == list(desired.items()):
+        return
+    con.executemany(
+        "DELETE FROM raid_ack_members WHERE raid_id=? AND discord_id=?",
+        [(raid_id, uid) for uid, _ in existing if uid not in desired],
+    )
+    # Never overwrite acknowledged_at for a retained Discord account.
+    con.executemany(
+        "INSERT INTO raid_ack_members (raid_id, discord_id, character, position) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT(raid_id, discord_id) DO UPDATE SET "
+        "character=excluded.character, position=excluded.position",
+        [(raid_id, uid, name, i) for i, (uid, name) in enumerate(desired.items())],
+    )
+    con.execute("UPDATE raid_ack_announcements SET needs_refresh=1 WHERE raid_id=?",
+                (raid_id,))
+
+
 def acknowledge(path, channel_id, message_id, member_id):
     """Return raid_id when this is a NEW acknowledgement; otherwise None."""
     with database(path) as con:
@@ -164,6 +199,8 @@ def render(raid_id, awaiting, total, panel_url=None):
     panel_url remains accepted for older callers; the linked V1 embed
     title already takes players to the original V2 signup message.
     """
+    if not total:
+        return "**No Discord members currently selected.**"
     intro = f"React below to confirm raid spot {ACK_EMOJI}"
     if awaiting:
         mentions = " ".join(f"<@{int(member_id)}>" for member_id, _ in awaiting)
