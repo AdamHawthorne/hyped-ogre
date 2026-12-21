@@ -277,7 +277,10 @@ async def refresh(bot, path, raid_id, guild_id):
         acknowledged_ids={member_id for member_id, _, acked in entries
                           if acked is not None},
     )
-    if [e.to_dict() for e in message.embeds] != [e.to_dict() for e in embeds]:
+    # A first reaction can arrive before the public grid has been cached.
+    # Only clear the previous grid when there are no recipients either.
+    if ((embeds or not entries)
+            and [e.to_dict() for e in message.embeds] != [e.to_dict() for e in embeds]):
         await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
     # Keep the Sheet tick in the same retry boundary as the public message.
     # A configured but temporarily unavailable Sheet leaves needs_refresh set.
