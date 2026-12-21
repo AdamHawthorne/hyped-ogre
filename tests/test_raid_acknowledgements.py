@@ -134,6 +134,35 @@ class RaidAcknowledgementTests(unittest.TestCase):
             schedule.ensure_raid_fields(path)
             self.assertEqual(schedule.read_raid(path, 1)["signup_open"], 1)
 
+    def test_live_post_tracks_accounts_including_repair_and_empty_team(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            self.setup_raid(path)
+            schedule.raid_status(path, 1, "confirm",
+                                 confirmed_entries=[("42", "Snore", "Hyjal")])
+            roster = [("Alt", "Blue", "Warrior", "Tank", "", "42"),
+                      ("Guest", "Blue", "Mage", "DPS", "", ""),
+                      ("New", "Orange", "Mage", "DPS", "", "44")]
+            sheet._save_public_for_one(path, 1, roster)
+            ack.record_announcement(path, 1, 123, 456, [("42", "Snore"), ("43", "Old")])
+            ack.acknowledge(path, 123, 456, 42)
+            stamp = ack.members(path, 1)[0][2]
+            self.assertIsNotNone(stamp)
+            ack.mark_refreshed(path, 1)
+            # Already cached before deployment, with stale recipients.
+            self.assertEqual(sheet._save_public_for_one(path, 1, roster), set())
+            self.assertEqual(ack.dirty_announcements(path), [1])
+            self.assertEqual(ack.members(path, 1), [("42", "Alt", stamp), ("44", "New", None)])
+            self.assertIsNone(ack.acknowledge(path, 123, 456, 43))
+            self.assertEqual(ack.acknowledge(path, 123, 456, 44), 1)
+            ack.mark_refreshed(path, 1)
+            sheet._save_public_for_one(path, 1, roster)
+            self.assertEqual(ack.dirty_announcements(path), [])
+            sheet._save_public_for_one(path, 1, [])
+            self.assertEqual(ack.members(path, 1), [])
+            self.assertNotIn("All 0", ack.render(1, [], 0))
+            self.assertEqual(ack.announcement(path, 1), (123, 456))
+
     def test_published_roster_follows_new_sheet_selections(self):
         """Published teams update without reopening or repinging any members."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,6 +175,7 @@ class RaidAcknowledgementTests(unittest.TestCase):
             char_id = raid.member_characters(43, path)[0][0]
             signup_with_export(1, 43, char_id, path)
             event = schedule.read_raid(path, 1)
+            ack.record_announcement(path, 1, 123, 456, [("42", "Snore")])
             body = sheet._rows(path, event, {})
             names = {r[1]: r for r in body if r[16]}
             names["Snore"][9:14] = ["Selected", "Yes", "Yes", "No", "No"]
@@ -166,10 +196,12 @@ class RaidAcknowledgementTests(unittest.TestCase):
                 self.assertEqual([r[0] for r in
                                   schedule.read_public_roster(path, 1)],
                                  ["Snore", "New Mage"])
+                self.assertEqual(ack.pending(path, 1), [("42", "Snore"), ("43", "New Mage")])
                 next(row for row in rows if row[1] == "Snore")[9] = "Not selected"
                 sync_tab.return_value = (0, rows)
                 _, changed = sheet.sync_once(path)
                 self.assertEqual(changed, {1})
                 self.assertEqual(schedule.read_public_roster(path, 1),
                                  [("New Mage", "Hyjal")])
+                self.assertEqual(ack.pending(path, 1), [("43", "New Mage")])
             self.assertEqual(schedule.read_raid(path, 1)["signup_open"], 1)

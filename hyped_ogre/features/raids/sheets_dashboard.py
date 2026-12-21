@@ -1744,6 +1744,9 @@ def _save_public_for_one(db_path, raid_id, selected):
             "COALESCE(spec,''), COALESCE(discord_id,'') FROM raid_public_roster "
             "WHERE raid_id=? ORDER BY position", (raid_id,)
         ).fetchall()
+        # Repair older posts too, even when the cached grid is already correct.
+        from cogs.raid_acknowledgements import reconcile_roster
+        reconcile_roster(con, raid_id, desired)
         if current == desired:
             return set()
         from datetime import datetime, timezone
