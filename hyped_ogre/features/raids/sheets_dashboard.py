@@ -7,6 +7,7 @@ The old RM tabs are intentionally left intact as read-only migration backups.
 from datetime import datetime
 import logging
 import os
+import re
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -19,6 +20,7 @@ from cogs.raid_schedule import (confirmed_roster, database, read_raid,
                                 read_signup_roster, set_wcl_url, validate_wcl_url)
 
 from hyped_ogre.features.raids import season
+from hyped_ogre.features.raids.signup_reference import CLASS_SPECS
 
 UK = ZoneInfo("Europe/London")
 LOGGER = logging.getLogger(__name__)
@@ -173,6 +175,17 @@ def delete_raid_tab(raid_id):
         return True
     finally:
         session.close()
+
+
+def _raid_dps_spec(class_name, leadership_notes):
+    """Only a leading [DPS: Shadow] style assignment changes this raid's role."""
+    match = re.match(r"^\s*\[DPS:\s*([^\[\]\r\n]+)\]", leadership_notes or "", re.I)
+    if match:
+        requested = match[1].strip().casefold()
+        for spec, roles in CLASS_SPECS.get(class_name, {}).items():
+            if spec.casefold() == requested and "DPS" in roles:
+                return spec
+    return None
 
 
 def _group(signup, absent):
@@ -369,6 +382,9 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             history.get(member_id, "— · — · — | — · — · —"),
             instance_choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
+        if not absent and (spec := _raid_dps_spec(row[2], row[14])):
+            row[3:5] = [spec, "DPS"]
+            signup = {**signup, "spec": spec, "role": "DPS"}
         groups[_group(signup, absent)].append(row)
 
     for member_id, absence in absent_by_member.items():
@@ -452,7 +468,9 @@ def _approved(rows, event, *, include_details=False):
             assignment.append("Selected players")
         entry = (row[16].strip(), row[1].strip()[:80], ", ".join(assignment))
         if include_details:
-            entry += (row[2].strip(), row[4].strip(), row[3].strip())
+            # The preview can read a leadership edit before the next sync.
+            spec = _raid_dps_spec(row[2].strip(), row[14])
+            entry += (row[2].strip(), "DPS" if spec else row[4].strip(), spec or row[3].strip())
         entries.append(entry)
     return entries[:60]
 
