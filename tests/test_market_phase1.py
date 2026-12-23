@@ -197,3 +197,16 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             result = await cog.search("123", 5)
             self.assertEqual(result["embed"].title, "Example")
             self.assertEqual(s.lookup(self.path, "example"), [(123, "Example")])
+
+    def test_hourly_volume(self):
+        self.assertEqual(market.hourly_volume([(0, 1, 1, None, None)]), {})
+        rows = [(3600 * i, 1, 1, 20, 30) for i in range(720)]
+        rows.append((719 * 3600 + 5, 1, 1, 2, 3))
+        hours = market.hourly_volume(rows)
+        self.assertEqual(len(hours), 720)
+        self.assertEqual(hours[719], [22, 33])
+        with patch.object(market.ImageDraw.ImageDraw, "text") as draw:
+            market.chart(rows, 30)
+            self.assertIn(
+                "Peak hourly volume 33", [call.args[1] for call in draw.call_args_list]
+            )
