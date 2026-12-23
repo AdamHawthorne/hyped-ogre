@@ -244,14 +244,14 @@ def award_line(snapshot, award, icons, *, legend=False):
     ranked = [(name, value) for name, value in snapshot.ranking(metric) if value > 0]
     if not ranked:
         return None
-    lines = [f"{category_icon(icons, metric)}**{title}**"]
+    lines = [f"### {category_icon(icons, metric)}{title}"]
     for name, value in ranked[:3]:
         rank = 1 + sum(v > value for _, v in ranked)
         crown = icon(icons, "ogrecrown") if legend and rank == 1 else ""
         # Keep the award block compact even for unusually long profile names.
         display = safe(name[:60])
         if rank == 1:
-            lines.append(f"## {crown}{display}\n`#1` **{value:,}** {unit}")
+            lines.append(f"`#1` {crown}**{display}** · **{value:,}** {unit}")
         else:
             lines.append(f"`#{rank}` **{display}** · {value:,} {unit}")
     more = sum(value == ranked[2][1] for _, value in ranked[3:]) if len(ranked) > 3 else 0
@@ -538,6 +538,7 @@ class Panel(discord.ui.View):
             pages = awards_pages(snap, full=True, guild=interaction.guild)
             await interaction.followup.send(embed=pages[0],
                 view=AwardsView(interaction, snap, pages) if len(pages) > 1 else None, ephemeral=True)
+
 
 
 
