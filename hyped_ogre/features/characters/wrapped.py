@@ -1,0 +1,255 @@
+"""Private Hyped Wrapped previews. Only Blizzard character lifetime counters."""
+import asyncio
+import csv
+from dataclasses import dataclass
+import io
+import os
+import time
+
+import aiohttp
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from ..classrooms.config import GUILD_ID
+from . import armory, guild_craft_sync as census
+
+# English labels from the Forever Statistics tab. Do not infer absent values.
+METRICS = (
+    "Total deaths", "Deaths from falling", "Deaths from drowning",
+    "Deaths from fire and lava", "Total deaths from other players",
+    "Total raid and dungeon deaths", "Rebirthed by druids",
+    "Summons accepted", "Flight paths taken", "Number of times hearthed",
+    "Critters killed", "Quests abandoned", "Quests completed", "Total kills",
+    "Total 5-player dungeons entered", "Need rolls made on loot",
+    "Greed rolls made on loot", "Epic items looted", "Fish caught",
+    "Beverages consumed", "Healthstones used", "Health potions consumed",
+    "Times camped", "Total Honorable Kills", "Duels won",
+)
+DEATHS = METRICS[0]
+BY_NAME = {label.casefold(): label for label in METRICS}
+BY_NAME["total honourable kills"] = "Total Honorable Kills"
+HIGHLIGHTS = ("Deaths from falling", "Summons accepted", "Critters killed",
+              "Quests abandoned", "Need rolls made on loot", "Fish caught",
+              "Beverages consumed", "Times camped")
+BATCH = 4
+TTL = 900
+
+
+class Unavailable(Exception):
+    """Safe error text for the requesting Discord member."""
+
+
+def parse_counters(payload, member):
+    if not isinstance(payload, dict):
+        return {}
+    char = payload.get("character")
+    if char is not None:
+        if not isinstance(char, dict) or char.get("id", member["id"]) != member["id"]:
+            return {}
+        if char.get("slug") and str(char["slug"]).lower() != member["slug"]:
+            return {}
+        if char.get("name") and char.get("surname"):
+            if armory.slug(f"{char['name']} {char['surname']}") != member["slug"]:
+                return {}
+
+    result = {}
+    pending = [payload]
+    while pending:
+        node = pending.pop()
+        for key in ("categories", "sub_categories"):
+            children = node.get(key)
+            if isinstance(children, list):
+                pending.extend(item for item in children if isinstance(item, dict))
+        stats = node.get("statistics")
+        if not isinstance(stats, list):
+            continue
+        for item in stats:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if isinstance(name, dict):
+                name = name.get("en_GB") or name.get("en_US")
+            key = BY_NAME.get(" ".join(str(name).split()).casefold())
+            value = item.get("quantity")
+            if key and type(value) is int and value >= 0:
+                result[key] = value
+    return result
+
+
+@dataclass
+class Snapshot:
+    rows: dict
+    stamp: int
+    warning: str = ""
+
+    def ranking(self, metric):
+        return sorted(((name, row[metric]) for name, row in self.rows.items()
+                       if metric in row), key=lambda pair: (-pair[1], pair[0].casefold()))
+
+
+async def fetch_one(session, headers, params, member):
+    url = f"{armory.HOST}/profile/wow/character/{member['slug']}/achievements/statistics"
+    try:
+        async with session.get(url, headers=headers, params=params,
+                               allow_redirects=False) as response:
+            if response.status != 200:
+                return response.status, {}
+            return 200, parse_counters(await response.json(), member)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return 0, {}
+
+
+async def scan():
+    if not armory.credentials_configured():
+        raise Unavailable("Ogre’s Blizzard credentials are missing.")
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+        token = await census.access_token(session)
+        if not isinstance(token, str) or not token:
+            raise Unavailable("Blizzard authentication failed. Please try again later.")
+        headers = {"Authorization": "Bearer " + token}
+        params = {"namespace": armory.NAMESPACE, "locale": "en_GB"}
+        members = await census.fetch_members(session, headers, params)
+        if not members:
+            raise Unavailable("Could not verify the Hyped roster on Blizzard EU.")
+        rows = {m["name"]: {} for m in members}
+        eligible = [m for m in members if type(m["level"]) is not int or m["level"] >= 10]
+        warning = ""
+        deadline = time.monotonic() + 240
+        for start in range(0, len(eligible), BATCH):
+            if time.monotonic() >= deadline:
+                warning = "Partial scan. The request timed out."
+                break
+            batch = eligible[start:start + BATCH]
+            results = await asyncio.gather(*(fetch_one(session, headers, params, m)
+                                             for m in batch))
+            for member, (status, counters) in zip(batch, results):
+                rows[member["name"]] = counters
+                if status == 429:
+                    warning = "Partial scan. Blizzard rate limit reached."
+                elif status == 401:
+                    warning = "Partial scan. Blizzard authorisation expired."
+            if warning:
+                break
+            if start + BATCH < len(eligible):
+                await asyncio.sleep(1)
+        if not any(rows.values()):
+            raise Unavailable(warning or "Blizzard returned no usable character statistics.")
+        return Snapshot(rows, int(time.time()), warning)
+
+
+def board(snapshot, stat=None, character=None):
+    rows = snapshot.rows
+    count = len(rows)
+    coverage = sum(bool(v) for v in rows.values())
+    heading = "Hyped Wrapped"
+    lines = [f"**{coverage}/{count}** guild characters with data · <t:{snapshot.stamp}:R>"]
+    if snapshot.warning:
+        lines.append(snapshot.warning)
+    if character:
+        slug = armory.slug(character.replace("-", " ")) or armory.slug(character)
+        name = next((n for n in rows if slug and armory.slug(n) == slug), None)
+        if not name:
+            raise Unavailable("No match on Hyped’s roster. Use the full name, for example Fu Ming.")
+        heading += f" · {name}"
+        lines.append("")
+        for metric in ([stat] if stat else METRICS):
+            if metric in rows[name]:
+                value = rows[name][metric]
+                ranked = snapshot.ranking(metric)
+                rank = 1 + sum(v > value for _, v in ranked)
+                lines.append(f"{metric} **{value:,}** · #{rank}/{len(ranked)}")
+        if not rows[name] or (stat and stat not in rows[name]):
+            lines.append("No reported value for this selection.")
+    else:
+        metric = stat or DEATHS
+        ranked = snapshot.ranking(metric)
+        lines.append(f"\n**{metric}** · {len(ranked)}/{count} reporting")
+        if not ranked:
+            lines.append("No reported values.")
+        prior = None
+        for i, (name, value) in enumerate(ranked[:10 if stat else 5], 1):
+            if value != prior:
+                rank = i
+            lines.append(f"`#{rank}` {name} · **{value:,}**")
+            prior = value
+        if not stat:
+            lines.append("\n**Other guild records**")
+            for label in HIGHLIGHTS:
+                top = snapshot.ranking(label)
+                if top and top[0][1] > 0:
+                    winner, high = top[0]
+                    ties = sum(v == high for _, v in top) - 1
+                    extra = f" (+{ties} tied)" if ties else ""
+                    lines.append(f"{label} · **{winner}**{extra} · {high:,} ({len(top)}/{count})")
+    embed = discord.Embed(title=heading, description="\n".join(lines), colour=0xDF9D47)
+    embed.set_footer(text="Blizzard EU · Lifetime per character · Includes time before Hyped · Missing values excluded")
+    return embed
+
+
+def export_csv(snapshot):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Character", "Fetched (Unix)", "Scan warning", *METRICS])
+    for name, values in sorted(snapshot.rows.items()):
+        writer.writerow([name if name[0].isalnum() else "'" + name, snapshot.stamp,
+                         snapshot.warning, *(values.get(key, "") for key in METRICS)])
+    return discord.File(io.BytesIO(output.getvalue().encode("utf-8-sig")),
+                        filename="Hyped-Wrapped-Lifetime.csv")
+
+
+class Wrapped(commands.Cog):
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.snapshot = None
+        self.next_scan = 0.0
+
+    async def current(self):
+        async with self.lock:
+            if time.monotonic() < self.next_scan:
+                if self.snapshot:
+                    return self.snapshot
+                raise Unavailable("Blizzard scan unavailable. Please retry in a minute.")
+            self.snapshot = None
+            self.next_scan = time.monotonic() + 60
+            try:
+                self.snapshot = await scan()
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                raise Unavailable("Blizzard EU is unavailable. Please try again later.") from None
+            finally:
+                self.next_scan = time.monotonic() + (TTL if self.snapshot else 60)
+            return self.snapshot
+
+    @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
+    @app_commands.guild_only()
+    @app_commands.describe(stat="Choose a top ten, or leave blank for highlights",
+                           character="Full character name, for example Big Snore",
+                           export="Bot owner only: attach all 25 counters for the whole roster")
+    @app_commands.choices(stat=[app_commands.Choice(name=m, value=m) for m in METRICS])
+    async def wrapped(self, interaction: discord.Interaction, stat: str | None = None,
+                      character: app_commands.Range[str, 1, 60] | None = None,
+                      export: bool = False):
+        if interaction.guild_id != GUILD_ID or (export and str(interaction.user.id) != os.getenv("OWNER_ID")):
+            await interaction.response.send_message("Unavailable here. Only Ogre’s owner can export.",
+                                                    ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if self.lock.locked() or time.monotonic() >= self.next_scan:
+            await interaction.edit_original_response(
+                content="Checking Hyped’s Blizzard roster and lifetime stats. This can take a few minutes."
+            )
+        try:
+            snapshot = await self.current()
+            embed = board(snapshot, stat, character)
+        except Unavailable as exc:
+            await interaction.edit_original_response(content=str(exc))
+            return
+        await interaction.edit_original_response(
+            content=None, embed=embed, attachments=[export_csv(snapshot)] if export else [],
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+async def setup(bot):
+    await bot.add_cog(Wrapped())
