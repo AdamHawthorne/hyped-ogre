@@ -7,7 +7,9 @@ import re
 from pathlib import Path
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
+import aiohttp
 import discord
 
 from ..classrooms.config import GUILD_ID
@@ -40,7 +42,7 @@ FUNNY = (
     ("Commitment Issues", "Quests abandoned", "quests abandoned"),
     ("Druid's Favourite", "Rebirthed by druids", "rebirths"),
     ("Professional Passenger", "Summons accepted", "summons accepted"),
-    ("Camping Trip", "Times camped", "times camped"),
+    ("Professional Camper", "Times camped", "times camped"),
     ("Swimming Lessons", "Deaths from drowning", "drownings"),
     ("Playing with Fire", "Deaths from fire and lava", "fire/lava deaths"),
     ("Healthstone Enthusiast", "Healthstones used", "healthstones used"),
@@ -180,7 +182,7 @@ WINNER_LINES = {
     "Quests abandoned": "Ogre finds your abandoned quests. Ogre is not doing them.",
     "Rebirthed by druids": "Ogre thanks druids for keeping this one operational.",
     "Summons accepted": "Ogre says legs are optional when warlock online.",
-    "Times camped": "Ogre sees you have made friends with graveyard.",
+    "Times camped": "Ogre impressed. You even grind logging out.",
     "Deaths from drowning": "Ogre says breathe air. Not water. Very simple.",
     "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
     "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
@@ -305,7 +307,68 @@ def leaderboard(snapshot, metric, *, guild=None):
                  "\n\n".join(lines) or "No reported values.")
 
 
-def personal(snapshot, name, *, guild=None):
+def portrait_url(payload, name, member_id):
+    """Accept only a matching character's official Forever EU avatar."""
+    if not isinstance(payload, dict):
+        return None
+    char = payload.get("character")
+    path = armory.slug(name)
+    if (not isinstance(char, dict) or type(member_id) is not int
+            or char.get("id") != member_id or not path):
+        return None
+    if char.get("slug") and str(char["slug"]).lower() != path:
+        return None
+    if char.get("name") and char.get("surname"):
+        if armory.slug(f"{char['name']} {char['surname']}") != path:
+            return None
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        return None
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("key") != "avatar":
+            continue
+        url = asset.get("value")
+        if not isinstance(url, str) or len(url) > 2048:
+            continue
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme == "https" and parsed.netloc == "render.worldofwarcraft.com"
+                    and re.fullmatch(rf"/forever-eu/character/[0-9]+/{member_id}-avatar\.(?:jpg|png|webp)",
+                                     parsed.path) and not parsed.fragment):
+                return url
+        except ValueError:
+            continue
+    return None
+
+
+async def fetch_portrait(snapshot, name):
+    """Optional on-demand media lookup; never block a card on missing media."""
+    from . import guild_craft_sync as census
+
+    path = armory.slug(name)
+    member = snapshot.members.get(name, {})
+    member_id = member.get("id")
+    if not path or type(member_id) is not int or not armory.credentials_configured():
+        return None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            token = await census.access_token(session)
+            if not isinstance(token, str) or not token:
+                return None
+            async with session.get(
+                f"{armory.HOST}/profile/wow/character/{path}/character-media",
+                headers={"Authorization": "Bearer " + token},
+                params={"namespace": armory.NAMESPACE, "locale": "en_GB"},
+                allow_redirects=False,
+            ) as response:
+                if response.status == 200:
+                    return portrait_url(await response.json(), name, member_id)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        pass
+    return None
+
+
+def personal(snapshot, name, *, guild=None, portrait=None):
     icons = guild_icons(guild)
     data = snapshot.rows[name]
     # Rank by percentile, not raw rank alone; show every curated first place.
@@ -344,7 +407,10 @@ def personal(snapshot, name, *, guild=None):
         lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in list(data.items())[:5])
         if not data:
             lines.append("No reported values.")
-    return embed("Hyped Wrapped 2026", "\n\n".join(lines))
+    card = embed("Hyped Wrapped 2026", "\n\n".join(lines))
+    if portrait:
+        card.set_thumbnail(url=portrait)
+    return card
 
 
 def breakdown(snapshot, name, page, *, guild=None):
@@ -410,16 +476,19 @@ class Picker(PrivateView):
             if value not in owned:
                 await interaction.followup.send("Character registration no longer available.", ephemeral=True)
                 return
-            await interaction.edit_original_response(content=None, embed=personal(self.snapshot, value, guild=interaction.guild),
-                view=PersonalView(interaction, self.snapshot, value))
+            portrait = await fetch_portrait(self.snapshot, value)
+            await interaction.edit_original_response(content=None,
+                embed=personal(self.snapshot, value, guild=interaction.guild, portrait=portrait),
+                view=PersonalView(interaction, self.snapshot, value, portrait=portrait))
         else:
             await interaction.response.edit_message(content=None, embed=leaderboard(self.snapshot, value, guild=interaction.guild))
 
 
 class PersonalView(PrivateView):
-    def __init__(self, interaction, snapshot, name, page=None):
+    def __init__(self, interaction, snapshot, name, page=None, *, portrait=None):
         super().__init__(interaction, snapshot)
         self.name, self.page = name, page
+        self.portrait = portrait
         self.shared = False
         self.share_lock = asyncio.Lock()
         if page is not None:
@@ -433,7 +502,7 @@ class PersonalView(PrivateView):
                 self.add_item(button)
 
     def with_page(self, interaction, page):
-        view = PersonalView(interaction, self.snapshot, self.name, page)
+        view = PersonalView(interaction, self.snapshot, self.name, page, portrait=self.portrait)
         view.shared = self.shared
         view.share_lock = self.share_lock
         view.share.disabled = self.shared
@@ -452,7 +521,7 @@ class PersonalView(PrivateView):
                     await interaction.followup.send("Character or private channel no longer available.", ephemeral=True)
                     return
                 # Explicit click is consent; sharing is confined to this test channel.
-                await interaction.channel.send(embed=personal(self.snapshot, self.name, guild=interaction.guild), allowed_mentions=MENTIONS)
+                await interaction.channel.send(embed=personal(self.snapshot, self.name, guild=interaction.guild, portrait=self.portrait), allowed_mentions=MENTIONS)
                 self.shared = True
                 button.disabled = True
             except (sqlite3.Error, discord.HTTPException):
@@ -509,8 +578,10 @@ class Panel(discord.ui.View):
             await interaction.followup.send("No matching registered characters reporting stats. Register your character first.",
                                             ephemeral=True)
         elif len(names) == 1:
-            await interaction.followup.send(embed=personal(snap, names[0], guild=interaction.guild),
-                view=PersonalView(interaction, snap, names[0]), ephemeral=True)
+            portrait = await fetch_portrait(snap, names[0])
+            await interaction.followup.send(
+                embed=personal(snap, names[0], guild=interaction.guild, portrait=portrait),
+                view=PersonalView(interaction, snap, names[0], portrait=portrait), ephemeral=True)
         else:
             await interaction.followup.send("Choose one of your registered characters.",
                 view=Picker(interaction, snap, names, "character"), ephemeral=True)
@@ -542,3 +613,4 @@ class Panel(discord.ui.View):
     @discord.ui.button(label="Next", custom_id="hyped_wrapped_v2:next")
     async def next(self, interaction, button):
         await self.navigate(interaction, 1)
+
