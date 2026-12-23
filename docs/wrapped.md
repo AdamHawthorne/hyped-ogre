@@ -12,3 +12,46 @@ These are lifetime character statistics, including activity before joining Hyped
 The first request triggers a scan with at most four simultaneous profile reads and a one-second pause between batches. Concurrent requests share the result for 15 minutes in memory. Rate limits and scan timeouts stop further batches and mark partial results. Blizzard may need a logout to refresh counters. The fetch timestamp is when Ogre obtained the snapshot.
 
 For a year-end comparison, keep dated exports and compare only matching characters with both readings. The command itself does not keep a history or infer account ownership.
+
+
+## Wrapped 2026 V2 private preview
+
+Run `/wrappedtest` as the configured `OWNER_ID` in a Hyped text channel
+where the default @everyone role cannot view the channel. Choose the channel
+carefully: any member with access can see the awards and share their personal
+card there. This command makes one new preview post; it does not alter other
+messages or publish weekly boards. Delete obsolete preview posts manually.
+
+- The gold awards embed uses the supplied right-side thumbnail. Positive
+  records appear first and the lighter awards below. All Awards opens the
+  extended set privately.
+- My Wrapped lists only the requesting member's registered characters with
+  reported stats. It highlights up to six distinctive curated rankings, with
+  denominators; tiny sample awards are not used as personal titles.
+- Full statistics pages through all available numeric readings. Leaderboards
+  pages through all discovered counter labels (including ID for unfamiliar
+  statistics) and shows the top five. Ties share rank; missing data is not zero.
+- Share My Wrapped sends the displayed character card only after an explicit
+  click and a fresh registration/channel check, to the same private channel.
+- Persistent panel buttons are bound to the exact posted snapshot and work
+  after restart. Individual ephemeral selection sessions expire after ten
+  minutes. Preview snapshots and their bindings expire after 90 days.
+- The original /wrapped command and 25-column CSV remain unchanged.
+
+The same bounded Blizzard scan now discovers additional finite nonnegative
+numeric statistics; fractional values are accepted for unfamiliar statistics.
+Units are not guessed (in particular, a time or currency label is not converted
+without API evidence). Additional counters require live API verification.
+The year label describes the release, not a calendar-year measurement.
+
+On startup and hourly thereafter (once the bot is ready), Ogre checks whether
+a successful UTC-day snapshot exists. The same scan lock/cooldown is reused;
+a warning-marked scan is retained but not accepted as a daily baseline. Store
+the date, roster Blizzard IDs, levels, names, available counters and warning in
+a separate SQLite database at `WRAPPED_DB_PATH` (by default `wrapped.db` beside
+`DB_PATH`, /data/wrapped.db in production). No registration data is copied.
+The database prunes records older than 90 days during the daily check. The
+collection does not publish anything. Weekly delta calculation, profession
+recipe-change tracking, exact reset baseline scheduling and new-member totals
+are future work; first readings and missing counters must not be treated as
+zero. Confirm applicable Blizzard retention terms before production rollout.
