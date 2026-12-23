@@ -197,3 +197,48 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             result = await cog.search("123", 5)
             self.assertEqual(result["embed"].title, "Example")
             self.assertEqual(s.lookup(self.path, "example"), [(123, "Example")])
+
+    def test_hourly_volume(self):
+        self.assertEqual(market.hourly_volume([(0, 1, 1, None, None)]), {})
+        rows = [(3600 * i, 1, 1, 20, 30) for i in range(720)]
+        rows.append((719 * 3600 + 5, 1, 1, 2, 3))
+        hours = market.hourly_volume(rows)
+        self.assertEqual(len(hours), 720)
+        self.assertEqual(hours[719], [22, 33])
+        with patch.object(market.ImageDraw.ImageDraw, "text") as draw:
+            market.chart(rows, 30)
+            self.assertIn(
+                "Peak hourly volume 33", [call.args[1] for call in draw.call_args_list]
+            )
+
+    def test_timer_upgrade(self):
+        self.add([listing()])
+        with s.db(self.path) as c:
+            c.execute("drop table timers")
+            c.execute("drop table timer_counts")
+        s.maintain(self.path, 113)
+        self.assertEqual(s.quote(self.path, 123, 1, 1)[2], 1)
+        self.add([listing() | {"time_left": "LONG"}, listing(2)], 3600)
+        self.add([listing() | {"time_left": "MEDIUM"}], 7200)
+        self.add([listing() | {"time_left": "SHORT"}], 7200, "commodities")
+        with s.db(self.path) as c:
+            self.assertEqual(
+                c.execute(
+                    "select bucket,earliest,latest from timers where f='items'"
+                ).fetchall(),
+                [(2, self.t + 10800, self.t + 14400)],
+            )
+            self.assertEqual(
+                c.execute(
+                    "select count(*) from timer_counts where bucket=0"
+                ).fetchone(),
+                (1,),
+            )
+        self.assertEqual(
+            s.timer_coverage(self.path), {"items": (1, 1), "commodities": (1, 1)}
+        )
+        with patch.object(time, "time", return_value=self.t + 31 * s.DAY):
+            s.maintain(self.path, 113)
+        with s.db(self.path) as c:
+            self.assertFalse(c.execute("select * from timers").fetchall())
+            self.assertFalse(c.execute("select * from timer_counts").fetchall())

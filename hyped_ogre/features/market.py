@@ -50,6 +50,18 @@ def freshness(state):
     return "\n".join(lines)
 
 
+def hourly_volume(points):
+    """Group changes by the UTC hour of the reporting snapshot."""
+    hours = {}
+    for stamp, _, _, incoming, outgoing in points:
+        if incoming is None and outgoing is None:
+            continue
+        pair = hours.setdefault(stamp // 3600, [0, 0])
+        pair[0] += incoming or 0
+        pair[1] += outgoing or 0
+    return hours
+
+
 def chart(points, days):
     img = Image.new("RGB", (960, 440), "black")
     d = ImageDraw.Draw(img)
@@ -85,14 +97,19 @@ def chart(points, days):
                 d.line((prev, pos), mint, width=3)
             d.circle(pos, 3, mint)
             prev = pos
+    hours = hourly_volume(points)
+    peak = max((max(pair) for pair in hours.values()), default=0)
+    value = f"{peak:,}" if hours else "pending"
+    caption = f"Peak hourly volume {value}"
+    label(935 - d.textlength(caption, font=font), 238, caption)
+    # On longer charts, preserve each direction's peak instead of adding hours.
     bins = {}
-    for t, _, _, a, b in points:
-        bucket = x(t) // 12 * 12
-        pair = bins.setdefault(bucket, [0, 0])
-        pair[0] += a or 0
-        pair[1] += b or 0
-    peak = max(max(pair) for pair in bins.values())
-    label(720, 238, f"Peak bin {peak:,}")
+    reported = {point[0] // 3600: point[0] for point in points}
+    for hour, pair in hours.items():
+        bucket = x(reported[hour]) // 12 * 12
+        prior = bins.setdefault(bucket, [0, 0])
+        prior[0] = max(prior[0], pair[0])
+        prior[1] = max(prior[1], pair[1])
     for xx, pair in bins.items():
         for offset, n, color in zip((0, 5), pair, (blue, pink)):
             if n:
@@ -479,6 +496,10 @@ class Market(commands.Cog):
             lines.append(
                 f"{f} checked <t:{k}:R> · last interval {str(t - prev) + 's' if prev else 'pending'}"
             )
+        for feed, (known, total) in (
+            await asyncio.to_thread(store.timer_coverage, self.path)
+        ).items():
+            lines.append(f"{feed} time left · {known:,}/{total:,} listings")
         if self.retry > time.time():
             lines.append(f"Retry <t:{int(self.retry)}:R>")
         lines.append(

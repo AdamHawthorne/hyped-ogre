@@ -39,6 +39,13 @@ STAPLES = {
     14344: "Large Brilliant Shard",
     18253: "Major Rejuvenation Potion",
 }
+# Relative bounds in seconds. Unknown values provide no expiry evidence.
+DURATIONS = {
+    "SHORT": (1, 0, 1800),
+    "MEDIUM": (2, 1800, 7200),
+    "LONG": (3, 7200, 43200),
+    "VERY_LONG": (4, 43200, None),
+}
 DAY = 86400
 MAX_INTERVAL = 5400
 
@@ -57,6 +64,8 @@ def maintain(path, house):
     with db(path) as c:
         c.executescript("""
         create table if not exists identity(h integer primary key);
+        create table if not exists timers(f text,id int,bucket int,earliest int,latest int,primary key(f,id)) without rowid;
+        create table if not exists timer_counts(t int,f text,bucket int,listings int,units int,primary key(t,f,bucket)) without rowid;
         create table if not exists samples(f text,t int,primary key(f,t)) without rowid;
         create table if not exists feed(f text primary key, modified text, stamp int, checked int, previous int);
         create table if not exists live(f text,id integer,item integer,q integer,p real,primary key(f,id)) without rowid;
@@ -70,6 +79,11 @@ def maintain(path, house):
             raise ValueError("House changed")
         c.execute("insert or ignore into identity values(?)", (house,))
         cutoff = int(time.time()) - 30 * DAY + 600
+        c.execute(
+            "delete from timers where f in(select f from feed where stamp<=?)",
+            (cutoff,),
+        )
+        c.execute("delete from timer_counts where t<=?", (cutoff,))
         c.execute("delete from samples where t<=?", (cutoff,))
         c.execute("delete from history where t<=?", (cutoff,))
         c.execute("delete from names where updated<=?", (cutoff,))
@@ -137,7 +151,7 @@ def ingest(path, house, f, modified, file):
             c.execute("update feed set checked=? where f=?", (now, f))
             return
         c.execute(
-            "create temp table fresh(id integer primary key,item int,q int,p real)"
+            "create temp table fresh(id integer primary key,item int,q int,p real,bucket int,lo int,hi int)"
         )
 
         def rows():
@@ -148,9 +162,18 @@ def ingest(path, house, f, modified, file):
                     p = positive(p)
                 elif a.get("buyout"):
                     p = positive(a["buyout"]) / q
-                yield positive(a["id"]), positive(a["item"]["id"]), q, p
+                bucket, lo, hi = DURATIONS.get(str(a.get("time_left")), (0, None, None))
+                yield (
+                    positive(a["id"]),
+                    positive(a["item"]["id"]),
+                    q,
+                    p,
+                    bucket,
+                    stamp + lo if lo is not None else None,
+                    stamp + hi if hi is not None else None,
+                )
 
-        c.executemany("insert into fresh values(?,?,?,?)", rows())
+        c.executemany("insert into fresh values(?,?,?,?,?,?,?)", rows())
         # Comparing across missed hours misrepresents turnover.
         comparable = bool(old and stamp - old[0] <= MAX_INTERVAL)
         c.execute("insert into samples values(?,?)", (f, stamp))
@@ -168,8 +191,27 @@ def ingest(path, house, f, modified, file):
         """,
             (stamp, f, comparable, comparable, f, f),
         )
+        # Only current IDs need individual timers. Retain compact per-feed
+        # counts for historical coverage without archiving millions of rows.
+        c.execute(
+            "insert into timer_counts select ?,?,bucket,count(*),sum(q) from fresh group by bucket",
+            (stamp, f),
+        )
+        if comparable:
+            c.execute(
+                """
+                update fresh as n set lo=max(n.lo,o.earliest),
+                  hi=case when n.hi is null then o.latest when o.latest is null then n.hi else min(n.hi,o.latest) end
+                from timers o join live l on l.f=o.f and l.id=o.id
+                where o.f=? and n.id=o.id and n.item=l.item and n.bucket>0 and o.bucket>0
+                  and (o.latest is null or n.lo<o.latest) and (n.hi is null or o.earliest<n.hi)
+            """,
+                (f,),
+            )
+        c.execute("delete from timers where f=?", (f,))
+        c.execute("insert into timers select ?,id,bucket,lo,hi from fresh", (f,))
         c.execute("delete from live where f=?", (f,))
-        c.execute("insert into live select ?,* from fresh", (f,))
+        c.execute("insert into live select ?,id,item,q,p from fresh", (f,))
         c.execute(
             "insert or replace into feed values(?,?,?,?,?)",
             (f, modified, stamp, now, old[0] if old else None),
@@ -322,3 +364,13 @@ def cadence(path):
                 sum(g > MAX_INTERVAL for g in intervals),
             )
     return result
+
+
+def timer_coverage(path):
+    with db(path) as c:
+        return {
+            feed: (known, total)
+            for feed, known, total in c.execute("""
+            select f,sum(case when bucket>0 then listings else 0 end),sum(listings)
+            from timer_counts join feed using(f) where t=stamp group by f""")
+        }
