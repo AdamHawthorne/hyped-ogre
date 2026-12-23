@@ -242,3 +242,48 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         with s.db(self.path) as c:
             self.assertFalse(c.execute("select * from timers").fetchall())
             self.assertFalse(c.execute("select * from timer_counts").fetchall())
+
+    def test_sales_stack(self):
+        old = [
+            listing(i, 10, p) | {"time_left": timer}
+            for i, p, timer in [
+                (1, 20, "LONG"),
+                (2, 10, "LONG"),
+                (3, 30, "LONG"),
+                (4, 30, "SHORT"),
+                (5, 20, "LONG"),
+                (6, 10, "MEDIUM"),
+                (7, 40, "OTHER"),
+            ]
+        ]
+        self.add(old, f="commodities")
+        self.add([old[0] | {"quantity": 6}], 3600, "commodities")
+        points = s.quote(self.path, 123, 1, 7)[1]
+        parts = s.breakdown(self.path, 123, points)
+        self.assertEqual(list(parts.values()), [[14, 10, 10, 30]])
+        self.assertEqual(sum(next(iter(parts.values()))), points[-1][4])
+        data = market.report(self.path, 123, 1, 7)
+        self.assertIn("Est. sales **14**", data["embed"].fields[-1].value)
+        self.assertEqual(data["file"].fp.read(4), b"\x89PNG")
+
+    def test_no_false_sales(self):
+        self.t -= 4000
+        old = [listing(i, 10, i * 10) | {"time_left": "VERY_LONG"} for i in (1, 2)]
+        self.add(old)
+        self.add([old[1]], 3600)
+        pts = s.quote(self.path, 123, 1, 7)[1]
+        self.assertEqual(
+            list(s.breakdown(self.path, 123, pts).values()), [[0, 0, 0, 10]]
+        )
+        self.add([], 10100)
+        self.assertIsNone(s.quote(self.path, 123, 1, 7)[1][-1][4])
+
+    def test_removals_without_survivors_or_timers(self):
+        self.add([listing() | {"time_left": "VERY_LONG"}], f="commodities")
+        self.add([], 3600, "commodities")
+        self.add([listing(3), listing(4)], f="items")
+        self.add([], 3600, "items")
+        pts = s.quote(self.path, 123, 1, 7)[1]
+        self.assertEqual(
+            list(s.breakdown(self.path, 123, pts).values()), [[0, 0, 0, 30]]
+        )
