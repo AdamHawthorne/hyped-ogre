@@ -174,6 +174,13 @@ class ArmoryDirectory(discord.ui.View):
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
 
+def board_pages(records):
+    total, pages = public_pages(records, preview=True)
+    raiders = sum(1 for row in records if row.get("is_main")
+                  and not row.get("board_hidden") and row.get("raider"))
+    return total, raiders, pages
+
+
 class PublicCharacterBoard(discord.ui.LayoutView):
     """Public V2 board with the existing persistent member controls."""
 
@@ -187,9 +194,9 @@ class PublicCharacterBoard(discord.ui.LayoutView):
             heading = f"{prefix}**Characters ({total})**"
             if raiders is not None:
                 heading = (
-                    f"{prefix}**Characters Rostered ({total}), Raiders ({raiders})**\n"
+                    f"{prefix}**Rostered characters ({total}) Raiders ({raiders})**\n"
                     "Add your character or sign up for a raid to earn **Rostered** in-game. "
-                    "Attend 3 of the last 4 raids and show Ogre what you can do to earn **Raider**.\n"
+                    "Attend 3 of the last 4 raids, show up prepared and perform well to earn **Raider**.\n"
                     "-# Enchants use the latest saved WoWSims export and cover nine standard slots."
                 )
             elements.append(discord.ui.TextDisplay(heading))
@@ -393,12 +400,12 @@ class CharacterHub(commands.Cog):
         channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
             raise ValueError("Character board channel is not in Hyped.")
-        total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
+        total, raiders, pages = board_pages(await asyncio.to_thread(rows, raid.RAID_DB))
         logo = await self.get_public_logo_markup()
         # Upgrade the same tracked anchor in place, clearing legacy embed content.
         await channel.get_partial_message(message_id).edit(
             content=None, embeds=[], attachments=[],
-            view=PublicCharacterBoard(self, channel_id, total=total, blocks=pages[0],
+            view=PublicCharacterBoard(self, channel_id, total=total, raiders=raiders, blocks=pages[0],
                                       show_controls=len(pages) == 1, logo_markup=logo),
             allowed_mentions=discord.AllowedMentions.none())
         await self.sync_parts(channel, [
@@ -864,9 +871,7 @@ class CharacterHub(commands.Cog):
         if preview:
             await interaction.response.defer(ephemeral=True, thinking=True)
             records = await asyncio.to_thread(rows, raid.RAID_DB)
-            total, pages = public_pages(records, preview=True)
-            raiders = sum(1 for row in records if row.get("is_main")
-                          and not row.get("board_hidden") and row.get("raider"))
+            total, raiders, pages = board_pages(records)
             for index, blocks in enumerate(pages):
                 view = PublicCharacterBoard(
                     self, channel.id, total=total, blocks=blocks, continuation=index > 0,
@@ -937,7 +942,7 @@ class CharacterHub(commands.Cog):
             notice = None
             message = None
             try:
-                total, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB))
+                total, raiders, pages = board_pages(await asyncio.to_thread(rows, raid.RAID_DB))
                 logo = await self.get_public_logo_markup()
                 if should_announce:
                     notice = await channel.send(
@@ -947,7 +952,7 @@ class CharacterHub(commands.Cog):
                         ),
                     )
                 message = await channel.send(
-                    view=PublicCharacterBoard(self, channel.id, total=total, blocks=pages[0],
+                    view=PublicCharacterBoard(self, channel.id, total=total, raiders=raiders, blocks=pages[0],
                                               show_controls=len(pages) == 1, logo_markup=logo),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )

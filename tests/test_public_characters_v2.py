@@ -18,7 +18,9 @@ class PublicCharactersTests(unittest.TestCase):
                    row(2, "Adam"), row(3, "Big Snore", raider=True, missing_enchants=0),
                    row(4, "Ben", raider=True), row(5, "Bear", raider=True)]
         entries[-1].update(class_name="Druid", spec="Feral")
-        total, pages = v2.public_pages(entries, preview=True)
+        entries.append(row(6, "Hidden", board_hidden=True, raider=True))
+        total, raiders, pages = hub.board_pages(entries)
+        self.assertEqual(raiders, 4)
         self.assertEqual(total, 5)
         lines = pages[0][0].splitlines()[1:]
         for line, name in zip(lines, ["Big Snore", "Ben", "Zed", "Adam", "Bear"], strict=True):
@@ -89,8 +91,8 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         view = hub.PublicCharacterBoard(None, 123, total=3, raiders=2, show_controls=False)
         self.assertEqual(len(view.children), 1)
         header = view.children[0].children[0].content
-        self.assertIn("Characters Rostered (3), Raiders (2)", header)
-        self.assertIn("3 of the last 4", header)
+        self.assertIn("Rostered characters (3) Raiders (2)", header)
+        self.assertIn("3 of the last 4 raids, show up prepared and perform well", header)
 
     async def test_persistent_controls_match_legacy_public_controls(self):
         old = hub.HubView(None, 123)
