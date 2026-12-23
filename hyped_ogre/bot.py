@@ -3636,6 +3636,8 @@ async def load_hyped_extensions():
     await bot.load_extension("cogs.suggestions")
     await bot.load_extension("hyped_ogre.features.channelstats")
     await bot.load_extension("hyped_ogre.features.characters.wrapped")
+    if os.getenv("FOREVER_PVP_HORDE_HOUSE") == "113":
+        await bot.load_extension("hyped_ogre.features.market")
     await bot.load_extension("cogs.streams")
     await bot.load_extension("hyped_ogre.features.forever.news")
     await bot.load_extension("cogs.raid_signup")
