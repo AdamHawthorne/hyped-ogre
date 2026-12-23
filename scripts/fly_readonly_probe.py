@@ -126,6 +126,28 @@ def raid_names(guild, headers):
     return f"{matched}/{len(events)}", f"{posters}/{len(events)}"
 
 
+def character_board(guild, headers):
+    """Read only the tracked public card. Return aggregate counts, never names."""
+    import json
+    path = pathlib.Path("/data/raid_signup.db")
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
+        channel, message = con.execute(
+            "SELECT channel_id,message_id FROM character_panels WHERE guild_id=? "
+            "ORDER BY message_id DESC LIMIT 1", (int(guild),)
+        ).fetchone()
+        parts = con.execute(
+            "SELECT COUNT(*) FROM character_panel_parts WHERE channel_id=?", (channel,)
+        ).fetchone()[0]
+    url = f"https://discord.com/api/v10/channels/{int(channel)}/messages/{int(message)}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=2) as response:
+        card, controls = json.load(response)["components"]
+    if not any(b.get("custom_id") == "hyped_characters:armory:v1" for b in controls["components"]):
+        return "unavailable"
+    lines = [line for item in card["components"] for line in item["content"].splitlines()
+             if line.startswith("-# ")]
+    return f"{1 + parts}/{len(lines)}/{sum(line.endswith(' (Raider)') for line in lines)}"
+
+
 try:
     guild, headers = check()
 except Exception:
@@ -139,7 +161,11 @@ try:
     names, posters = raid_names(guild, headers)
 except Exception:
     names = posters = "unavailable"
-print("READ_ONLY_PROBE_OK", status, names, posters)
+try:
+    board = character_board(guild, headers)
+except Exception:
+    board = "unavailable"
+print("READ_ONLY_PROBE_OK", status, names, posters, board)
 '''
 
 def probe(machine_id, volume, tag, token):
@@ -161,7 +187,8 @@ def probe(machine_id, volume, tag, token):
                  body={"command": ["python", "-c", GUEST], "timeout": 25}, timeout=35)
     verified = re.fullmatch(
         r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?"
-        r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable)(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?)?",
+        r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable)(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?)?"
+        r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?",
         result.get("stdout", "").strip(),
     )
     if result.get("exit_code") != 0 or not verified:
@@ -174,6 +201,8 @@ def probe(machine_id, volume, tag, token):
         print("Active raid channel names verified:", verified[2])
     if verified[3]:
         print("Active raid poster headings verified:", verified[3])
+    if verified[4]:
+        print("Public character board (messages/first card mains/Raiders):", verified[4])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
 
 def main():

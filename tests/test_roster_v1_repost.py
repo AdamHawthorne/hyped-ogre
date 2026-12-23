@@ -105,6 +105,24 @@ class PublicRosterRepostTests(unittest.IsolatedAsyncioTestCase):
             return (board[0] if board else None,
                     notification[0] if notification else None)
 
+    async def test_refresh_collapses_old_continuation_without_reposting(self):
+        with raid.database(self.path) as con:
+            con.execute("INSERT INTO character_panels VALUES (?,?,?,0)",
+                        (GUILD_ID, self.channel.id, 101))
+            con.execute("INSERT INTO character_panel_parts VALUES (?,1,102)", (self.channel.id,))
+        self.cog.bot.get_channel = lambda _: self.channel
+        extra = SimpleNamespace(delete=AsyncMock())
+        self.channel.get_partial_message.side_effect = {101: self.old_message, 102: extra}.__getitem__
+        hub.rows.return_value = [dict(name=f"Test Player{i}", character_id=i, class_name="Mage",
+                                      spec="Frost", role="DPS", is_main=True) for i in range(47)]
+        await self.cog.refresh(self.channel.id, 101)
+        self.old_message.edit.assert_awaited_once()
+        self.assertEqual(len(self.old_message.edit.await_args.kwargs["view"].children), 2)
+        self.old_message.delete.assert_not_awaited()
+        extra.delete.assert_awaited_once()
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.saved(), (101, None))
+
     async def test_new_post_pings_once_and_refresh_never_pings(self):
         self.messages([1001, 1002])
         await self.call()
