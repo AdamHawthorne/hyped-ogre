@@ -42,10 +42,12 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(w.parse_counters(payload, {"id": 42}), {"Total kills": 12})
 
     def test_awards_and_personal(self):
-        e = v.awards_pages(self.snapshot, full=True)[0]
+        e = v.awards_pages(self.snapshot)[0]
         self.assertEqual(e.thumbnail.url, v.IMAGE)
         self.assertEqual(e.colour.value, v.GOLD)
-        self.assertLess(e.description.index("# Guild Legends"), e.description.index("# Ogre's Special Awards"))
+        self.assertEqual(e.title, "Hyped Awards")
+        self.assertNotIn("Guild Legends", e.description)
+        self.assertNotIn("Special Awards", e.description)
         self.assertIn("56,079", e.description)
         personal = v.personal(self.snapshot, "Big Snore")
         leaders = v.leaderboard(self.snapshot, "Total kills")
@@ -74,12 +76,12 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             emoji("ogrecrown", 100), emoji("Warrior", 101),
             emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
         ])
-        e = v.awards_pages(self.snapshot, full=True, guild=guild)[0]
+        e = v.awards_pages(self.snapshot, guild=guild)[0]
         self.assertIn("### <:Warrior:101> The Conqueror", e.description)
         self.assertIn("`#1` <:ogrecrown:100> **Big Snore** · **56,079** kills", e.description)
         self.assertNotIn("<:swords:", e.description)
         self.assertNotIn("<:Hunter:", e.description)
-        self.assertEqual(e.description.count("<:ogrecrown:100>"), 1)
+        self.assertEqual(e.description.count("<:ogrecrown:100>"), 3)
         self.assertNotIn("<:ogrecrown:", v.awards_pages(self.snapshot)[0].description)
         self.assertIn("<:ogrecrown:100> `#1`",
                       v.personal(self.snapshot, "Big Snore", guild=guild).description)
@@ -131,10 +133,51 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         for metric in metrics:
             self.assertIn(v.winner_line(metric), card.description)
         self.assertLessEqual(len(card.description), 4096)
-        full = v.awards_pages(snap, full=True)
+        full = v.awards_pages(snap)
         self.assertLessEqual(max(len(page.description) for page in full), 4096)
         self.assertEqual(sum(page.description.count("`#1`") for page in full), len(metrics))
-        self.assertLessEqual(sum(len(page) for page in v.awards_pages(snap)), 6000)
+        self.assertTrue(all(len(page) <= 6000 for page in full))
+
+    async def test_complete_list_paginates_and_restart_safe_navigation(self):
+        metrics = [m for _, m, _ in v.AWARDS]
+        names = [chr(65+i) * 30 + " " + chr(70+i) * 29 for i in range(5)]
+        snap = w.Snapshot({name: {m: 1000000-i for m in metrics}
+                           for i, name in enumerate(names)}, int(time.time()))
+        pages = v.awards_pages(snap)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(page.title == "Hyped Awards" for page in pages))
+        self.assertEqual(sum(page.description.count("### ") for page in pages), len(metrics))
+        self.store.save(snap)
+        self.store.bind(1, 2, snap.stamp)
+        cog = SimpleNamespace(store=v.Store(self.store.path))
+        # Use global persistent view, as after a restart.
+        panel = v.Panel(cog)
+        self.assertTrue(panel.is_persistent())
+        self.assertEqual([b.label for b in panel.children], ["My Wrapped", "Previous", "Next"])
+        it = self.interaction()
+        it.message.embeds = [pages[0]]
+        with patch.object(v, "private_channel", return_value=True):
+            await panel.next.callback(it)
+            edited = it.edit_original_response.await_args.kwargs
+            self.assertEqual(edited["embed"].description, pages[1].description)
+            self.assertFalse(edited["view"].previous.disabled)
+            it.message.embeds = [pages[1]]
+            await panel.previous.callback(it)
+            self.assertEqual(it.edit_original_response.await_args.kwargs["embed"].description,
+                             pages[0].description)
+            self.assertTrue(it.edit_original_response.await_args.kwargs["view"].previous.disabled)
+        it.edit_original_response.reset_mock()
+        with patch.object(v, "private_channel", return_value=False):
+            await panel.next.callback(it)
+            it.edit_original_response.assert_not_called()
+
+    def test_new_award_icons(self):
+        icons = {"flame": "<:flame:10>", "check": "<:check:11>",
+                 "pepemeltdown": "<:pepeMeltdown:12>"}
+        self.assertEqual(v.category_icon(icons, "Deaths from fire and lava"), "<:flame:10> ")
+        self.assertEqual(v.category_icon(icons, "Times camped"), "<:check:11> ")
+        self.assertEqual(v.category_icon(icons, "Deaths from drowning"), "<:pepeMeltdown:12> ")
+        self.assertEqual(v.category_icon({}, "Deaths from fire and lava"), "🔥 ")
 
     def test_snapshot_restart_daily_and_expiry(self):
         self.assertTrue(self.store.daily_due(self.snapshot.stamp))
@@ -170,7 +213,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             guild_id=w.GUILD_ID, guild=None, user=SimpleNamespace(id=owner), channel_id=2,
             channel=SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1))),
-            message=SimpleNamespace(id=1), response=AsyncMock(),
+            message=SimpleNamespace(id=1, embeds=[]), response=AsyncMock(),
             followup=AsyncMock(), edit_original_response=AsyncMock())
 
     async def test_owner_command_persistent_buttons_and_private_sharing(self):
@@ -191,6 +234,9 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 it.user.id = 34
                 await cmd.callback(cog, it)
                 it.channel.send.assert_awaited_once()
+                sent = it.channel.send.await_args.kwargs
+                self.assertEqual(sent["embed"].title, "Hyped Awards")
+                self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
                 with patch.object(v, "registered_names", return_value=["Big Snore"]):
                     await cog.panel.mine.callback(it)
@@ -231,6 +277,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
 
 
 
