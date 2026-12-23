@@ -250,7 +250,10 @@ def award_line(snapshot, award, icons, *, legend=False):
         crown = icon(icons, "ogrecrown") if legend and rank == 1 else ""
         # Keep the award block compact even for unusually long profile names.
         display = safe(name[:60])
-        lines.append(f"`#{rank}` {crown}**{display}** · {value:,} {unit}")
+        if rank == 1:
+            lines.append(f"## {crown}{display}\n`#1` **{value:,}** {unit}")
+        else:
+            lines.append(f"`#{rank}` **{display}** · {value:,} {unit}")
     more = sum(value == ranked[2][1] for _, value in ranked[3:]) if len(ranked) > 3 else 0
     if more:
         lines.append(f"*+{more} tied at the cutoff*")
@@ -317,10 +320,10 @@ def personal(snapshot, name, *, guild=None):
         if rank == 1 or len(ranked) >= 5:
             candidates.append(((rank - 1) / max(1, len(ranked) - 1), rank, title, metric, unit))
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-    lines = []
+    lines = [f"# {safe(name)}"]
     if candidates:
         _, rank, title, metric, unit = candidates[0]
-        lines.append(f"# {category_icon(icons, metric)}{title}\n"
+        lines.append(f"## {category_icon(icons, metric)}{title}\n"
                      f"**{data[metric]:,}** {unit} · {rank_label(rank, icons)}"
                      + (f"\n*{winner_line(metric)}*" if rank == 1 else ""))
         # Retain every curated first-place achievement even if there are more
@@ -343,7 +346,7 @@ def personal(snapshot, name, *, guild=None):
         lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in list(data.items())[:5])
         if not data:
             lines.append("No reported values.")
-    return embed(f"{name} | Wrapped 2026", "\n\n".join(lines))
+    return embed("Hyped Wrapped 2026", "\n\n".join(lines))
 
 
 def breakdown(snapshot, name, page, *, guild=None):
@@ -535,5 +538,6 @@ class Panel(discord.ui.View):
             pages = awards_pages(snap, full=True, guild=interaction.guild)
             await interaction.followup.send(embed=pages[0],
                 view=AwardsView(interaction, snap, pages) if len(pages) > 1 else None, ephemeral=True)
+
 
 

@@ -56,6 +56,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("<t:", rendered.description)
             self.assertNotIn("#1/5", rendered.description)
         self.assertIn("Lifetime character records", full.description)
+        self.assertTrue(personal.description.startswith("# Big Snore\n\n## "))
         self.assertIn("2,268", personal.description)
         self.assertIn("`#1`", personal.description)
         self.assertIn("44,488", v.personal(self.snapshot, "Fu Ming").description)
@@ -75,7 +76,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         ])
         e = v.awards_pages(self.snapshot, full=True, guild=guild)[0]
         self.assertIn("<:Warrior:101> **The Conqueror**", e.description)
-        self.assertIn("<:ogrecrown:100> **Big Snore**", e.description)
+        self.assertIn("## <:ogrecrown:100> Big Snore", e.description)
         self.assertNotIn("<:swords:", e.description)
         self.assertNotIn("<:Hunter:", e.description)
         self.assertEqual(e.description.count("<:ogrecrown:100>"), 1)
@@ -89,7 +90,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.snapshot.rows["Third Main"]["Total kills"] = 44488
         self.snapshot.rows["Fourth Main"]["Total kills"] = 44488
         block = v.award_line(self.snapshot, v.POSITIVE[0], {})
-        self.assertIn("`#1` **Big Snore** · 56,079 kills", block)
+        self.assertIn("## Big Snore\n`#1` **56,079** kills", block)
         self.assertIn("`#2` **Fourth Main**", block)
         self.assertIn("`#2` **Fu Ming**", block)
         self.assertNotIn("Third Main", block)
@@ -118,7 +119,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("opposite-faction deaths", body)
         self.snapshot.rows["Big Snore"]["Deaths to opposing faction players [42]"] = 4
         body = "\n".join(e.description for e in v.awards_pages(self.snapshot, guild=guild))
-        self.assertIn("4 opposite-faction deaths", body)
+        self.assertIn("**4** opposite-faction deaths", body)
         self.assertNotIn("7 PvP deaths", body)
 
     def test_every_first_place_has_a_distinct_line_and_awards_fit(self):
@@ -230,5 +231,6 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
 
 
