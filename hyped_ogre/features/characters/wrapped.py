@@ -1,18 +1,20 @@
 """Private Hyped Wrapped previews. Only Blizzard character lifetime counters."""
 import asyncio
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
+import logging
+import math
 import os
 import time
 
 import aiohttp
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from ..classrooms.config import GUILD_ID
-from . import armory, guild_craft_sync as census
+from . import armory, guild_craft_sync as census, wrapped_v2 as v2
 
 # English labels from the Forever Statistics tab. Do not infer absent values.
 METRICS = (
@@ -40,7 +42,7 @@ class Unavailable(Exception):
     """Safe error text for the requesting Discord member."""
 
 
-def parse_counters(payload, member):
+def parse_counters(payload, member, *, discover=False):
     if not isinstance(payload, dict):
         return {}
     char = payload.get("character")
@@ -70,13 +72,20 @@ def parse_counters(payload, member):
             name = item.get("name")
             if isinstance(name, dict):
                 name = name.get("en_GB") or name.get("en_US")
-            key = BY_NAME.get(" ".join(str(name).split()).casefold())
+            label = " ".join(name.split()) if isinstance(name, str) else ""
+            key = BY_NAME.get(label.casefold())
+            known = key is not None
+            if discover and not key and label:
+                ident = item.get("id")
+                # IDs distinguish repeated labels in different categories.
+                key = f"{label} [{ident}]" if type(ident) is int else label
             value = item.get("quantity")
             # Forever serialises counts as JSON doubles, even for deaths.
             # Never truncate fractions or treat a boolean as a counter.
             if isinstance(value, float) and value.is_integer():
                 value = int(value)
-            if key and type(value) is int and value >= 0:
+            if key and (type(value) is int or (discover and not known and
+                    type(value) is float and math.isfinite(value))) and value >= 0:
                 result[key] = value
     return result
 
@@ -86,6 +95,7 @@ class Snapshot:
     rows: dict
     stamp: int
     warning: str = ""
+    members: dict = field(default_factory=dict)
 
     def ranking(self, metric):
         return sorted(((name, row[metric]) for name, row in self.rows.items()
@@ -99,7 +109,7 @@ async def fetch_one(session, headers, params, member):
                                allow_redirects=False) as response:
             if response.status != 200:
                 return response.status, {}
-            return 200, parse_counters(await response.json(), member)
+            return 200, parse_counters(await response.json(), member, discover=True)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
         return 0, {}
 
@@ -148,7 +158,8 @@ async def scan():
                 f"Blizzard returned {responses}/{attempted} successful profile responses. "
                 "No matching lifetime counters found."
             ))
-        return Snapshot(rows, int(time.time()), warning)
+        return Snapshot(rows, int(time.time()), warning,
+                        {m["name"]: {"id": m["id"], "level": m["level"]} for m in members})
 
 
 def board(snapshot, stat=None, character=None):
@@ -172,7 +183,7 @@ def board(snapshot, stat=None, character=None):
                 ranked = snapshot.ranking(metric)
                 rank = 1 + sum(v > value for _, v in ranked)
                 lines.append(f"{metric} **{value:,}** · #{rank}/{len(ranked)}")
-        if not rows[name] or (stat and stat not in rows[name]):
+        if not any(metric in rows[name] for metric in ([stat] if stat else METRICS)):
             lines.append("No reported value for this selection.")
     else:
         metric = stat or DEATHS
@@ -216,6 +227,9 @@ class Wrapped(commands.Cog):
         self.lock = asyncio.Lock()
         self.snapshot = None
         self.next_scan = 0.0
+        self.store = v2.Store()
+        self.bot = None
+        self.panel = None
 
     async def current(self):
         async with self.lock:
@@ -232,6 +246,62 @@ class Wrapped(commands.Cog):
             finally:
                 self.next_scan = time.monotonic() + (TTL if self.snapshot else 60)
             return self.snapshot
+
+    async def cog_load(self):
+        if self.bot is not None:
+            self.panel = v2.Panel(self)
+            self.bot.add_view(self.panel)
+            self.collect_daily.start()
+
+    async def cog_unload(self):
+        self.collect_daily.cancel()
+        if self.panel is not None:
+            self.panel.stop()
+
+    @tasks.loop(minutes=60)
+    async def collect_daily(self):
+        if not self.bot.is_ready() or not armory.credentials_configured():
+            return
+        try:
+            if await asyncio.to_thread(self.store.daily_due):
+                snapshot = await self.current()
+                await asyncio.to_thread(self.store.save, snapshot, daily=True)
+        except (Unavailable, OSError, v2.sqlite3.Error):
+            logging.getLogger(__name__).warning("Wrapped daily snapshot unavailable")
+
+    @app_commands.command(name="wrappedtest", description="Owner only: post Wrapped 2026 in a private channel")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
+    @app_commands.guild_only()
+    async def wrappedtest(self, interaction: discord.Interaction):
+        if (interaction.guild_id != GUILD_ID or
+                str(interaction.user.id) != os.getenv("OWNER_ID") or
+                not v2.private_channel(interaction)):
+            await interaction.response.send_message(
+                "Owner only. Use a private text channel with @everyone denied View Channel.",
+                ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            snapshot = await self.current()
+            if snapshot.warning:
+                raise Unavailable(snapshot.warning + " Retry before publishing awards.")
+            await asyncio.to_thread(self.store.save, snapshot)
+            if not v2.private_channel(interaction):
+                raise Unavailable("Channel is no longer private.")
+            message = await interaction.channel.send(
+                embed=v2.awards_embed(snapshot), view=self.panel,
+                allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id, snapshot.stamp)
+            except (OSError, v2.sqlite3.Error):
+                await message.delete()
+                raise
+        except (Unavailable, OSError, v2.sqlite3.Error, discord.HTTPException) as exc:
+            logging.getLogger(__name__).warning("Wrapped preview did not publish: %s", type(exc).__name__)
+            await interaction.edit_original_response(content=(
+                str(exc) if isinstance(exc, Unavailable) else "Could not publish the private preview."))
+            return
+        await interaction.edit_original_response(content="Wrapped 2026 preview posted here.")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
@@ -265,4 +335,7 @@ class Wrapped(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(Wrapped())
+    cog = Wrapped()
+    cog.bot = bot
+    await bot.add_cog(cog)
+
