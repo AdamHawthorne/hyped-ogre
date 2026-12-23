@@ -462,8 +462,47 @@ class Supplies(discord.ui.View):
         )
 
 
+BASKET_NAMES = {
+    **WATCH,
+    **ITEMS,
+    16202: "Lesser Eternal Essence",
+    14343: "Small Brilliant Shard",
+    12359: "Thorium Bar",
+    11371: "Dark Iron Bar",
+    14048: "Bolt of Runecloth",
+    14047: "Runecloth",
+    14256: "Felcloth",
+    14341: "Rune Thread",
+    4339: "Bolt of Mageweave",
+    8170: "Rugged Leather",
+    15407: "Cured Rugged Hide",
+    8171: "Rugged Hide",
+    12810: "Enchanted Leather",
+    15417: "Devilsaur Leather",
+    15410: "Scale of Onyxia",
+    10620: "Thorium Ore",
+    12365: "Dense Stone",
+    3858: "Mithril Ore",
+    7911: "Truesilver Ore",
+    11370: "Dark Iron Ore",
+}
+
+
+def watch_lines(c, now):
+    lines = []
+    for item, count, name, price in store.most_requested(c, now):
+        label = discord.utils.escape_markdown(
+            (name or BASKET_NAMES.get(item) or f"Item {item}")[:48]
+        )
+        cost = f"  **{compact(price)}**" if price else ""
+        lines.append(
+            f"[{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}"
+        )
+    return "\n".join(lines)
+
+
 def brief(path, now, icons=None):
-    card = discord.Embed(title="Ogre AH Summary", colour=0xE9B95C)
+    card = discord.Embed(title="Ogre AH Trends and Checker", colour=0xE9B95C)
     card.set_thumbnail(url=THUMB)
     state = store.state(path)
     if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
@@ -478,8 +517,10 @@ def brief(path, now, icons=None):
     }
     changes = {}
     raid = {}
+    listed = {}
     with store.db(path) as c:
         c.execute("begin")
+        requests = watch_lines(c, now)
         sales = popularity(c, now)
         start = (
             c.execute(
@@ -497,6 +538,7 @@ def brief(path, now, icons=None):
             t, p, q = rows[-1]
             if not p or not q or now - t > store.MAX_INTERVAL:
                 continue
+            listed[item] = q
             old = next(
                 (
                     price
@@ -547,19 +589,22 @@ def brief(path, now, icons=None):
                 )
     hours = round((end - start) / 3600)
     if hours:
-        labels = []
-        for name, ids in BASKETS.items():
-            moves = [changes[i] for i in ids if i in changes]
-            if len(moves) >= 3:
-                fallback, profession = name.split(" ", 1)
-                icon = (icons or {}).get(profession.casefold(), fallback)
-                labels.append(f"{icon}  {profession}  **{direction(median(moves))}**")
-        if labels:
-            card.add_field(
-                name=f"Profession trends · {hours}h",
-                value="\n\n".join(labels),
-                inline=False,
-            )
+        card.description += f" · Arrows {hours}h"
+    labels = []
+    for name, ids in BASKETS.items():
+        top = sorted((i for i in ids if i in listed), key=listed.get, reverse=True)[:3]
+        if not top:
+            continue
+        moves = [changes[i] for i in ids if i in changes]
+        fallback, profession = name.split(" ", 1)
+        icon = (icons or {}).get(profession.casefold(), fallback)
+        trend = f"  **{direction(median(moves))}**" if len(moves) >= 3 else ""
+        names = " · ".join(BASKET_NAMES[i] for i in top)
+        labels.append(f"{icon}  {profession}{trend}  |  {names}")
+    if labels:
+        card.description += (
+            "\n\n**Profession trends · Top 3 by listed units**\n" + "\n".join(labels)
+        )
     for index, (category, ids) in enumerate(ranked(raid, sales, 3)):
         label = f"⚔️ Raid consumables · {category}" if index == 0 else category
         card.add_field(name=label, value="\n".join(raid[i] for i in ids), inline=False)
@@ -571,7 +616,17 @@ def brief(path, now, icons=None):
                 value="\n".join(row[-1] for row in sorted(lines, reverse=True)[:3]),
                 inline=False,
             )
-    if not card.fields:
+    if labels or card.fields or requests:
+        card.add_field(
+            name="Watchlist · Most checked · 7d",
+            value=requests
+            or "Type an item name in #auction-house to start the watchlist.",
+            inline=False,
+        )
+        # Keep the watchlist and raid sections when long optional deal lists overflow.
+        while len(card) > 6000 and len(card.fields) > 1:
+            card.remove_field(len(card.fields) - 2)
+    else:
         card.description += "\nWaiting for watchlist prices."
     return card
 
@@ -638,10 +693,12 @@ class ItemChoice(discord.ui.View):
                     "Price searches are off here.", ephemeral=True
                 )
                 return
+            if self.is_finished():
+                return
+            self.stop()
+            item = int(select.values[0])
             await interaction.response.defer()
-            result = await asyncio.to_thread(
-                report, cog.path, int(select.values[0]), qty, days
-            )
+            result = await asyncio.to_thread(report, cog.path, item, qty, days)
             file = result.pop("file", None)
             await interaction.edit_original_response(
                 content=result.pop("content", None),
@@ -649,7 +706,8 @@ class ItemChoice(discord.ui.View):
                 attachments=[file] if file else [],
                 **result,
             )
-            self.stop()
+            if not private and interaction.channel_id == ROOM and "embed" in result:
+                await asyncio.to_thread(store.record_request, cog.path, item)
 
         select.callback = pick
         self.add_item(select)
@@ -674,6 +732,7 @@ class Market(commands.Cog):
         self.name_lock = asyncio.Lock()
         self.next_lookup = 0
         self.previewed = False
+        self.last_board = None
         self.poll.start()
         self.bulletin.start()
 
@@ -862,7 +921,10 @@ class Market(commands.Cog):
                     "view": ItemChoice(self, user, options, qty, days, private),
                 }
             item = options[0][0]
-        return await asyncio.to_thread(report, self.path, item, qty, days)
+        result = await asyncio.to_thread(report, self.path, item, qty, days)
+        if not private and "embed" in result:
+            result["requested_item"] = item
+        return result
 
     @market.command(
         name="channel",
@@ -940,27 +1002,41 @@ class Market(commands.Cog):
         if self.room != ROOM:
             return
         key = slot(datetime.now(UK))
-        if not key:
-            return
         try:
             channel = self.bot.get_channel(ROOM)
             if not channel or channel.guild.id != GUILD_ID:
                 return
             if not await asyncio.to_thread(store.setting, self.path, "enabled"):
                 return
-            if await asyncio.to_thread(store.setting, self.path, "last") == key:
+            post = (
+                key and await asyncio.to_thread(store.setting, self.path, "last") != key
+            )
+            board = await asyncio.to_thread(store.setting, self.path, "board")
+            if not post and not board:
                 return
             card = await asyncio.to_thread(
                 brief, self.path, time.time(), profession_icons(channel.guild)
             )
             if not card.fields or self.room != ROOM:
                 return
-            if await asyncio.to_thread(store.claim, self.path, key):
-                await channel.send(
+            payload = card.to_dict()
+            if post:
+                if not await asyncio.to_thread(store.claim, self.path, key):
+                    return
+                sent = await channel.send(
+                    silent=True,
                     embed=card,
                     view=Supplies(self.path),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
+                await asyncio.to_thread(store.setting, self.path, "board", sent.id)
+            elif payload != self.last_board:
+                try:
+                    await channel.get_partial_message(board).edit(embed=card)
+                except discord.NotFound:
+                    await asyncio.to_thread(store.setting, self.path, "board", 0)
+                    return
+            self.last_board = payload
         except (discord.HTTPException, sqlite3.Error, OSError):
             logging.getLogger(__name__).exception("Auction report unavailable")
 
@@ -986,11 +1062,15 @@ class Market(commands.Cog):
                 "content": f"No matching item yet. [Search Wowhead](https://www.wowhead.com/classic/search?q={quote_plus(term)})"
             }
         if result and message.channel.id == self.room:
+            item = result.pop("requested_item", None)
             await message.reply(
                 **result,
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
+
+            if item and message.channel.id == ROOM:
+                await asyncio.to_thread(store.record_request, self.path, item)
 
     @price.autocomplete("item")
     async def suggest(self, interaction: discord.Interaction, current: str):
