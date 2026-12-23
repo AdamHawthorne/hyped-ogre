@@ -1,5 +1,6 @@
 """Offline checks only. No bot login, production volume or Blizzard requests."""
 
+import asyncio
 import io
 import json
 import sqlite3
@@ -176,7 +177,6 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await cog.search("hello everyone", 5))
 
     async def test_fetch_name(self):
-        import asyncio
 
         self.add([listing()])
         cog = object.__new__(market.Market)
@@ -546,6 +546,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         cog = object.__new__(market.Market)
         cog.path = self.path
         cog.room = market.ROOM
+        cog.board_lock = asyncio.Lock()
         cog.bot = MagicMock()
         channel = cog.bot.get_channel.return_value
         channel.guild.id = market.GUILD_ID
@@ -634,3 +635,65 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertCountEqual(seen, expected)
         fury = next(k for k in market.GUIDES if k.startswith("warrior/fury/"))
         self.assertTrue({20452, 12404, 9206} <= market.guide_items(fury))
+
+    def schedule_context(self):
+        cog = object.__new__(market.Market)
+        cog.path = self.path
+        cog.room = market.ROOM
+        cog.previewed = True
+        cog.board_lock = asyncio.Lock()
+        cog.last_board = None
+        cog.bot = MagicMock()
+        channel = cog.bot.get_channel.return_value
+        channel.id = market.ROOM
+        channel.guild.id = market.GUILD_ID
+        channel.send = AsyncMock(return_value=MagicMock(id=345))
+        channel.get_partial_message.return_value.edit = AsyncMock()
+        x = MagicMock(channel=channel, channel_id=market.ROOM, guild_id=market.GUILD_ID)
+        x.response.defer = AsyncMock()
+        x.followup.send = AsyncMock()
+        return cog, x
+
+    async def test_immediate_first_board(self):
+        self.add([listing() | {"item": {"id": 13468}}], 7200)
+        self.add([], 7200, "commodities")
+        cog, x = self.schedule_context()
+        enable = market.Market.schedule.callback
+        tick = market.Market.bulletin.coro
+        with patch.object(market, "slot", return_value=None):
+            await asyncio.gather(enable(cog, x, True), enable(cog, x, True), tick(cog))
+            x.channel.send.assert_awaited_once()
+            self.assertTrue(x.channel.send.await_args.kwargs["silent"])
+            self.assertTrue(x.followup.send.await_args.kwargs["ephemeral"])
+            self.assertEqual(s.setting(self.path, "board"), 345)
+            self.assertIsNone(s.setting(self.path, "last"))
+        with patch.object(market, "slot", return_value="2026-12-24-09"):
+            await tick(cog)
+            await tick(cog)
+            self.assertEqual(x.channel.send.await_count, 2)
+
+    async def test_enable_in_slot_and_disable(self):
+        self.add([listing() | {"item": {"id": 13468}}], 7200)
+        self.add([], 7200, "commodities")
+        cog, x = self.schedule_context()
+        with patch.object(market, "slot", return_value="2026-12-24-09"):
+            await market.Market.schedule.callback(cog, x, True)
+            await market.Market.bulletin.coro(cog)
+            x.channel.send.assert_awaited_once()
+            self.assertEqual(s.setting(self.path, "last"), "2026-12-24-09")
+            await market.Market.schedule.callback(cog, x, False)
+        with patch.object(market, "slot", return_value="2026-12-24-21"):
+            await market.Market.bulletin.coro(cog)
+            x.channel.send.assert_awaited_once()
+
+    async def test_first_board_waits_for_prices(self):
+        cog, x = self.schedule_context()
+        with patch.object(market, "slot", return_value=None):
+            await market.Market.schedule.callback(cog, x, True)
+            x.channel.send.assert_not_awaited()
+            self.assertIn("Waiting", x.followup.send.await_args.args[0])
+            self.add([listing() | {"item": {"id": 13468}}], 7200)
+            self.add([], 7200, "commodities")
+            await market.Market.bulletin.coro(cog)
+            await market.Market.bulletin.coro(cog)
+            x.channel.send.assert_awaited_once()

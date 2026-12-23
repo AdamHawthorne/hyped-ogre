@@ -1066,6 +1066,7 @@ class Market(commands.Cog):
         self.name_lock = asyncio.Lock()
         self.next_lookup = 0
         self.previewed = False
+        self.board_lock = asyncio.Lock()
         self.last_board = None
         self.poll.start()
         self.bulletin.start()
@@ -1315,7 +1316,7 @@ class Market(commands.Cog):
 
     @market.command(
         name="schedule",
-        description="Enable or disable the 09:00 and 21:00 UK auction reports",
+        description="Post the first board now and schedule 09:00 and 21:00 UK reports, or disable them",
     )
     @app_commands.checks.has_permissions(administrator=True)
     async def schedule(self, interaction: discord.Interaction, enabled: bool):
@@ -1327,56 +1328,90 @@ class Market(commands.Cog):
                 ephemeral=True,
             )
             return
-        await asyncio.to_thread(store.setting, self.path, "enabled", int(enabled))
-        await interaction.response.send_message(
-            "09:00 and 21:00 UK reports enabled."
-            if enabled
-            else "Scheduled reports off.",
-            ephemeral=True,
-        )
+        await interaction.response.defer(ephemeral=True)
+        async with self.board_lock:
+            if not enabled:
+                await asyncio.to_thread(store.setting, self.path, "enabled", 0)
+                message = "Scheduled reports off."
+            elif self.room != ROOM or interaction.guild_id != GUILD_ID:
+                message = "Enable /market channel in #auction-house first."
+            else:
+                await asyncio.to_thread(store.setting, self.path, "enabled", 1)
+                try:
+                    result = await self.publish_board(interaction.channel, initial=True)
+                    message = f"09:00 and 21:00 UK reports enabled. {result}"
+                except (discord.HTTPException, sqlite3.Error, OSError):
+                    logging.getLogger(__name__).exception(
+                        "Initial auction report unavailable"
+                    )
+                    message = "Schedule enabled, but I couldn't confirm the board. Check the channel and my permissions before trying again."
+        await interaction.followup.send(message, ephemeral=True)
 
     @tasks.loop(minutes=1)
     async def bulletin(self):
         if self.room != ROOM:
             return
-        key = slot(datetime.now(UK))
         try:
-            channel = self.bot.get_channel(ROOM)
-            if not channel or channel.guild.id != GUILD_ID:
-                return
-            if not await asyncio.to_thread(store.setting, self.path, "enabled"):
-                return
-            post = (
-                key and await asyncio.to_thread(store.setting, self.path, "last") != key
-            )
-            board = await asyncio.to_thread(store.setting, self.path, "board")
-            if not post and not board:
-                return
-            card = await asyncio.to_thread(
-                brief, self.path, time.time(), profession_icons(channel.guild)
-            )
-            if card is None or self.room != ROOM:
-                return
-            payload = card.to_dict()
-            if post:
-                if not await asyncio.to_thread(store.claim, self.path, key):
-                    return
-                sent = await channel.send(
-                    silent=True,
-                    embed=card,
-                    view=Supplies(self.path),
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-                await asyncio.to_thread(store.setting, self.path, "board", sent.id)
-            elif payload != self.last_board:
+            async with self.board_lock:
+                channel = self.bot.get_channel(ROOM)
+                if channel and channel.guild.id == GUILD_ID:
+                    await self.publish_board(channel)
+        except (discord.HTTPException, sqlite3.Error, OSError):
+            logging.getLogger(__name__).exception("Auction report unavailable")
+
+    async def publish_board(self, channel, *, initial=False):
+        """Called under board_lock by both the schedule command and minute loop."""
+        if self.room != ROOM or not await asyncio.to_thread(
+            store.setting, self.path, "enabled"
+        ):
+            return "Reports are off."
+        key = slot(datetime.now(UK))
+        due = key and await asyncio.to_thread(store.setting, self.path, "last") != key
+        board = await asyncio.to_thread(store.setting, self.path, "board")
+        if (
+            not due
+            and not board
+            and not initial
+            and not await asyncio.to_thread(store.setting, self.path, "first_pending")
+        ):
+            return
+        card = await asyncio.to_thread(
+            brief, self.path, time.time(), profession_icons(channel.guild)
+        )
+        if card is None:
+            if initial and not board:
+                await asyncio.to_thread(store.setting, self.path, "first_pending", 1)
+            return "Waiting for fresh prices. I'll check again in a minute."
+        if self.room != ROOM:
+            return "Channel changed. No board posted."
+        payload = card.to_dict()
+        if board and not due:
+            if initial or payload != self.last_board:
                 try:
                     await channel.get_partial_message(board).edit(embed=card)
                 except discord.NotFound:
                     await asyncio.to_thread(store.setting, self.path, "board", 0)
-                    return
-            self.last_board = payload
-        except (discord.HTTPException, sqlite3.Error, OSError):
-            logging.getLogger(__name__).exception("Auction report unavailable")
+                    if not initial:
+                        return
+                else:
+                    self.last_board = payload
+                    return "Existing board refreshed."
+            else:
+                return
+        if due and not await asyncio.to_thread(store.claim, self.path, key):
+            return "Scheduled slot already handled."
+        # Consume a deferred first post before sending so an uncertain Discord
+        # response cannot trigger a fresh send every minute.
+        await asyncio.to_thread(store.setting, self.path, "first_pending", 0)
+        sent = await channel.send(
+            silent=True,
+            embed=card,
+            view=Supplies(self.path),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await asyncio.to_thread(store.setting, self.path, "board", sent.id)
+        self.last_board = payload
+        return "Board posted silently."
 
     @commands.Cog.listener()
     async def on_message(self, message):
