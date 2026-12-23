@@ -23,13 +23,17 @@ card there. This command makes one new preview post; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
 
 - The gold awards embed uses the supplied right-side thumbnail. Positive
-  records appear first and the lighter awards below. All Awards opens the
-  extended set privately. Award icons and the ogrecrown are resolved from
+  records appear first and the lighter awards below. Each award lists up to
+  three characters with positive reported values, sharing rank on ties. All
+  Awards opens the extended set privately, paginated if needed. Walking Honour
+  Point uses a clearly identified opposing-faction death counter when present;
+  otherwise it is labelled PvP deaths using Total deaths from other players. Award icons and the ogrecrown are resolved from
   usable existing guild emojis; unavailable icons are omitted. Coverage and
   timestamps remain in the stored snapshot, not the presentation.
 - My Wrapped lists only the requesting member's registered characters with
-  reported stats. It highlights up to six distinctive curated rankings using
-  compact rank labels; tiny sample awards are not used as personal titles.
+  reported stats. It highlights every curated first-place record with its
+  own humorous line, plus other standout rankings up to six total if space
+  remains. Ties share first place; other small-sample rankings are omitted.
 - Full statistics pages through all available numeric readings. Leaderboards
   pages through all discovered counter labels (including ID for unfamiliar
   statistics) and shows the top five. Ties share rank; missing data is not zero.
@@ -58,4 +62,5 @@ collection does not publish anything. Weekly delta calculation, profession
 recipe-change tracking, exact reset baseline scheduling and new-member totals
 are future work; first readings and missing counters must not be treated as
 zero. Confirm applicable Blizzard retention terms before production rollout.
+
 

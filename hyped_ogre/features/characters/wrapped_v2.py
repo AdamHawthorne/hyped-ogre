@@ -3,6 +3,7 @@ import asyncio
 from contextlib import closing, contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import time
@@ -35,6 +36,7 @@ FUNNY = (
     ("Permanently Thirsty", "Beverages consumed", "beverages consumed"),
     ("Spirit Healer's Favourite", "Total deaths", "deaths"),
     ("Gravity Tester", "Deaths from falling", "falling deaths"),
+    ("Walking Honour Point", "Total deaths from other players", "PvP deaths"),
     ("Commitment Issues", "Quests abandoned", "quests abandoned"),
     ("Druid's Favourite", "Rebirthed by druids", "rebirths"),
     ("Professional Passenger", "Summons accepted", "summons accepted"),
@@ -136,10 +138,11 @@ AWARD_ICONS = {
     "Duels won": ("duel", "sword", "Warrior"),
     "Health potions consumed": ("healthpotion", "potion", "Healer"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
-    "Beverages consumed": ("beer", "drink"),
-    "Total deaths": ("skull", "death"),
-    "Deaths from falling": ("fall", "falling"),
-    "Quests abandoned": ("quest", "questfailed"),
+    "Beverages consumed": ("alchemy", "beer", "drink"),
+    "Total deaths": ("Priest", "skull", "death"),
+    "Deaths from falling": ("pepebadman", "fall", "falling"),
+    "Total deaths from other players": ("horde", "pvp", "Melee"),
+    "Quests abandoned": ("fisted", "questfailed", "quest"),
     "Rebirthed by druids": ("rebirth", "Druid"),
     "Summons accepted": ("summon", "Warlock"),
     "Times camped": ("campfire", "camp"),
@@ -147,6 +150,64 @@ AWARD_ICONS = {
     "Deaths from fire and lava": ("fire", "lava"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
+
+
+PVP_DEATHS = "Total deaths from other players"
+# Only explicitly faction-specific statistic names qualify, not generic PvP deaths.
+FACTION_DEATH_LABELS = {
+    "deaths to opposite faction", "deaths to opposing faction",
+    "deaths from opposing faction players", "deaths from opposite faction players",
+    "deaths to enemy faction players", "deaths from enemy faction players",
+    "deaths to opposing faction players", "deaths to opposite faction players",
+    "total deaths from opposing faction players",
+    "total deaths from opposite faction players",
+    "deaths from the opposing faction", "deaths from the opposite faction",
+}
+WINNER_LINES = {
+    "Total kills": "Azeroth's population has filed a formal complaint.",
+    "Total Honorable Kills": "The battlegrounds know exactly who you are.",
+    "Total 5-player dungeons entered": "The dungeon portal is practically your front door.",
+    "Quests completed": "No exclamation mark is safe around you.",
+    "Epic items looted": "Purple is less a rarity and more a lifestyle.",
+    "Fish caught": "Even the fish know your name.",
+    "Duels won": "Another challenger, another lesson.",
+    "Health potions consumed": "Your alchemist is retiring early.",
+    "Critters killed": "The squirrels of Azeroth fear your footsteps.",
+    "Beverages consumed": "Your hearthstone is probably set to a tavern.",
+    "Total deaths": "The Spirit Healer has reserved your usual spot.",
+    "Deaths from falling": "Gravity remains undefeated. You remain committed.",
+    PVP_DEATHS: "Enemy players are considering a loyalty scheme.",
+    "Quests abandoned": "Even the quest log needs closure.",
+    "Rebirthed by druids": "The druids have your name on speed dial.",
+    "Summons accepted": "Why walk when a warlock can do the work?",
+    "Times camped": "You've had plenty of time to admire the scenery.",
+    "Deaths from drowning": "Swimming lessons are on Ogre's shopping list.",
+    "Deaths from fire and lava": "The floor really was lava.",
+    "Healthstones used": "Every warlock in Hyped appreciates your custom.",
+}
+
+
+def base_metric(metric):
+    return re.sub(r" \[\d+\]$", "", metric).casefold()
+
+
+def faction_metric(metric):
+    return base_metric(metric) in FACTION_DEATH_LABELS
+
+
+def special_awards(snapshot):
+    # Prefer a clearly named faction-specific counter if actually returned.
+    # Never sum ambiguous counters or label all player deaths as faction deaths.
+    exact = sorted({metric for row in snapshot.rows.values() for metric in row
+                    if faction_metric(metric)}, key=str.casefold)
+    if len(exact) != 1:
+        return FUNNY
+    return tuple((title, exact[0], "opposite-faction deaths") if metric == PVP_DEATHS
+                 else (title, metric, unit) for title, metric, unit in FUNNY)
+
+
+def winner_line(metric):
+    return WINNER_LINES[PVP_DEATHS if faction_metric(metric) else metric]
 
 
 def guild_icons(guild):
@@ -162,7 +223,7 @@ def icon(icons, *names):
 
 
 def category_icon(icons, metric):
-    return icon(icons, *AWARD_ICONS.get(metric, ()))
+    return icon(icons, *AWARD_ICONS.get(PVP_DEATHS if faction_metric(metric) else metric, ()))
 
 
 def rank_label(rank, icons):
@@ -180,35 +241,55 @@ def embed(title, description):
 
 def award_line(snapshot, award, icons, *, legend=False):
     title, metric, unit = award
-    ranked = snapshot.ranking(metric)
-    if not ranked or ranked[0][1] <= 0:
+    ranked = [(name, value) for name, value in snapshot.ranking(metric) if value > 0]
+    if not ranked:
         return None
-    name, value = ranked[0]
-    tied = sum(v == value for _, v in ranked) - 1
-    extra = f" (+{tied} tied)" if tied else ""
-    crown = icon(icons, "ogrecrown") if legend else ""
-    return (f"{category_icon(icons, metric)}**{title}**\n"
-            f"{crown}**{safe(name)}**{extra} · {value:,} {unit}")
+    lines = [f"{category_icon(icons, metric)}**{title}**"]
+    for name, value in ranked[:3]:
+        rank = 1 + sum(v > value for _, v in ranked)
+        crown = icon(icons, "ogrecrown") if legend and rank == 1 else ""
+        # Keep the award block compact even for unusually long profile names.
+        display = safe(name[:60])
+        lines.append(f"`#{rank}` {crown}**{display}** · {value:,} {unit}")
+    more = sum(value == ranked[2][1] for _, value in ranked[3:]) if len(ranked) > 3 else 0
+    if more:
+        lines.append(f"*+{more} tied at the cutoff*")
+    return "\n".join(lines)
 
 
-def awards_embed(snapshot, full=False, *, guild=None):
+def awards_pages(snapshot, full=False, *, guild=None):
     icons = guild_icons(guild)
-    sections = []
+    funny = special_awards(snapshot)
+    pages = []
+    body = ""
     for title, awards, legend in (("Guild Legends", POSITIVE if full else POSITIVE[:6], True),
-                                  ("Ogre's Special Awards", FUNNY if full else FUNNY[:5], False)):
-        lines = [line for award in awards
-                 if (line := award_line(snapshot, award, icons, legend=legend))]
-        if lines:
-            sections.append(f"# {title}\n" + "\n\n".join(lines))
-    body = "\n\n".join(sections) or "No qualifying award values reported."
-    e = embed("Hyped Awards 2026", body)
-    e.set_thumbnail(url=IMAGE)
-    return e
+                                  ("Ogre's Special Awards", funny if full else funny[:6], False)):
+        heading = f"# {title}\n"
+        blocks = [line for award in awards
+                  if (line := award_line(snapshot, award, icons, legend=legend))]
+        first = True
+        for block in blocks:
+            addition = (heading if first else "") + block
+            separator = "\n\n" if body else ""
+            if len(body) + len(separator) + len(addition) > 3900:
+                pages.append(body)
+                body = heading + block
+            else:
+                body += separator + addition
+            first = False
+    if body or not pages:
+        pages.append(body or "No qualifying award values reported.")
+    embeds = []
+    for i, body in enumerate(pages):
+        e = embed("Hyped Awards 2026" if i == 0 else "Hyped Awards 2026 | Continued", body)
+        e.set_thumbnail(url=IMAGE)
+        embeds.append(e)
+    return embeds
 
 
 def metrics(snapshot):
     reported = {m for row in snapshot.rows.values() for m in row}
-    curated = [m for _, m, _ in AWARDS if m in reported]
+    curated = [m for _, m, _ in POSITIVE + special_awards(snapshot) if m in reported]
     return list(dict.fromkeys(curated + sorted(reported, key=str.casefold)))
 
 
@@ -226,26 +307,37 @@ def leaderboard(snapshot, metric, *, guild=None):
 def personal(snapshot, name, *, guild=None):
     icons = guild_icons(guild)
     data = snapshot.rows[name]
-    # Rank by percentile, not raw rank alone; avoid tiny sample awards.
+    # Rank by percentile, not raw rank alone; show every curated first place.
     candidates = []
-    for title, metric, unit in AWARDS:
+    for title, metric, unit in POSITIVE + special_awards(snapshot):
         if data.get(metric, 0) <= 0:
             continue
         ranked = snapshot.ranking(metric)
         rank = 1 + sum(v > data[metric] for _, v in ranked)
-        if len(ranked) >= 5:
-            candidates.append(((rank - 1) / (len(ranked) - 1), rank, title, metric, unit))
+        if rank == 1 or len(ranked) >= 5:
+            candidates.append(((rank - 1) / max(1, len(ranked) - 1), rank, title, metric, unit))
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     lines = []
     if candidates:
         _, rank, title, metric, unit = candidates[0]
         lines.append(f"# {category_icon(icons, metric)}{title}\n"
-                     f"**{data[metric]:,}** {unit} · {rank_label(rank, icons)}")
-        if len(candidates) > 1:
+                     f"**{data[metric]:,}** {unit} · {rank_label(rank, icons)}"
+                     + (f"\n*{winner_line(metric)}*" if rank == 1 else ""))
+        # Retain every curated first-place achievement even if there are more
+        # than six. Other highlights fill up to six total where available.
+        winners = [row for row in candidates[1:] if row[1] == 1]
+        others = [row for row in candidates[1:] if row[1] != 1]
+        if winners:
+            lines.append("## More guild records")
+            lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
+                         f"**{data[metric]:,}** {unit}\n*{winner_line(metric)}*"
+                         for _, rank, _, metric, unit in winners)
+        remaining = others[:max(0, 5 - len(winners))]
+        if remaining:
             lines.append("## Your standout stats")
             lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
                          f"**{data[metric]:,}** {unit}"
-                         for _, rank, _, metric, unit in candidates[1:6])
+                         for _, rank, _, metric, unit in remaining)
     else:
         lines.append("## Your statistics")
         lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in list(data.items())[:5])
@@ -284,6 +376,18 @@ class PrivateView(discord.ui.View):
         await interaction.response.send_message("This private preview belongs to another user or channel.",
                                                 ephemeral=True)
         return False
+
+
+class AwardsView(PrivateView):
+    def __init__(self, interaction, snapshot, pages, page=0):
+        super().__init__(interaction, snapshot)
+        for step, label in ((-1, "Previous"), (1, "Next")):
+            button = discord.ui.Button(label=label, disabled=not 0 <= page+step < len(pages))
+            async def navigate(it, step=step):
+                await it.response.edit_message(embed=pages[page+step],
+                    view=AwardsView(it, snapshot, pages, page+step))
+            button.callback = navigate
+            self.add_item(button)
 
 
 class Picker(PrivateView):
@@ -428,5 +532,8 @@ class Panel(discord.ui.View):
     async def all_awards(self, interaction, button):
         snap = await self.get_snapshot(interaction)
         if snap:
-            await interaction.followup.send(embed=awards_embed(snap, full=True, guild=interaction.guild), ephemeral=True)
+            pages = awards_pages(snap, full=True, guild=interaction.guild)
+            await interaction.followup.send(embed=pages[0],
+                view=AwardsView(interaction, snap, pages) if len(pages) > 1 else None, ephemeral=True)
+
 

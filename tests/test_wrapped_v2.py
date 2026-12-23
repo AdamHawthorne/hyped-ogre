@@ -42,7 +42,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(w.parse_counters(payload, {"id": 42}), {"Total kills": 12})
 
     def test_awards_and_personal(self):
-        e = v.awards_embed(self.snapshot, full=True)
+        e = v.awards_pages(self.snapshot, full=True)[0]
         self.assertEqual(e.thumbnail.url, v.IMAGE)
         self.assertEqual(e.colour.value, v.GOLD)
         self.assertLess(e.description.index("# Guild Legends"), e.description.index("# Ogre's Special Awards"))
@@ -73,17 +73,67 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             emoji("ogrecrown", 100), emoji("Warrior", 101),
             emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
         ])
-        e = v.awards_embed(self.snapshot, full=True, guild=guild)
+        e = v.awards_pages(self.snapshot, full=True, guild=guild)[0]
         self.assertIn("<:Warrior:101> **The Conqueror**", e.description)
         self.assertIn("<:ogrecrown:100> **Big Snore**", e.description)
         self.assertNotIn("<:swords:", e.description)
         self.assertNotIn("<:Hunter:", e.description)
         self.assertEqual(e.description.count("<:ogrecrown:100>"), 1)
-        self.assertNotIn("<:ogrecrown:", v.awards_embed(self.snapshot).description)
+        self.assertNotIn("<:ogrecrown:", v.awards_pages(self.snapshot)[0].description)
         self.assertIn("<:ogrecrown:100> `#1`",
                       v.personal(self.snapshot, "Big Snore", guild=guild).description)
         self.assertIn("<:ogrecrown:100> `#1`",
                       v.leaderboard(self.snapshot, "Total kills", guild=guild).description)
+
+    def test_awards_top_three_and_ties(self):
+        self.snapshot.rows["Third Main"]["Total kills"] = 44488
+        self.snapshot.rows["Fourth Main"]["Total kills"] = 44488
+        block = v.award_line(self.snapshot, v.POSITIVE[0], {})
+        self.assertIn("`#1` **Big Snore** · 56,079 kills", block)
+        self.assertIn("`#2` **Fourth Main**", block)
+        self.assertIn("`#2` **Fu Ming**", block)
+        self.assertNotIn("Third Main", block)
+        self.assertIn("+1 tied at the cutoff", block)
+        self.assertNotIn("#3", block)
+
+    def test_requested_icons_and_pvp_award(self):
+        for row in self.snapshot.rows.values():
+            row.update({"Beverages consumed": 3, "Deaths from falling": 2,
+                        "Quests abandoned": 1, "Total deaths from other players": 7})
+        emojis = []
+        for i, name in enumerate(("alchemy", "Priest", "pepebadman", "fisted"), 100):
+            obj = MagicMock()
+            obj.name = name
+            obj.available = True
+            obj.is_usable.return_value = True
+            obj.__str__.return_value = f"<:{name}:{i}>"
+            emojis.append(obj)
+        guild = SimpleNamespace(emojis=emojis)
+        body = "\n".join(e.description for e in v.awards_pages(self.snapshot, guild=guild))
+        for i, (name, award) in enumerate(zip(("alchemy", "Priest", "pepebadman", "fisted"),
+            ("Permanently Thirsty", "Spirit Healer's Favourite", "Gravity Tester", "Commitment Issues")), 100):
+            self.assertIn(f"<:{name}:{i}> **{award}**", body)
+        self.assertIn("Walking Honour Point", body)
+        self.assertIn("PvP deaths", body)
+        self.assertNotIn("opposite-faction deaths", body)
+        self.snapshot.rows["Big Snore"]["Deaths to opposing faction players [42]"] = 4
+        body = "\n".join(e.description for e in v.awards_pages(self.snapshot, guild=guild))
+        self.assertIn("4 opposite-faction deaths", body)
+        self.assertNotIn("7 PvP deaths", body)
+
+    def test_every_first_place_has_a_distinct_line_and_awards_fit(self):
+        metrics = [m for _, m, _ in v.AWARDS]
+        names = ["A" * 30 + " " + "B" * 29, "Second Main", "Third Main", "Fourth Main", "Fifth Main"]
+        rows = {name: {m: 1000000-i for m in metrics} for i, name in enumerate(names)}
+        snap = w.Snapshot(rows, int(time.time()))
+        card = v.personal(snap, names[0])
+        for metric in metrics:
+            self.assertIn(v.winner_line(metric), card.description)
+        self.assertLessEqual(len(card.description), 4096)
+        full = v.awards_pages(snap, full=True)
+        self.assertLessEqual(max(len(page.description) for page in full), 4096)
+        self.assertEqual(sum(page.description.count("`#1`") for page in full), len(metrics))
+        self.assertLessEqual(sum(len(page) for page in v.awards_pages(snap)), 6000)
 
     def test_snapshot_restart_daily_and_expiry(self):
         self.assertTrue(self.store.daily_due(self.snapshot.stamp))
@@ -180,4 +230,5 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
 
