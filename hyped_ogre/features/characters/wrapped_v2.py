@@ -145,9 +145,9 @@ AWARD_ICONS = {
     "Quests abandoned": ("fisted", "questfailed", "quest"),
     "Rebirthed by druids": ("rebirth", "Druid"),
     "Summons accepted": ("summon", "Warlock"),
-    "Times camped": ("campfire", "camp"),
-    "Deaths from drowning": ("water", "drowning"),
-    "Deaths from fire and lava": ("fire", "lava"),
+    "Times camped": ("check", "campfire", "camp"),
+    "Deaths from drowning": ("pepeMeltdown", "water", "drowning"),
+    "Deaths from fire and lava": ("flame", "fire", "lava"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
 
@@ -164,26 +164,26 @@ FACTION_DEATH_LABELS = {
     "deaths from the opposing faction", "deaths from the opposite faction",
 }
 WINNER_LINES = {
-    "Total kills": "Azeroth's population has filed a formal complaint.",
-    "Total Honorable Kills": "The battlegrounds know exactly who you are.",
-    "Total 5-player dungeons entered": "The dungeon portal is practically your front door.",
-    "Quests completed": "No exclamation mark is safe around you.",
-    "Epic items looted": "Purple is less a rarity and more a lifestyle.",
-    "Fish caught": "Even the fish know your name.",
-    "Duels won": "Another challenger, another lesson.",
-    "Health potions consumed": "Your alchemist is retiring early.",
-    "Critters killed": "The squirrels of Azeroth fear your footsteps.",
-    "Beverages consumed": "Your hearthstone is probably set to a tavern.",
-    "Total deaths": "The Spirit Healer has reserved your usual spot.",
-    "Deaths from falling": "Gravity remains undefeated. You remain committed.",
-    PVP_DEATHS: "Enemy players are considering a loyalty scheme.",
-    "Quests abandoned": "Even the quest log needs closure.",
-    "Rebirthed by druids": "The druids have your name on speed dial.",
-    "Summons accepted": "Why walk when a warlock can do the work?",
-    "Times camped": "You've had plenty of time to admire the scenery.",
-    "Deaths from drowning": "Swimming lessons are on Ogre's shopping list.",
-    "Deaths from fire and lava": "The floor really was lava.",
-    "Healthstones used": "Every warlock in Hyped appreciates your custom.",
+    "Total kills": "Ogre says leave some mobs for rest of guild. Or not. Good smashing.",
+    "Total Honorable Kills": "Ogre approves. Make Alliance run faster than you.",
+    "Total 5-player dungeons entered": "Ogre checking if you actually live in dungeon.",
+    "Quests completed": "Big quest log. Bigger gaming. Ogre impressed.",
+    "Epic items looted": "Shiny purple things! Ogre demands inspection. For science.",
+    "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
+    "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
+    "Health potions consumed": "Ogre says drink red stuff BEFORE face meets floor. Good gamer.",
+    "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
+    "Beverages consumed": "Ogre says save some for rest of guild. Thirsty little gamer.",
+    "Total deaths": "Spirit Healer knows your name. Ogre knows repair bill.",
+    "Deaths from falling": "Ogre says ground is not shortcut. You keep testing.",
+    PVP_DEATHS: "Ogre says enemy gamers not meant to farm YOU.",
+    "Quests abandoned": "Ogre finds your abandoned quests. Ogre is not doing them.",
+    "Rebirthed by druids": "Ogre thanks druids for keeping this one operational.",
+    "Summons accepted": "Ogre says legs are optional when warlock online.",
+    "Times camped": "Ogre sees you have made friends with graveyard.",
+    "Deaths from drowning": "Ogre says breathe air. Not water. Very simple.",
+    "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
+    "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
 }
 
 
@@ -223,7 +223,8 @@ def icon(icons, *names):
 
 
 def category_icon(icons, metric):
-    return icon(icons, *AWARD_ICONS.get(PVP_DEATHS if faction_metric(metric) else metric, ()))
+    return (icon(icons, *AWARD_ICONS.get(PVP_DEATHS if faction_metric(metric) else metric, ()))
+            or ("🔥 " if metric == "Deaths from fire and lava" else ""))
 
 
 def rank_label(rank, icons):
@@ -239,7 +240,7 @@ def embed(title, description):
     return discord.Embed(title=title[:256], description=description[:4096], colour=GOLD)
 
 
-def award_line(snapshot, award, icons, *, legend=False):
+def award_line(snapshot, award, icons):
     title, metric, unit = award
     ranked = [(name, value) for name, value in snapshot.ranking(metric) if value > 0]
     if not ranked:
@@ -247,7 +248,7 @@ def award_line(snapshot, award, icons, *, legend=False):
     lines = [f"### {category_icon(icons, metric)}{title}"]
     for name, value in ranked[:3]:
         rank = 1 + sum(v > value for _, v in ranked)
-        crown = icon(icons, "ogrecrown") if legend and rank == 1 else ""
+        crown = icon(icons, "ogrecrown") if rank == 1 else ""
         # Keep the award block compact even for unusually long profile names.
         display = safe(name[:60])
         if rank == 1:
@@ -260,32 +261,29 @@ def award_line(snapshot, award, icons, *, legend=False):
     return "\n".join(lines)
 
 
-def awards_pages(snapshot, full=False, *, guild=None):
+def awards_pages(snapshot, *, guild=None):
+    """One ordered list, split only between complete award blocks."""
     icons = guild_icons(guild)
-    funny = special_awards(snapshot)
     pages = []
     body = ""
-    for title, awards, legend in (("Guild Legends", POSITIVE if full else POSITIVE[:6], True),
-                                  ("Ogre's Special Awards", funny if full else funny[:6], False)):
-        heading = f"# {title}\n"
-        blocks = [line for award in awards
-                  if (line := award_line(snapshot, award, icons, legend=legend))]
-        first = True
-        for block in blocks:
-            addition = (heading if first else "") + block
-            separator = "\n\n" if body else ""
-            if len(body) + len(separator) + len(addition) > 3900:
-                pages.append(body)
-                body = heading + block
-            else:
-                body += separator + addition
-            first = False
+    for award in POSITIVE + special_awards(snapshot):
+        block = award_line(snapshot, award, icons)
+        if not block:
+            continue
+        separator = "\n\n" if body else ""
+        if body and len(body) + len(separator) + len(block) > 3900:
+            pages.append(body)
+            body = block
+        else:
+            body += separator + block
     if body or not pages:
         pages.append(body or "No qualifying award values reported.")
     embeds = []
     for i, body in enumerate(pages):
-        e = embed("Hyped Awards 2026" if i == 0 else "Hyped Awards 2026 | Continued", body)
+        e = embed("Hyped Awards", body)
         e.set_thumbnail(url=IMAGE)
+        if len(pages) > 1:
+            e.set_footer(text=f"Page {i+1}/{len(pages)}")
         embeds.append(e)
     return embeds
 
@@ -381,18 +379,6 @@ class PrivateView(discord.ui.View):
         return False
 
 
-class AwardsView(PrivateView):
-    def __init__(self, interaction, snapshot, pages, page=0):
-        super().__init__(interaction, snapshot)
-        for step, label in ((-1, "Previous"), (1, "Next")):
-            button = discord.ui.Button(label=label, disabled=not 0 <= page+step < len(pages))
-            async def navigate(it, step=step):
-                await it.response.edit_message(embed=pages[page+step],
-                    view=AwardsView(it, snapshot, pages, page+step))
-            button.callback = navigate
-            self.add_item(button)
-
-
 class Picker(PrivateView):
     def __init__(self, interaction, snapshot, choices, kind, page=0):
         super().__init__(interaction, snapshot)
@@ -482,16 +468,25 @@ class PersonalView(PrivateView):
 
 
 class Panel(discord.ui.View):
-    def __init__(self, cog):
+    def __init__(self, cog, *, page=0, count=None):
         super().__init__(timeout=None)
         self.cog = cog
+        # The global restart-safe view registers all IDs. Individual messages
+        # omit navigation on a single page and disable unavailable directions.
+        if count is not None:
+            if count <= 1:
+                self.remove_item(self.previous)
+                self.remove_item(self.next)
+            else:
+                self.previous.disabled = page == 0
+                self.next.disabled = page == count - 1
 
-    async def get_snapshot(self, interaction):
+    async def get_snapshot(self, interaction, *, navigation=False):
         if not private_channel(interaction) or interaction.message is None:
             await interaction.response.send_message("This preview is only available in its private channel.",
                                                     ephemeral=True)
             return None
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(ephemeral=True, thinking=not navigation)
         try:
             snap = await asyncio.to_thread(self.cog.store.preview, interaction.message.id, interaction.channel_id)
         except sqlite3.Error:
@@ -520,25 +515,30 @@ class Panel(discord.ui.View):
             await interaction.followup.send("Choose one of your registered characters.",
                 view=Picker(interaction, snap, names, "character"), ephemeral=True)
 
-    @discord.ui.button(label="Leaderboards", custom_id="hyped_wrapped_v2:leaders")
-    async def leaders(self, interaction, button):
-        snap = await self.get_snapshot(interaction)
-        if snap:
-            labels = metrics(snap)
-            if labels:
-                await interaction.followup.send("Choose a statistic.", view=Picker(interaction, snap, labels, "metric"),
-                                                ephemeral=True)
-            else:
-                await interaction.followup.send("No statistics available.", ephemeral=True)
+    async def navigate(self, interaction, step):
+        snap = await self.get_snapshot(interaction, navigation=True)
+        if not snap:
+            return
+        pages = awards_pages(snap, guild=interaction.guild)
+        # The displayed footer is the current page; no mutable global page
+        # state, so messages and bot restarts stay independent.
+        current = 0
+        if interaction.message.embeds:
+            footer = interaction.message.embeds[0].footer.text or ""
+            match = re.fullmatch(r"Page (\d+)/(\d+)", footer)
+            if match:
+                current = int(match.group(1)) - 1
+        target = min(len(pages) - 1, max(0, current + step))
+        if not private_channel(interaction):
+            await interaction.followup.send("This channel is no longer private.", ephemeral=True)
+            return
+        await interaction.edit_original_response(embed=pages[target],
+            view=Panel(self.cog, page=target, count=len(pages)), allowed_mentions=MENTIONS)
 
-    @discord.ui.button(label="All Awards", custom_id="hyped_wrapped_v2:awards")
-    async def all_awards(self, interaction, button):
-        snap = await self.get_snapshot(interaction)
-        if snap:
-            pages = awards_pages(snap, full=True, guild=interaction.guild)
-            await interaction.followup.send(embed=pages[0],
-                view=AwardsView(interaction, snap, pages) if len(pages) > 1 else None, ephemeral=True)
+    @discord.ui.button(label="Previous", custom_id="hyped_wrapped_v2:previous")
+    async def previous(self, interaction, button):
+        await self.navigate(interaction, -1)
 
-
-
-
+    @discord.ui.button(label="Next", custom_id="hyped_wrapped_v2:next")
+    async def next(self, interaction, button):
+        await self.navigate(interaction, 1)
