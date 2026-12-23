@@ -178,15 +178,21 @@ class PublicCharacterBoard(discord.ui.LayoutView):
     """Public V2 board with the existing persistent member controls."""
 
     def __init__(self, cog, channel_id, *, total=0, blocks=(), continuation=False,
-                 show_controls=True, logo_markup=""):
+                 show_controls=True, logo_markup="", raiders=None):
         super().__init__(timeout=None)
         self.legacy = HubView(cog, channel_id)
         elements = []
         if not continuation:
             prefix = f"{logo_markup} " if logo_markup else ""
-            elements.append(discord.ui.TextDisplay(
-                f"{prefix}**Characters ({total})**"
-            ))
+            heading = f"{prefix}**Characters ({total})**"
+            if raiders is not None:
+                heading = (
+                    f"{prefix}**Characters Rostered ({total}), Raiders ({raiders})**\n"
+                    "Add your character or sign up for a raid to earn **Rostered** in-game. "
+                    "Attend 3 of the last 4 raids and show Ogre what you can do to earn **Raider**.\n"
+                    "-# Enchants use the latest saved WoWSims export and cover nine standard slots."
+                )
+            elements.append(discord.ui.TextDisplay(heading))
         # The action row sets the width. Native container gaps separate roles.
         elements.extend(discord.ui.TextDisplay(block) for block in blocks)
         if not elements:
@@ -832,6 +838,7 @@ class CharacterHub(commands.Cog):
         description="Refresh or repost the main-only guild roster",
     )
     @app_commands.describe(
+        preview="Privately preview Raider sorting and enchants without posting or pinging",
         repost="Publish a new V2 roster and remove the previous board",
         ping_forever="Ping @Forever on a new post or repost (never on refresh)",
     )
@@ -840,7 +847,7 @@ class CharacterHub(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def post_characters(
         self, interaction: discord.Interaction, repost: bool = False,
-        ping_forever: bool = True,
+        ping_forever: bool = True, preview: bool = False,
     ):
         if (interaction.guild_id != GUILD_ID or not (
                 interaction.user.id in (int(os.getenv("OWNER_ID") or 0), interaction.guild.owner_id)
@@ -852,6 +859,21 @@ class CharacterHub(commands.Cog):
         if not isinstance(channel, discord.TextChannel):
             await interaction.response.send_message(
                 "Post the board in a text channel.", ephemeral=True)
+            return
+
+        if preview:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            records = await asyncio.to_thread(rows, raid.RAID_DB)
+            total, pages = public_pages(records, preview=True)
+            raiders = sum(1 for row in records if row.get("is_main")
+                          and not row.get("board_hidden") and row.get("raider"))
+            for index, blocks in enumerate(pages):
+                view = PublicCharacterBoard(
+                    self, channel.id, total=total, blocks=blocks, continuation=index > 0,
+                    show_controls=False, logo_markup=self.public_logo_markup, raiders=raiders,
+                )
+                await interaction.followup.send(view=view, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
             return
 
         # A plain /postcharacters refresh should never require mention

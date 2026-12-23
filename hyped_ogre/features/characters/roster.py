@@ -102,6 +102,10 @@ def rows(path):
         export = exports.get(character["character_id"])
         if export:
             parsed = equipment.parse_export(export["raw_text"])
+            if character["raider"] and parsed:
+                equipped = {slot["slot"] for slot in parsed["slots"] if slot["id"]}
+                if equipment.ENCHANT_SLOTS <= equipped:
+                    character["missing_enchants"] = equipment.enchant_gaps(parsed)
             average, _, _ = equipment.average_item_level(parsed, catalog)
             if average is not None and 1 <= average <= 250:
                 character["ilvl"] = display_ilvl(average)
