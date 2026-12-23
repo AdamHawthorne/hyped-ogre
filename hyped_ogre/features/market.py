@@ -62,7 +62,7 @@ def hourly_volume(points):
     return hours
 
 
-def chart(points, days):
+def chart(points, days, flows=None):
     img = Image.new("RGB", (960, 440), "black")
     d = ImageDraw.Draw(img)
     font = ImageFont.load_default(size=18)
@@ -71,11 +71,16 @@ def chart(points, days):
         d.text((x, y), s, font=font, fill=color)
 
     mint = "#46efc1"
-    pink = "#ff7899"
+    colors = ("#46ef9b", "#ffac56", "#abb4bf", "#bf91ff")
     blue = "#78aeff"
     label(24, 15, "Lowest unit buyout", mint)
     label(24, 238, "Incoming", blue)
-    label(134, 238, "Outgoing (estimated, includes cancellations)", pink)
+    for xx, name, color in zip(
+        (120, 232, 380, 535),
+        ("Est. sales", "Likely cancels", "Possible expiry", "Unknown"),
+        colors,
+    ):
+        label(xx, 238, name, color)
     start, end = points[0][0], points[-1][0]
 
     def x(t):
@@ -107,16 +112,25 @@ def chart(points, days):
     reported = {point[0] // 3600: point[0] for point in points}
     for hour, pair in hours.items():
         bucket = x(reported[hour]) // 12 * 12
-        prior = bins.setdefault(bucket, [0, 0])
+        prior = bins.setdefault(bucket, [0, 0, ()])
         prior[0] = max(prior[0], pair[0])
-        prior[1] = max(prior[1], pair[1])
-    for xx, pair in bins.items():
-        for offset, n, color in zip((0, 5), pair, (blue, pink)):
-            if n:
-                d.rectangle(
-                    (xx + offset, 380 - max(1, 95 * n // peak), xx + offset + 4, 380),
-                    fill=color,
-                )
+        if pair[1] > prior[1]:
+            prior[1] = pair[1]
+            prior[2] = (flows or {}).get(hour, (0, 0, 0, pair[1]))
+    for xx, (incoming, outgoing, parts) in bins.items():
+        if incoming:
+            d.rectangle(
+                (xx, 380 - max(1, round(95 * incoming / peak)), xx + 3, 379), fill=blue
+            )
+        if outgoing:
+            used = 0
+            top = 380
+            for count, color in zip(parts, colors):
+                used += count
+                y = 380 - max(1, round(95 * used / peak)) if used else 380
+                if y < top:
+                    d.rectangle((xx + 5, y, xx + 10, top - 1), fill=color)
+                top = y
     for xx, t in ((24, start), (760, end)):
         label(xx, 402, time.strftime("%d %b %H:%M UTC", time.gmtime(t)))
     label(370, 402, f"{days}d request · observed range")
@@ -140,10 +154,14 @@ def report(path, item, qty, days):
         return {
             "content": f"No observations for {title} (#{item}) in this period.\n{status}"
         }
+    flows = store.breakdown(path, item, points)
     first, last = points[0], points[-1]
     volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
         volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
+    if flows and any(sum(values) for values in flows.values()):
+        sold, cancel, expired, unknown = map(sum, zip(*flows.values()))
+        volume += f"\nEst. sales **{sold:,}** · Likely cancellations **{cancel:,}**\nPossible expiries **{expired:,}** · Unknown **{unknown:,}**"
     embed = discord.Embed(
         title=title,
         colour=0x46EFC1,
@@ -160,12 +178,12 @@ def report(path, item, qty, days):
     )
     embed.add_field(name="Observed volume", value=volume, inline=False)
     embed.set_footer(
-        text="Gaps over 90 min excluded. Outgoing includes cancellations and expiries. Sales unconfirmed. Cost assumes divisible stacks."
+        text="Estimates from listing changes. Gaps over 90 min excluded. Older removals are unknown. Cost assumes divisible stacks."
     )
     embed.set_image(url="attachment://market.png")
     return {
         "embed": embed,
-        "file": discord.File(chart(points, days), filename="market.png"),
+        "file": discord.File(chart(points, days, flows), filename="market.png"),
     }
 
 

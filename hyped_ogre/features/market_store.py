@@ -64,6 +64,8 @@ def maintain(path, house):
     with db(path) as c:
         c.executescript("""
         create table if not exists identity(h integer primary key);
+        create table if not exists flows(t int,item int,f text,sales int,cancel int,expiry int,primary key(t,item,f)) without rowid;
+        create index if not exists flow_item on flows(item,t);
         create table if not exists timers(f text,id int,bucket int,earliest int,latest int,primary key(f,id)) without rowid;
         create table if not exists timer_counts(t int,f text,bucket int,listings int,units int,primary key(t,f,bucket)) without rowid;
         create table if not exists samples(f text,t int,primary key(f,t)) without rowid;
@@ -84,6 +86,7 @@ def maintain(path, house):
             (cutoff,),
         )
         c.execute("delete from timer_counts where t<=?", (cutoff,))
+        c.execute("delete from flows where t<=?", (cutoff,))
         c.execute("delete from samples where t<=?", (cutoff,))
         c.execute("delete from history where t<=?", (cutoff,))
         c.execute("delete from names where updated<=?", (cutoff,))
@@ -191,6 +194,8 @@ def ingest(path, house, f, modified, file):
         """,
             (stamp, f, comparable, comparable, f, f),
         )
+        if comparable:
+            classify(c, f, stamp)
         # Only current IDs need individual timers. Retain compact per-feed
         # counts for historical coverage without archiving millions of rows.
         c.execute(
@@ -374,3 +379,64 @@ def timer_coverage(path):
             select f,sum(case when bucket>0 then listings else 0 end),sum(listings)
             from timer_counts join feed using(f) where t=stamp group by f""")
         }
+
+
+def classify(c, feed, stamp):
+    """Partition outgoing units while old listings, timers and new IDs coexist.
+
+    Lower prices only provide evidence for interchangeable commodities.
+    Keep unknowns implicit as the remainder, including pre-upgrade history.
+    """
+    c.execute(
+        """
+    with survivors as materialized (
+      select o.item,min(o.p) as floor
+      from live o join fresh n on o.id=n.id and o.item=n.item and o.p=n.p
+      where o.f=:f and o.p>0 and n.q<=o.q group by o.item
+    ), losses as (
+      select o.item,o.q-coalesce(n.q,0) as units,
+        case
+          when n.id is not null then
+            case when :f='commodities' and o.p=n.p and o.p>0 then 1 else 0 end
+          when a.earliest is null then 0
+          when a.latest<=:stamp then 3
+          when a.earliest<=:stamp then 0
+          when :f!='commodities' or o.p is null or s.floor is null then 0
+          when o.p<s.floor then 1
+          when o.p>s.floor then 2
+          else 0
+        end as reason
+      from live o left join fresh n on n.id=o.id and n.item=o.item
+      left join timers a on a.id=o.id and a.f=o.f
+      left join survivors s on s.item=o.item
+      where o.f=:f and o.q>coalesce(n.q,0)
+    )
+    insert into flows
+    select :stamp,item,:f,sum(units*(reason=1)),sum(units*(reason=2)),sum(units*(reason=3))
+    from losses group by item having max(reason)>0
+    """,
+        {"stamp": stamp, "f": feed},
+    )
+
+
+def breakdown(path, item, points):
+    if not points:
+        return {}
+    with db(path) as c:
+        rows = c.execute(
+            """select t,sum(sales),sum(cancel),sum(expiry) from flows
+        where item=? and t between ? and ? group by t""",
+            (item, points[0][0], points[-1][0]),
+        )
+        by_time = {t: (sold, cancel, expired) for t, sold, cancel, expired in rows}
+    hours = {}
+    for t, _, _, _, out in points:
+        if out is None:
+            continue
+        parts = by_time.get(t, (0, 0, 0))
+        if sum(parts) > out:
+            parts = (0, 0, 0)
+        totals = hours.setdefault(t // 3600, [0, 0, 0, 0])
+        for i, n in enumerate((*parts, out - sum(parts))):
+            totals[i] += n
+    return hours
