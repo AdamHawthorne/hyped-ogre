@@ -401,14 +401,21 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertEqual(len(view.classes.options), 9)
         self.assertEqual(len(market.GUIDES), 28)
+        self.add([listing(i) | {"item": {"id": i}} for i in market.ITEMS])
         for key, ids in market.GUIDES.items():
             cls = key.split("/")[0]
             pages = market.class_pages(self.path, cls, key)
             self.assertTrue(pages)
             self.assertTrue(all(len(p.description) < 4096 for p in pages))
-            self.assertEqual(
-                sum(p.description.count("/forever/item=") for p in pages), len(set(ids))
-            )
+            fields = [field for page in pages for field in page.fields]
+            self.assertTrue(fields)
+            for field in fields:
+                self.assertLessEqual(field.value.count("/forever/item="), 2)
+                self.assertNotIn("No buyout", field.value)
+                for line in field.value.splitlines():
+                    item = int(line.split("item=")[1].split(")")[0])
+                    self.assertIn(item, ids)
+                    self.assertIn(item, market.ESSENTIALS[field.name])
             self.assertNotIn(13468, ids)
         x = MagicMock(guild_id=market.GUILD_ID, data={"values": ["druid"]})
         x.response.defer = AsyncMock()
@@ -421,3 +428,60 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         x.edit_original_response = AsyncMock()
         await result["view"].spec.callback(x)
         x.edit_original_response.assert_awaited_once()
+
+    def test_summary_popularity_and_limits(self):
+        rows = [
+            listing(i, p=100) | {"item": {"id": i}}
+            for i in set(market.WATCH).union(*market.BASKETS.values())
+        ]
+        self.add(rows)
+        self.add(rows, 3600)
+        self.add([], 3600, "commodities")
+        now = self.t + 3600
+        with s.db(self.path) as c:
+            for i, n in [(13511, 50), (13510, 10), (274275, 20), (13512, 1)]:
+                c.execute(
+                    "insert into flows values(?,?,?,?,?,?)",
+                    (now, i, "commodities", n, 0, 0),
+                )
+            c.execute(
+                "insert into flows values(?,?,?,?,?,?)",
+                (now - 90000, 13512, "commodities", 9999, 0, 0),
+            )
+        card = market.brief(
+            self.path, now, {"alchemy": "<:alchemy:111>", "cooking": "<:cooking:222>"}
+        )
+        self.assertEqual(card.fields[0].name, "Profession trends · 1h")
+        self.assertIn("<:alchemy:111>", card.fields[0].value)
+        self.assertIn("\n\n", card.fields[0].value)
+        self.assertFalse(card.footer.text)
+        self.assertLess(len(card), 6000)
+        self.assertEqual(
+            [f.name.split(" · ")[-1] for f in card.fields[1:8]], list(market.ESSENTIALS)
+        )
+        for field in card.fields[1:8]:
+            self.assertEqual(field.value.count("forever/item="), 3)
+        self.assertEqual(
+            [
+                line.split("item=")[1].split(")")[0]
+                for line in card.fields[1].value.splitlines()
+            ],
+            ["13511", "274275", "13510"],
+        )
+
+    def test_no_budget_or_unpriced_supplies(self):
+        self.add([listing(1) | {"item": {"id": 3385}}])
+        page = market.class_pages(self.path, "druid")[0]
+        self.assertFalse(page.fields)
+        self.assertNotIn("No buyout", page.description)
+        self.assertNotIn("Includes alternatives", page.description)
+
+    def test_guild_icons(self):
+        emoji = MagicMock()
+        emoji.name = "Alchemy"
+        emoji.available = True
+        emoji.__str__.return_value = "<:Alchemy:123>"
+        self.assertEqual(
+            market.profession_icons(MagicMock(emojis=[emoji])),
+            {"alchemy": "<:Alchemy:123>"},
+        )
