@@ -8,7 +8,7 @@ import time
 import unittest
 from email.utils import formatdate
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from hyped_ogre.features import market
 from hyped_ogre.features import market_store as s
@@ -139,3 +139,61 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             await market.setup(bot)
         bot.add_cog.assert_not_called()
         self.assertEqual(market.HOUSE, 113)
+
+    async def test_plain_channel(self):
+        row = listing()
+        row["item"]["id"] = 13468
+        self.add([row])
+        self.assertEqual(s.lookup(self.path, "black lot"), [(13468, "Black Lotus")])
+        self.assertEqual(s.channel(self.path), 0)
+        s.channel(self.path, 777)
+        s.maintain(self.path, 113)
+        cog = object.__new__(market.Market)
+        cog.room = s.channel(self.path)
+        cog.path = self.path
+        msg = MagicMock(content="black lotus", webhook_id=None, reply=AsyncMock())
+        msg.guild.id = market.GUILD_ID
+        msg.author.bot = False
+        msg.channel.id = 778
+        await cog.on_message(msg)
+        msg.reply.assert_not_awaited()
+        msg.channel.id = 777
+        await cog.on_message(msg)
+        embed = msg.reply.await_args.kwargs["embed"]
+        self.assertEqual(embed.title, "Black Lotus")
+        self.assertIn(f"Last update <t:{self.t}:R>", embed.description)
+        self.assertNotIn("Compared", embed.description)
+        self.assertNotIn("UTC", embed.description)
+        self.assertEqual(s.channel(self.path, 0), 0)
+
+    async def test_ambiguous(self):
+        cog = object.__new__(market.Market)
+        cog.path = self.path
+        s.save_name(self.path, 1, "Flask of A")
+        s.save_name(self.path, 2, "Flask of B")
+        result = await cog.search("flask", 5)
+        self.assertEqual(len(result["view"].children[0].options), 2)
+        self.assertIsNone(await cog.search("hello everyone", 5))
+
+    async def test_fetch_name(self):
+        import asyncio
+
+        self.add([listing()])
+        cog = object.__new__(market.Market)
+        cog.path = self.path
+        cog.name_lock = asyncio.Lock()
+        cog.next_lookup = cog.retry = 0
+        with (
+            patch.object(market, "access_token", new=AsyncMock(return_value="fake")),
+            patch.object(market.aiohttp, "ClientSession") as factory,
+        ):
+            session = MagicMock()
+            factory.return_value.__aenter__.return_value = session
+            response = session.get.return_value.__aenter__.return_value
+            response.status = 200
+            response.json = AsyncMock(
+                return_value={"id": 123, "name": {"en_GB": "Example"}}
+            )
+            result = await cog.search("123", 5)
+            self.assertEqual(result["embed"].title, "Example")
+            self.assertEqual(s.lookup(self.path, "example"), [(123, "Example")])
