@@ -45,13 +45,45 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         e = v.awards_embed(self.snapshot, full=True)
         self.assertEqual(e.thumbnail.url, v.IMAGE)
         self.assertEqual(e.colour.value, v.GOLD)
-        self.assertLess(e.description.index("Guild legends"), e.description.index("Ogre's special awards"))
+        self.assertLess(e.description.index("# Guild Legends"), e.description.index("# Ogre's Special Awards"))
         self.assertIn("56,079", e.description)
-        self.assertIn("Lifetime", e.footer.text)
-        self.assertIn("2,268", v.personal(self.snapshot, "Big Snore").description)
-        self.assertIn("#1/5", v.personal(self.snapshot, "Big Snore").description)
+        personal = v.personal(self.snapshot, "Big Snore")
+        leaders = v.leaderboard(self.snapshot, "Total kills")
+        full = v.breakdown(self.snapshot, "Big Snore", 0)
+        for rendered in (e, personal, leaders, full):
+            self.assertIsNone(rendered.footer.text)
+            self.assertNotIn("reporting", rendered.description)
+            self.assertNotIn("<t:", rendered.description)
+            self.assertNotIn("#1/5", rendered.description)
+        self.assertIn("Lifetime character records", full.description)
+        self.assertIn("2,268", personal.description)
+        self.assertIn("`#1`", personal.description)
         self.assertIn("44,488", v.personal(self.snapshot, "Fu Ming").description)
-        self.assertIn("5 reporting", v.leaderboard(self.snapshot, "Total kills").description)
+        self.assertIn("`#2` **Fu Ming**", leaders.description)
+
+    def test_guild_icons_use_only_available_usable_emoji(self):
+        def emoji(name, ident, available=True, usable=True):
+            obj = MagicMock(name=name)
+            obj.name = name
+            obj.available = available
+            obj.is_usable.return_value = usable
+            obj.__str__.return_value = f"<:{name}:{ident}>"
+            return obj
+        guild = SimpleNamespace(emojis=[
+            emoji("ogrecrown", 100), emoji("Warrior", 101),
+            emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
+        ])
+        e = v.awards_embed(self.snapshot, full=True, guild=guild)
+        self.assertIn("<:Warrior:101> **The Conqueror**", e.description)
+        self.assertIn("<:ogrecrown:100> **Big Snore**", e.description)
+        self.assertNotIn("<:swords:", e.description)
+        self.assertNotIn("<:Hunter:", e.description)
+        self.assertEqual(e.description.count("<:ogrecrown:100>"), 1)
+        self.assertNotIn("<:ogrecrown:", v.awards_embed(self.snapshot).description)
+        self.assertIn("<:ogrecrown:100> `#1`",
+                      v.personal(self.snapshot, "Big Snore", guild=guild).description)
+        self.assertIn("<:ogrecrown:100> `#1`",
+                      v.leaderboard(self.snapshot, "Total kills", guild=guild).description)
 
     def test_snapshot_restart_daily_and_expiry(self):
         self.assertTrue(self.store.daily_due(self.snapshot.stamp))
@@ -85,7 +117,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
 
     def interaction(self, owner=12):
         return SimpleNamespace(
-            guild_id=w.GUILD_ID, user=SimpleNamespace(id=owner), channel_id=2,
+            guild_id=w.GUILD_ID, guild=None, user=SimpleNamespace(id=owner), channel_id=2,
             channel=SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1))),
             message=SimpleNamespace(id=1), response=AsyncMock(),
             followup=AsyncMock(), edit_original_response=AsyncMock())
@@ -148,3 +180,4 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
