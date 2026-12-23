@@ -1570,8 +1570,9 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
         await interaction.followup.send(
             f"**Complete Raid #{self.raid_id}?**\n"
             f"Selected and bench players: **{len(candidates)}**. "
-            "Pending attendance will become Attended; existing no-shows, late "
-            "and excused results will be preserved. The raid will be archived. "
+            "Pending selected players will count as attended. Mark no-shows before completing. "
+            "Bench stays pending until you mark Attended in Forever Attendance. "
+            "Existing outcomes are preserved. The raid will be archived. "
             "Any Ogre-created dedicated sign-up channel will be deleted.\n"
             f"WCL: {url or 'Not provided'}\n"
             f"Loot: {'Provided' if loot else 'Not provided'}",
@@ -1684,7 +1685,7 @@ class RaidCompletionConfirm(discord.ui.View):
                   if post_errors else " Attendance and WCL saved.")
         await interaction.followup.send(
             f"Raid #{self.raid_id} completed and archived. "
-            f"{count} selected/bench players recorded." + detail + loot_detail, ephemeral=True)
+            f"{count} selected/bench entries checked." + detail + loot_detail, ephemeral=True)
         # Send the completion acknowledgement before deleting any channel.
         # The independent maintenance task retries if Discord is unavailable.
         try:

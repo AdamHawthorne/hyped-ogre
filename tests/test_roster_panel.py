@@ -96,12 +96,15 @@ class RosterDataTests(unittest.TestCase):
                             (n,42,self.cid,'Attended'))
         self.assertEqual([r['attendance'] for r in roster.rows(self.path)], ['50%', '50%'])
 
-    def test_raider_tracks_sheet_eligibility_by_member_only(self):
-        self.assertFalse(roster.rows(self.path)[0]["raider"])
-        with patch.object(roster.raider_rank, "read") as ranks:
-            for own, expected in (({"2", "3", "4"}, True), ({"1", "2", "3"}, False), (set(), False)):
-                ranks.return_value = (list("12345"), {"42": own, "99": set("12345")})
-                self.assertEqual(roster.rows(self.path)[0]["raider"], expected)
+    def test_raider_requires_account_decision_even_with_full_attendance(self):
+        raid.save_character(42, 'Alt', 'Mage', 'Frost', 'DPS', self.path)
+        state = roster.raider_rank.Review([{"raid_id": i} for i in range(1, 6)],
+                                         credit={"42": set("12345")})
+        with patch.object(roster.raider_rank, "read", return_value=state):
+            for action in ("legacy", "promote", "remove", "hold", "keep"):
+                state.decisions["42"] = {"action": action}
+                self.assertEqual([r["raider"] for r in roster.rows(self.path)],
+                                 [action in ("legacy", "keep", "promote")] * 2)
 
     def test_wowsims_ilvl_displays_average_for_partial_gear(self):
         self.assertEqual(roster.rows(self.path)[0]['ilvl'], 'N/A')

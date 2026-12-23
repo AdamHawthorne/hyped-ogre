@@ -47,7 +47,7 @@ async def create_export(bot: Any, path: str | None = None) -> dict:
         raise RankExportError("The configured Forever Discord role is unavailable in Hyped.")
     characters = await asyncio.to_thread(registered_characters, path or raid.RAID_DB)
     from hyped_ogre.features.raids import raider_rank
-    ids, credit = await asyncio.to_thread(raider_rank.read, path or raid.RAID_DB)
+    ranks = await asyncio.to_thread(raider_rank.read, path or raid.RAID_DB)
     started = int(time.time())
     gate = asyncio.Semaphore(4)
 
@@ -69,7 +69,7 @@ async def create_export(bot: Any, path: str | None = None) -> dict:
     members = []
     for row in characters:
         present, eligible = membership[int(row["discord_id"])]
-        state, count, total = raider_rank.assessment(ids, credit, row["discord_id"])
+        state, count, total = ranks.export(row["discord_id"])
         members.append({"raiderStatus": state, "raiderCount": count, "raiderTotal": total,
                         "character": row["name"], "characterId": row["character_id"],
                         "discordId": str(row["discord_id"]), "isMain": bool(row["is_main"]),
@@ -155,7 +155,7 @@ class GuildRankSync(commands.Cog):
                 await interaction.followup.send(
                     "Open the attached text file and copy all its contents into /hyped import. "
                     "Preview, Accept Import, then open Discord Members. View valid for 24 hours; prepare promotions within 15 minutes. "
-                    "Choose the target rank and whether to include alts in the addon, then Prepare rank sync. Confirm each promotion in Rank Review. Hyjal eligibility and grace are included; each proposed rank change requires review." + inline,
+                    "Choose the target rank and whether to include alts in the addon, then Prepare rank sync. Confirm each promotion in Rank Review. Only approved Raiders meeting the attendance threshold receive a positive Hyjal recommendation. Review each change in game." + inline,
                     file=discord.File(io.BytesIO(text.encode("utf-8")), filename="hyped-members.txt"),
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except (RankExportError, sqlite3.Error) as exc:

@@ -1188,7 +1188,7 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
                       for i, row in enumerate(old_attendance[1:])
                       if len(row) > 2 and str(row[0]).isdigit() and str(row[2]).isdigit()}
     from hyped_ogre.features.raids import raider_rank
-    window, attended = raider_rank.read(db_path)
+    ranks = raider_rank.read(db_path)
     migrating_counts = not old_roster or len(old_roster[0]) < 9 or old_roster[0][8] != "Season 1 · Hyjal rank"
     roster_next = len(old_roster) + 5
     attendance_next = len(old_attendance) + 5
@@ -1214,7 +1214,7 @@ def _sync_permanent(session, db_path, discord_names, raid_rosters):
         values = [cid, did, name, character["name"], character["class_name"],
                   character["spec"], character["role"],
                   "Main" if character["is_main"] else "Alt",
-                  raider_rank.label(window, attended, did), gear_date, ratio, *counts,
+                  ranks.label(did), gear_date, ratio, *counts,
                   old[14] if len(old) > 14 else ""]
         # Formulas recalculate in Sheets; avoid rewriting unchanged profiles.
         if migrating_counts or not previous or old[:10] != [str(v) for v in values[:10]]:
@@ -1724,7 +1724,8 @@ def attendance_complete(db_path, raid_id):
                 next_row += 1
             values = [
                 str(raid_id), date, member_id, member[0], member[17],
-                member[1], member[2], member[4], member[9], "Attended",
+                member[1], member[2], member[4], member[9],
+                "Pending" if member[9] == "Bench" else "Attended",
                 old[10] if len(old) > 10 else "",
                 old[11] if len(old) > 11 else "",
                 "No",

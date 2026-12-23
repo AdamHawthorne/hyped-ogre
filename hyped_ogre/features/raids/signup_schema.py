@@ -165,3 +165,6 @@ def ensure_signup_schema_on_connection(con):
         display_name TEXT NOT NULL DEFAULT '',
         hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1))
     )""")
+
+    from . import raider_rank
+    raider_rank.initialise(con)

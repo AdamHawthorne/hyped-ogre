@@ -423,12 +423,10 @@ widths. Confirmation and archived timestamps display readable UK dates/times.
 
 Complete Raid opens notes, WCL and loot log/link fields, then asks for confirmation.
 The loot field saves a link or short excerpt in raid notes, not a parsed Gargul
-loot import. Pending selected/bench attendance becomes Attended; recorded
-exceptions are preserved. The raid closes and the Sheet stays visible until
+loot import. Pending selected attendance becomes Attended. Bench stays pending
+until manually confirmed in Forever Attendance. Recorded exceptions are preserved. The raid closes and the Sheet stays visible until
 leadership hides it manually. Existing manually hidden tabs are respected.
 
-Forever Roster column I shows recorded attendance in the latest four completed
-guild raids from 9 December 2026 UK time onwards, keyed by Discord ID across characters. Three recorded attendances
-qualify. Duplicate character records never count twice; pending, absent, excused
-and future uncompleted raids earn no credit. This is an eligibility indicator;
-it does not automatically change Discord roles or in-game ranks.
+Forever Roster column I shows the number of credited nights in the latest
+three archived Season 1 Hyjal raids and the account's leadership review status.
+See [Raider review](member-review.md#raider-review) for decisions and bench handling.

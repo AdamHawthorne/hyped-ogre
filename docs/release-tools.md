@@ -123,8 +123,9 @@ as attended; Sheet Absent maps to local No-show; Excused gets no attendance
 credit. Unknown/foreign IDs and invalid statuses are ignored. Officer notes
 and manual exceptions are retained.
 
-Completion fills Pending/empty selected **and bench** entries with Attended,
-preserving existing exceptions. Completed raid tabs are hidden, never deleted,
+Completion marks pending selected players Attended and preserves existing outcomes.
+Bench stays Pending until an officer marks Attended in Forever Attendance.
+See [Raider review](member-review.md#raider-review) for promotion and removal. Completed raid tabs are hidden, never deleted,
 after permanent attendance synchronization. Permanent tabs remain visible;
 the final visible worksheet is never hidden. Archived public raid cards keep
 their history and close attendance actions. Hidden archived management tabs
