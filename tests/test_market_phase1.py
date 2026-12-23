@@ -329,7 +329,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([], 11 * 3600)
         self.add([listing() | {"item": {"id": 647}}], 12 * 3600)
         now = self.t + 12 * 3600
-        card = market.brief(self.path, now)
+        card = market.brief(self.path, now)[-1]
         self.assertEqual(
             [f.name for f in card.fields],
             ["BoE watch", "🛒 Potential buys", "Watchlist · Most checked · 7d"],
@@ -338,9 +338,9 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         with s.db(self.path) as c:
             c.execute("update live set q=1")
         self.assertIn(
-            "📈 Big moves", [x.name for x in market.brief(self.path, now).fields]
+            "📈 Big moves", [x.name for x in market.brief(self.path, now)[-1].fields]
         )
-        self.assertFalse(market.brief(self.path, now + 6000).fields)
+        self.assertFalse(market.brief(self.path, now + 6000)[-1].fields)
 
     def test_slots(self):
         from datetime import datetime
@@ -387,15 +387,15 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             3600,
         )
         self.add([], 3600, "commodities")
-        card = market.brief(self.path, self.t + 3600)
+        card, supplies = market.brief(self.path, self.t + 3600)
         self.assertEqual(card.title, "Ogre AH Trends and Checker")
         self.assertEqual(card.thumbnail.url, "https://i.vgy.me/aVktlR.png")
         self.assertIn(f"Last updated: <t:{self.t + 3600}:R>", card.description)
         self.assertIn("**Alchemy**  **↗ 10.0%**", card.description)
-        raid = next(x.value for x in card.fields if "Raid consumables" in x.name)
+        raid = supplies.description
         self.assertNotIn("Black Lotus", raid)
         self.assertIn("forever/item=13512", raid)
-        self.assertIn("forever/item=647", card.fields[-2].value)
+        self.assertIn("forever/item=647", supplies.fields[-2].value)
 
     async def test_class_menu(self):
         view = market.Supplies(self.path)
@@ -411,12 +411,12 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             fields = [field for page in pages for field in page.fields]
             self.assertTrue(fields)
             for field in fields:
-                self.assertLessEqual(field.value.count("/forever/item="), 2)
+                self.assertLessEqual(field.value.count("/forever/item="), 4)
                 self.assertNotIn("No buyout", field.value)
                 for line in field.value.splitlines():
                     item = int(line.split("item=")[1].split(")")[0])
                     self.assertIn(item, ids)
-                    self.assertIn(item, market.ESSENTIALS[field.name])
+                    self.assertIn(item, market.CLASS_OPTIONS[field.name])
             self.assertNotIn(13468, ids)
         x = MagicMock(guild_id=market.GUILD_ID, data={"values": ["druid"]})
         x.response.defer = AsyncMock()
@@ -449,7 +449,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 "insert into flows values(?,?,?,?,?,?)",
                 (now - 90000, 13512, "commodities", 9999, 0, 0),
             )
-        card = market.brief(
+        card, supplies = market.brief(
             self.path, now, {"alchemy": "<:alchemy:111>", "cooking": "<:cooking:222>"}
         )
         self.assertIn("**Profession trends**", card.description)
@@ -458,20 +458,21 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(card.footer.text)
         self.assertLessEqual(len(card), 6000)
         self.assertLessEqual(len(card.description), 4096)
-        self.assertTrue(all(len(f.value) <= 1024 for f in card.fields))
+        self.assertTrue(all(len(f.value) <= 1024 for f in supplies.fields))
         for old in ("Arrows ", "Top 3 by listed units", "⚔", "🛡"):
             self.assertNotIn(old, str(card.to_dict()))
 
-        def raid_ids(card):
-            self.assertEqual(card.fields[0].name, "Raid consumables")
+        def raid_ids(section):
+            self.assertEqual(section.title, "Raid consumables")
+            self.assertLessEqual(len(section.description), 4096)
+            self.assertNotIn("\u200b", section.description)
+            self.assertNotIn("\n\n", section.description)
             return [
                 int(line.split("item=")[1].split(")")[0])
-                for f in card.fields
-                if f.name in ("Raid consumables", "\u200b")
-                for line in f.value.splitlines()
+                for line in section.description.splitlines()
             ]
 
-        ids = raid_ids(card)
+        ids = raid_ids(supplies)
         self.assertEqual(len(set(ids)), 15)
         self.assertEqual(ids[:4], [13511, 274275, 13510, 13512])
         with s.db(self.path) as c:
@@ -479,7 +480,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 "insert into flows values(?,?,?,?,?,?)",
                 (now, 13444, "commodities", 55, 0, 0),
             )
-        self.assertEqual(raid_ids(market.brief(self.path, now))[0], 13444)
+        self.assertEqual(raid_ids(market.brief(self.path, now)[-1])[0], 13444)
 
     def test_no_budget_or_unpriced_supplies(self):
         self.add([listing(1) | {"item": {"id": 3385}}])
@@ -511,13 +512,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 [(now, i, n) for n, i in enumerate(ids, 1)]
                 + [(now - 7 * s.DAY, 14048, 100)],
             )
-        card = market.brief(self.path, now)
+        card = market.brief(self.path, now)[-1]
         lines = card.description.split("**Tailoring**")[1].strip().splitlines()
         self.assertEqual(len(lines), 3)
         for line, item in zip(lines, [4339, 14341, 14342]):
             self.assertEqual(
                 line,
-                f"[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})  **20c**",
+                f"**[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})**  **20c**",
             )
         watch = card.fields[-1].value
         self.assertEqual(len(watch.splitlines()), 5)
@@ -563,7 +564,24 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             await tick(cog)
             channel.get_partial_message.assert_called_once_with(12345)
             edit.assert_awaited_once()
-            self.assertIn("1 check", edit.await_args.kwargs["embed"].fields[-1].value)
+            self.assertIn(
+                "1 check", edit.await_args.kwargs["embeds"][-1].fields[-1].value
+            )
             await tick(cog)
             channel.send.assert_awaited_once()
             edit.assert_awaited_once()
+
+    def test_warrior_expanded_options(self):
+        self.add([listing(i) | {"item": {"id": i}} for i in market.ITEMS])
+        pages = market.class_pages(self.path, "warrior")
+        fields = {f.name: f.value for page in pages for f in page.fields}
+        self.assertEqual(len(fields["Elixirs"].splitlines()), 4)
+        self.assertIn("Juju Might", fields["Juju and other buffs"])
+        self.assertIn("Goblin Sapper Charge", fields["Engineering"])
+        self.assertNotIn("Lesser Mana Potion", str(fields))
+        self.assertTrue(
+            any(
+                "item=" + str(i) + ")" in str(fields)
+                for i in market.CLASS_ITEMS - set(market.COVERAGE)
+            )
+        )
