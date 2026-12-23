@@ -334,7 +334,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             "## BoE watch",
             "## 🛒 Potential buys",
             "## Watchlist",
-            "### [Black Lotus]",
+            "**[Black Lotus]",
         ):
             self.assertIn(label, card.description)
         with s.db(self.path) as c:
@@ -388,7 +388,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         )
         self.add([], 3600, "commodities")
         card = market.brief(self.path, self.t + 3600)
-        self.assertEqual(card.title, "Ogre AH Trends and Checker")
+        self.assertIsNone(card.title)
+        self.assertTrue(card.description.startswith("## Ogre AH Trends and Checker\n"))
         self.assertEqual(card.thumbnail.url, "https://i.vgy.me/aVktlR.png")
         self.assertIn(f"Last updated: <t:{self.t + 3600}:R>", card.description)
         self.assertIn("Alchemy  ↗ 10.0%", card.description)
@@ -450,7 +451,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(
             self.path, now, {"alchemy": "<:alchemy:111>", "cooking": "<:cooking:222>"}
         )
-        self.assertIn("**Profession trends**", card.description)
+        self.assertIn(
+            "\n## Profession trends\n## <:alchemy:111> Alchemy", card.description
+        )
+        self.assertNotIn("### ", card.description)
+        for row in card.description.splitlines():
+            if "forever/item=" in row:
+                self.assertTrue(row.startswith("**[") and row.endswith("**"))
         self.assertIn("<:alchemy:111>", card.description)
         self.assertEqual(
             card.description.split("## BoE watch")[0].count("forever/item="), 27
@@ -463,7 +470,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(old, str(card.to_dict()))
 
         self.assertNotIn("Raid consumables", str(card.to_dict()))
-        self.assertEqual(card.description.split("## BoE watch")[0].count("### ["), 27)
+        self.assertEqual(card.description.split("## BoE watch")[0].count("**["), 27)
 
     def test_high_price_and_mooncloth(self):
         self.add(
@@ -481,7 +488,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([], 7200, "commodities")
         desc = market.brief(self.path, self.t + 7200).description
         for name in ("Mooncloth", "Felcloth", "Runecloth"):
-            self.assertIn(f"### [{name}]", desc)
+            self.assertIn(f"**[{name}]", desc)
         self.assertNotIn("Bolt of Runecloth", desc)
 
     def test_no_budget_or_unpriced_supplies(self):
@@ -524,7 +531,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         for line, item in zip(lines, [14342, 4339, 14341]):
             self.assertEqual(
                 line,
-                f"### [{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) 20c",
+                f"**[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) 20c**",
             )
         watch = card.description.split("## Watchlist · Most checked · 7d\n")[1]
         self.assertEqual(len(watch.splitlines()), 5)
