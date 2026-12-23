@@ -33,6 +33,11 @@ messages or publish weekly boards. Delete obsolete preview posts manually.
   reported stats. It highlights every curated first-place record with its
   own humorous line, plus other standout rankings up to six total if space
   remains. Ties share first place; other small-sample rankings are omitted.
+  On selection, Ogre requests the matching Forever EU character avatar from
+  Blizzard's character-media API; the portrait is reused on explicit sharing.
+  Missing media, older snapshots without a character ID, rate limits and
+  timeouts leave the personal card usable without a portrait. The main awards
+  thumbnail, weekly collection and legacy command are unchanged.
 - Full statistics pages through all available numeric readings. Leaderboards
   pages through all discovered counter labels (including ID for unfamiliar
   statistics) and shows the top five. Ties share rank; missing data is not zero.
@@ -61,6 +66,7 @@ collection does not publish anything. Weekly delta calculation, profession
 recipe-change tracking, exact reset baseline scheduling and new-member totals
 are future work; first readings and missing counters must not be treated as
 zero. Confirm applicable Blizzard retention terms before production rollout.
+
 
 
 

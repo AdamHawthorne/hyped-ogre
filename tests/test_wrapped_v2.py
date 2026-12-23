@@ -1,4 +1,5 @@
 """Offline checks of the private annual preview and restart-safe snapshot storage."""
+import asyncio
 import os
 from pathlib import Path
 import sqlite3
@@ -63,6 +64,78 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`#1`", personal.description)
         self.assertIn("44,488", v.personal(self.snapshot, "Fu Ming").description)
         self.assertIn("`#2` **Fu Ming**", leaders.description)
+
+    PORTRAIT = "https://render.worldofwarcraft.com/forever-eu/character/42/42-avatar.jpg"
+
+    def media(self, url=None):
+        return {"character": {"id": 42, "name": "Big", "surname": "Snore", "slug": "big-snore"},
+                "assets": [{"key": "avatar", "value": url or self.PORTRAIT}]}
+
+    def test_portrait_validates_character_and_official_asset(self):
+        self.assertEqual(v.portrait_url(self.media(), "Big Snore", 42), self.PORTRAIT)
+        self.assertIsNone(v.portrait_url(self.media(), "Big Snore", 43))
+        self.assertIsNone(v.portrait_url(self.media(), "Fu Ming", 42))
+        for url in ("https://evil.example/42-avatar.jpg",
+                    self.PORTRAIT.replace("42-avatar", "43-avatar"),
+                    self.PORTRAIT.replace("https:", "http:"),
+                    self.PORTRAIT.replace("render.worldofwarcraft.com", "render.worldofwarcraft.com@evil.example")):
+            self.assertIsNone(v.portrait_url(self.media(url), "Big Snore", 42))
+        self.assertEqual(v.personal(self.snapshot, "Big Snore", portrait=self.PORTRAIT).thumbnail.url, self.PORTRAIT)
+        self.assertIsNone(v.personal(self.snapshot, "Big Snore").thumbnail.url)
+
+    async def test_media_lookup_success_and_optional_failure(self):
+        from hyped_ogre.features.characters import guild_craft_sync as census
+        session = MagicMock()
+        response = MagicMock(status=200)
+        response.json = AsyncMock(return_value=self.media())
+        session.get.return_value.__aenter__.return_value = response
+        with patch.object(v.armory, "credentials_configured", return_value=True), \
+                patch.object(v.aiohttp, "ClientSession") as factory, \
+                patch.object(census, "access_token", AsyncMock(return_value="token")):
+            factory.return_value.__aenter__.return_value = session
+            self.assertEqual(await v.fetch_portrait(self.snapshot, "Big Snore"), self.PORTRAIT)
+            session.get.assert_called_once_with(
+                f"{v.armory.HOST}/profile/wow/character/big-snore/character-media",
+                headers={"Authorization": "Bearer token"},
+                params={"namespace": v.armory.NAMESPACE, "locale": "en_GB"}, allow_redirects=False)
+            response.status = 429
+            self.assertIsNone(await v.fetch_portrait(self.snapshot, "Big Snore"))
+            response.status = 404
+            self.assertIsNone(await v.fetch_portrait(self.snapshot, "Big Snore"))
+            response.status = 200
+            response.json.side_effect = asyncio.TimeoutError
+            self.assertIsNone(await v.fetch_portrait(self.snapshot, "Big Snore"))
+            session.get.reset_mock()
+            self.assertIsNone(await v.fetch_portrait(self.snapshot, "Fu Ming"))
+            session.get.assert_not_called()
+
+    def test_camping_is_logging_out_not_death(self):
+        self.snapshot.rows["Big Snore"]["Times camped"] = 264
+        card = v.personal(self.snapshot, "Big Snore")
+        self.assertIn("264** times camped", card.description)
+        self.assertIn("Ogre impressed. You even grind logging out.", card.description)
+        self.assertNotIn("graveyard", v.winner_line("Times camped"))
+        self.assertIn("Professional Camper", v.awards_pages(self.snapshot)[0].description)
+
+    async def test_character_picker_portrait_reused_on_share(self):
+        it = self.interaction()
+        picker = v.Picker(it, self.snapshot, ["Big Snore", "Fu Ming"], "character")
+        picker.children[0]._values = ["0"]
+        with patch.object(v, "registered_names", return_value=["Big Snore"]), \
+                patch.object(v, "private_channel", return_value=True), \
+                patch.object(v, "fetch_portrait", AsyncMock(return_value=self.PORTRAIT)) as fetch:
+            await picker.choose(it)
+            card = it.edit_original_response.await_args.kwargs
+            self.assertEqual(card["embed"].thumbnail.url, self.PORTRAIT)
+            it.channel.send.assert_not_called()
+            view = card["view"].with_page(it, 0)
+            await view.share.callback(it)
+            self.assertEqual(it.channel.send.await_args.kwargs["embed"].thumbnail.url, self.PORTRAIT)
+            fetch.assert_awaited_once_with(self.snapshot, "Big Snore")
+        with patch.object(v, "registered_names", return_value=[]), \
+                patch.object(v, "fetch_portrait", AsyncMock()) as fetch:
+            await picker.choose(it)
+            fetch.assert_not_called()
 
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
@@ -238,15 +311,19 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent["embed"].title, "Hyped Awards")
                 self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
-                with patch.object(v, "registered_names", return_value=["Big Snore"]):
+                with patch.object(v, "registered_names", return_value=["Big Snore"]), \
+                        patch.object(v, "fetch_portrait", AsyncMock(return_value=self.PORTRAIT)) as fetch:
                     await cog.panel.mine.callback(it)
                     call = it.followup.send.await_args
                     self.assertTrue(call.kwargs["ephemeral"])
+                    self.assertEqual(call.kwargs["embed"].thumbnail.url, self.PORTRAIT)
                     personal = call.kwargs["view"]
                     # No public share just from viewing.
                     self.assertEqual(it.channel.send.await_count, 1)
                     await personal.share.callback(it)
                     self.assertEqual(it.channel.send.await_count, 2)
+                    self.assertEqual(it.channel.send.await_args.kwargs["embed"].thumbnail.url, self.PORTRAIT)
+                    fetch.assert_awaited_once_with(self.snapshot, "Big Snore")
                     await personal.share.callback(it)
                     self.assertEqual(it.channel.send.await_count, 2)
                 with patch.object(v, "registered_names", return_value=[]):
@@ -277,6 +354,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
 
 
 
