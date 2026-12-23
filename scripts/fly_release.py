@@ -133,10 +133,27 @@ def runtime_changed(previous, target):
     return diff.returncode == 1
 
 def candidate(_destination):
-    _, machine = inspect_live()
+    volume, machine = inspect_live()
     target = os.environ["GITHUB_SHA"]
     if not re.fullmatch(r"[0-9a-f]{40}", target):
         raise ValueError("Invalid candidate revision.")
+    # A diagnostics-only push runs under the existing production lock.
+    # Never combine the check with a release, even if an older image is live.
+    if (os.environ.get("GITHUB_EVENT_NAME") == "push"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"):
+        paths = subprocess.check_output(
+            ["git", "diff", "--name-only", target + "^", target],
+            text=True, timeout=15,
+        ).splitlines()
+        if ("scripts/market_probe.py" in paths
+                and set(paths) <= {"scripts/market_probe.py", "scripts/fly_release.py",
+                                   "tests/test_market_probe.py"}):
+            from market_probe import run
+            run(machine, volume, inspect_live)
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                stream.write("release=false\n")
+            return
     changed = runtime_changed(release_sha(machine), target)
     print("Runtime update available." if changed else "No runtime changes; no deployment.")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
