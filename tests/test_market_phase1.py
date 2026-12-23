@@ -332,7 +332,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(self.path, now)
         self.assertEqual(
             [f.name for f in card.fields],
-            ["🛡️ BoE watch", "🛒 Potential buys", "Watchlist · Most checked · 7d"],
+            ["BoE watch", "🛒 Potential buys", "Watchlist · Most checked · 7d"],
         )
         self.assertIn("Black Lotus", card.fields[1].value)
         with s.db(self.path) as c:
@@ -390,10 +390,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(self.path, self.t + 3600)
         self.assertEqual(card.title, "Ogre AH Trends and Checker")
         self.assertEqual(card.thumbnail.url, "https://i.vgy.me/aVktlR.png")
-        self.assertIn(
-            f"Last updated: <t:{self.t + 3600}:R> · Arrows 1h", card.description
-        )
-        self.assertIn("Alchemy  **↗ 10.0%**", card.description)
+        self.assertIn(f"Last updated: <t:{self.t + 3600}:R>", card.description)
+        self.assertIn("**Alchemy**  **↗ 10.0%**", card.description)
         raid = next(x.value for x in card.fields if "Raid consumables" in x.name)
         self.assertNotIn("Black Lotus", raid)
         self.assertIn("forever/item=13512", raid)
@@ -454,23 +452,34 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(
             self.path, now, {"alchemy": "<:alchemy:111>", "cooking": "<:cooking:222>"}
         )
-        self.assertIn("Profession trends · Top 3 by listed units", card.description)
+        self.assertIn("**Profession trends**", card.description)
         self.assertIn("<:alchemy:111>", card.description)
-        self.assertNotIn("\n\n", card.description.split("Profession trends")[1])
+        self.assertEqual(card.description.count("forever/item="), 27)
         self.assertFalse(card.footer.text)
-        self.assertLess(len(card), 6000)
-        self.assertEqual(
-            [f.name.split(" · ")[-1] for f in card.fields[:7]], list(market.ESSENTIALS)
-        )
-        for field in card.fields[:7]:
-            self.assertEqual(field.value.count("forever/item="), 3)
-        self.assertEqual(
-            [
-                line.split("item=")[1].split(")")[0]
-                for line in card.fields[0].value.splitlines()
-            ],
-            ["13511", "274275", "13510"],
-        )
+        self.assertLessEqual(len(card), 6000)
+        self.assertLessEqual(len(card.description), 4096)
+        self.assertTrue(all(len(f.value) <= 1024 for f in card.fields))
+        for old in ("Arrows ", "Top 3 by listed units", "⚔", "🛡"):
+            self.assertNotIn(old, str(card.to_dict()))
+
+        def raid_ids(card):
+            self.assertEqual(card.fields[0].name, "Raid consumables")
+            return [
+                int(line.split("item=")[1].split(")")[0])
+                for f in card.fields
+                if f.name in ("Raid consumables", "\u200b")
+                for line in f.value.splitlines()
+            ]
+
+        ids = raid_ids(card)
+        self.assertEqual(len(set(ids)), 15)
+        self.assertEqual(ids[:4], [13511, 274275, 13510, 13512])
+        with s.db(self.path) as c:
+            c.execute(
+                "insert into flows values(?,?,?,?,?,?)",
+                (now, 13444, "commodities", 55, 0, 0),
+            )
+        self.assertEqual(raid_ids(market.brief(self.path, now))[0], 13444)
 
     def test_no_budget_or_unpriced_supplies(self):
         self.add([listing(1) | {"item": {"id": 3385}}])
@@ -503,7 +512,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 + [(now - 7 * s.DAY, 14048, 100)],
             )
         card = market.brief(self.path, now)
-        self.assertIn("Bolt of Mageweave · Rune Thread · Mooncloth", card.description)
+        lines = card.description.split("**Tailoring**")[1].strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        for line, item in zip(lines, [4339, 14341, 14342]):
+            self.assertEqual(
+                line,
+                f"[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})  **20c**",
+            )
         watch = card.fields[-1].value
         self.assertEqual(len(watch.splitlines()), 5)
         self.assertIn("6 checks", watch.splitlines()[0])

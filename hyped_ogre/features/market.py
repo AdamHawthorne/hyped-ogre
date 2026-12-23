@@ -318,7 +318,7 @@ def profession_icons(guild):
 
 
 def link(item):
-    return f"[{WATCH[item]}](https://www.wowhead.com/forever/item={item})"
+    return f"[{BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})"
 
 
 def compact(price):
@@ -513,10 +513,10 @@ def brief(path, now, icons=None):
     groups = {
         "🛒 Potential buys": [],
         "📈 Big moves": [],
-        "🛡️ BoE watch": [],
+        "BoE watch": [],
     }
     changes = {}
-    raid = {}
+    prices = {}
     listed = {}
     with store.db(path) as c:
         c.execute("begin")
@@ -549,13 +549,12 @@ def brief(path, now, icons=None):
             )
             if old and end - start >= 3000:
                 changes[item] = p / old - 1
-            if item not in WATCH:
-                continue
             line = f"{link(item)}  **{compact(p)}**"
             if item in changes:
                 line += f"  {direction(changes[item])}"
-            if item in COVERAGE:
-                raid[item] = line
+            prices[item] = line
+            if item not in WATCH:
+                continue
             prior = [v for _, v, _ in rows[:-1] if v]
             baseline = median(prior) if len(prior) >= 12 else None
             delta = (p - baseline) / baseline if baseline else None
@@ -571,7 +570,7 @@ def brief(path, now, icons=None):
                 note = (
                     " · Back in stock" if returned else " · Newly seen" if new else ""
                 )
-                groups["🛡️ BoE watch"].append((bool(note), abs(delta or 0), line + note))
+                groups["BoE watch"].append((bool(note), abs(delta or 0), line + note))
             elif delta is not None and abs(delta) >= 0.10:
                 depth = (
                     c.execute(
@@ -587,9 +586,6 @@ def brief(path, now, icons=None):
                 groups["🛒 Potential buys" if buy else "📈 Big moves"].append(
                     (abs(delta), 0, signal)
                 )
-    hours = round((end - start) / 3600)
-    if hours:
-        card.description += f" · Arrows {hours}h"
     labels = []
     for name, ids in BASKETS.items():
         top = sorted((i for i in ids if i in listed), key=listed.get, reverse=True)[:3]
@@ -599,16 +595,27 @@ def brief(path, now, icons=None):
         fallback, profession = name.split(" ", 1)
         icon = (icons or {}).get(profession.casefold(), fallback)
         trend = f"  **{direction(median(moves))}**" if len(moves) >= 3 else ""
-        names = " · ".join(BASKET_NAMES[i] for i in top)
-        labels.append(f"{icon}  {profession}{trend}  |  {names}")
+        labels.append(f"{icon}  **{profession}**{trend}")
+        labels.extend(prices[i] for i in top)
     if labels:
-        card.description += (
-            "\n\n**Profession trends · Top 3 by listed units**\n" + "\n".join(labels)
-        )
-    for index, (category, ids) in enumerate(ranked(raid, sales, 3)):
-        label = f"⚔️ Raid consumables · {category}" if index == 0 else category
-        card.add_field(name=label, value="\n".join(raid[i] for i in ids), inline=False)
-    for name in ("🛡️ BoE watch", "🛒 Potential buys", "📈 Big moves"):
+        card.description += "\n\n**Profession trends**\n" + "\n".join(labels)
+    # One ranking across raid categories. Break only between complete item lines.
+    raid = sorted(
+        (i for i in COVERAGE if i in prices),
+        key=lambda i: (sales[i], listed[i], COVERAGE[i]),
+        reverse=True,
+    )[:15]
+    section = "Raid consumables"
+    chunk = []
+    for i in raid:
+        if len("\n".join([*chunk, prices[i]])) > 1024:
+            card.add_field(name=section, value="\n".join(chunk), inline=False)
+            section = "\u200b"
+            chunk = []
+        chunk.append(prices[i])
+    if chunk:
+        card.add_field(name=section, value="\n".join(chunk), inline=False)
+    for name in ("BoE watch", "🛒 Potential buys", "📈 Big moves"):
         lines = groups[name]
         if lines:
             card.add_field(
@@ -625,7 +632,15 @@ def brief(path, now, icons=None):
         )
         # Keep the watchlist and raid sections when long optional deal lists overflow.
         while len(card) > 6000 and len(card.fields) > 1:
-            card.remove_field(len(card.fields) - 2)
+            index = len(card.fields) - 2
+            field = card.fields[index]
+            lines = field.value.splitlines()
+            if len(lines) == 1:
+                card.remove_field(index)
+            else:
+                card.set_field_at(
+                    index, name=field.name, value="\n".join(lines[:-1]), inline=False
+                )
     else:
         card.description += "\nWaiting for watchlist prices."
     return card
