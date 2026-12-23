@@ -13,6 +13,21 @@ def row(cid, name, **kwargs):
 
 
 class PublicCharactersTests(unittest.TestCase):
+    def test_private_rank_preview(self):
+        entries = [row(1, "Zed", raider=True, missing_enchants=1),
+                   row(2, "Adam"), row(3, "Big Snore", raider=True, missing_enchants=0),
+                   row(4, "Ben", raider=True), row(5, "Bear", raider=True)]
+        entries[-1].update(class_name="Druid", spec="Feral")
+        total, pages = v2.public_pages(entries, preview=True)
+        self.assertEqual(total, 5)
+        lines = pages[0][0].splitlines()[1:]
+        for line, name in zip(lines, ["Big Snore", "Ben", "Zed", "Adam", "Bear"], strict=True):
+            self.assertIn(name, line)
+        self.assertIn("missing 0 enchants", lines[0])
+        self.assertIn("enchants unknown", lines[1])
+        self.assertTrue(lines[2].endswith("(Raider, missing 1 enchant)"))
+        self.assertNotIn("Raider", lines[3])
+
     def test_main_visibility_canonical_url_and_clean_role_heading(self):
         entries = [
             row(1, "Big Snore", board_name="Snore", raider=True),
@@ -70,6 +85,13 @@ class PublicCharactersTests(unittest.TestCase):
 
 
 class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_header(self):
+        view = hub.PublicCharacterBoard(None, 123, total=3, raiders=2, show_controls=False)
+        self.assertEqual(len(view.children), 1)
+        header = view.children[0].children[0].content
+        self.assertIn("Characters Rostered (3), Raiders (2)", header)
+        self.assertIn("3 of the last 4", header)
+
     async def test_persistent_controls_match_legacy_public_controls(self):
         old = hub.HubView(None, 123)
         logo = "<:hyped_roster_logo:123456789012345678>"

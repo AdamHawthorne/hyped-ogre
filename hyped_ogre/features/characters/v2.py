@@ -272,7 +272,20 @@ def _units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-def public_pages(characters, *, armory_links=False):
+def rank_order(row):
+    name = row["name"].strip().casefold()
+    return (name != "big snore", not row.get("raider"),
+            (row.get("board_name") or name).casefold(), row["character_id"])
+
+
+def rank_label(row):
+    count = row.get("missing_enchants")
+    if count is None:
+        return " (Raider, enchants unknown)"
+    return f" (Raider, missing {count} enchant{'s' if count != 1 else ''})"
+
+
+def public_pages(characters, *, armory_links=False, preview=False):
     """Keep direct links if they fit, otherwise put them in the private directory."""
     visible = [row for row in characters
                if row.get("is_main") and not row.get("board_hidden")]
@@ -281,16 +294,23 @@ def public_pages(characters, *, armory_links=False):
         grouped[signup_role_group(
             row.get("class_name"), row.get("spec"), row.get("role")
         )].append(row)
-    for members in grouped.values():
-        members.sort(key=roster.v1_class_ilvl_sort_key)
+    for role, members in grouped.items():
+        if preview:
+            def order(row):
+                klass = (row.get("class_name") or "").casefold()
+                return (role == "Tanks" and klass != "warrior", klass, rank_order(row))
+            members.sort(key=order)
+        else:
+            members.sort(key=roster.v1_class_ilvl_sort_key)
 
-    pages = _public_blocks(grouped, linked=True)
+    pages = _public_blocks(grouped, preview=preview, linked=True)
     if not armory_links and len(pages) > 1:
-        pages = _public_blocks(grouped, linked=False)
+        pages = _public_blocks(grouped, preview=preview, linked=False)
     return len(visible), pages
 
 
-def _public_blocks(grouped, *, linked):
+def _public_blocks(grouped, *, linked, preview=False):
+    limit = 3650 if preview else PUBLIC_TEXT_LIMIT
     from . import armory
 
     pages = [[]]
@@ -306,21 +326,21 @@ def _public_blocks(grouped, *, linked):
             if url:
                 label = f"[{label}]({url})"
             if row.get("raider"):
-                label += " (Raider)"
+                label += rank_label(row) if preview else " (Raider)"
             icon = markup(row.get("class_name") or "Unknown") or ""
             lines.append("-# " + " ".join(part for part in (icon, label) if part))
 
         # Prefer a clean break between roles. Even oversized groups start
         # with their heading and first character on the same page.
         size = _units("\n".join([heading, *lines]))
-        if used and used + size > PUBLIC_TEXT_LIMIT:
+        if used and used + size > limit:
             pages.append([])
             used = 0
         block = [heading]
         used += _units(heading)
         for line in lines:
             length = _units(line)
-            if used + 1 + length > PUBLIC_TEXT_LIMIT:
+            if used + 1 + length > limit:
                 pages[-1].append("\n".join(block))
                 pages.append([])
                 block = []
