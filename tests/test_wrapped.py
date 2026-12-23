@@ -35,6 +35,21 @@ class WrappedTests(unittest.IsolatedAsyncioTestCase):
             payload["character"] = char
             self.assertFalse(w.parse_counters(payload, self.member))
 
+    def test_forever_json_double_counters(self):
+        payload = {"character": {"id": 7, "slug": "fu-ming"}, "categories": [
+            {"statistics": [{"id": 64222, "name": "Times camped", "quantity": 20.0}],
+             "sub_categories": [{"statistics": [
+                 {"id": 60, "name": "Total deaths", "quantity": 42.0},
+                 {"name": "Critters killed", "quantity": 0.0},
+                 {"name": "Summons accepted", "quantity": 2.75},
+                 {"name": "Healthstones used", "quantity": -1.0},
+                 {"name": "Duels won", "quantity": float("inf")},
+                 {"name": "Fish caught", "quantity": float("nan")},
+             ]}]}]}
+        row = w.parse_counters(payload, self.member)
+        self.assertEqual(row, {"Times camped": 20, w.DEATHS: 42, "Critters killed": 0})
+        self.assertTrue(all(type(value) is int for value in row.values()))
+
     def test_ranks_coverage_and_no_unreported_zero(self):
         board = w.board(self.snapshot).description
         self.assertIn("3/4 reporting", board)
@@ -98,7 +113,7 @@ class WrappedTests(unittest.IsolatedAsyncioTestCase):
         session.get.side_effect = [
             response({"name": "Hyped"}), response({"members": roster}),
             response({"character": {"id": 2}, "categories": [{"statistics": [
-                {"name": "Total deaths", "quantity": 42}]}]}),
+                {"name": "Total deaths", "quantity": 42.0}]}]}),
             response({}, 404), response({}, 429), response({}, 503)]
         with patch.dict(os.environ, {"BLIZZARD_CLIENT_ID": "test", "BLIZZARD_CLIENT_SECRET": "test",
                                      "BLIZZARD_FOREVER_GUILD_SLUG": "hyped"}), \

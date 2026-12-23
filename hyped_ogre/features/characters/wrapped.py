@@ -72,6 +72,10 @@ def parse_counters(payload, member):
                 name = name.get("en_GB") or name.get("en_US")
             key = BY_NAME.get(" ".join(str(name).split()).casefold())
             value = item.get("quantity")
+            # Forever serialises counts as JSON doubles, even for deaths.
+            # Never truncate fractions or treat a boolean as a counter.
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
             if key and type(value) is int and value >= 0:
                 result[key] = value
     return result
@@ -115,6 +119,8 @@ async def scan():
         rows = {m["name"]: {} for m in members}
         eligible = [m for m in members if type(m["level"]) is not int or m["level"] >= 10]
         warning = ""
+        responses = 0
+        attempted = 0
         deadline = time.monotonic() + 240
         for start in range(0, len(eligible), BATCH):
             if time.monotonic() >= deadline:
@@ -124,6 +130,8 @@ async def scan():
             results = await asyncio.gather(*(fetch_one(session, headers, params, m)
                                              for m in batch))
             for member, (status, counters) in zip(batch, results):
+                attempted += 1
+                responses += int(status == 200)
                 rows[member["name"]] = counters
                 if status == 429:
                     warning = "Partial scan. Blizzard rate limit reached."
@@ -134,7 +142,12 @@ async def scan():
             if start + BATCH < len(eligible):
                 await asyncio.sleep(1)
         if not any(rows.values()):
-            raise Unavailable(warning or "Blizzard returned no usable character statistics.")
+            if not attempted:
+                raise Unavailable("No eligible characters found on the Hyped roster.")
+            raise Unavailable(warning or (
+                f"Blizzard returned {responses}/{attempted} successful profile responses. "
+                "No matching lifetime counters found."
+            ))
         return Snapshot(rows, int(time.time()), warning)
 
 
