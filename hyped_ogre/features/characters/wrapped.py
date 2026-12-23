@@ -289,7 +289,7 @@ class Wrapped(commands.Cog):
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             message = await interaction.channel.send(
-                embed=v2.awards_embed(snapshot), view=self.panel,
+                embed=v2.awards_embed(snapshot, guild=interaction.guild), view=self.panel,
                 allowed_mentions=discord.AllowedMentions.none())
             try:
                 await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id, snapshot.stamp)
@@ -338,4 +338,5 @@ async def setup(bot):
     cog = Wrapped()
     cog.bot = bot
     await bot.add_cog(cog)
+
 

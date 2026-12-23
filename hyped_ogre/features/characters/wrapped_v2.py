@@ -124,9 +124,49 @@ def safe(value):
     return discord.utils.escape_markdown(str(value))
 
 
-def meta(snapshot):
-    coverage = sum(bool(row) for row in snapshot.rows.values())
-    return f"{coverage}/{len(snapshot.rows)} characters reporting · <t:{snapshot.stamp}:f>"
+# Preferred existing guild emoji names, in order. No guessed Discord IDs,
+# no uploads and no unusable external emoji references.
+AWARD_ICONS = {
+    "Total kills": ("swords", "sword", "Warrior"),
+    "Total Honorable Kills": ("horde", "pvp", "Melee"),
+    "Total 5-player dungeons entered": ("dungeon", "Tank"),
+    "Quests completed": ("quest", "questcomplete", "MoveTo"),
+    "Epic items looted": ("epic", "loot", "ogrecoin"),
+    "Fish caught": ("fish", "fishing"),
+    "Duels won": ("duel", "sword", "Warrior"),
+    "Health potions consumed": ("healthpotion", "potion", "Healer"),
+    "Critters killed": ("critter", "rabbit", "Hunter"),
+    "Beverages consumed": ("beer", "drink"),
+    "Total deaths": ("skull", "death"),
+    "Deaths from falling": ("fall", "falling"),
+    "Quests abandoned": ("quest", "questfailed"),
+    "Rebirthed by druids": ("rebirth", "Druid"),
+    "Summons accepted": ("summon", "Warlock"),
+    "Times camped": ("campfire", "camp"),
+    "Deaths from drowning": ("water", "drowning"),
+    "Deaths from fire and lava": ("fire", "lava"),
+    "Healthstones used": ("healthstone", "Warlock"),
+}
+
+
+def guild_icons(guild):
+    return {emoji.name.casefold(): str(emoji) for emoji in getattr(guild, "emojis", ())
+            if emoji.available and emoji.is_usable()}
+
+
+def icon(icons, *names):
+    for name in names:
+        if value := icons.get(name.casefold()):
+            return value + " "
+    return ""
+
+
+def category_icon(icons, metric):
+    return icon(icons, *AWARD_ICONS.get(metric, ()))
+
+
+def rank_label(rank, icons):
+    return (icon(icons, "ogrecrown") if rank == 1 else "") + f"`#{rank}`"
 
 
 def metric_label(metric):
@@ -134,13 +174,11 @@ def metric_label(metric):
     return safe(metric)
 
 
-def embed(snapshot, title, description):
-    e = discord.Embed(title=title[:256], description=description[:4096], colour=GOLD)
-    e.set_footer(text="Blizzard EU · Lifetime per character, not calendar year · Missing values excluded")
-    return e
+def embed(title, description):
+    return discord.Embed(title=title[:256], description=description[:4096], colour=GOLD)
 
 
-def award_line(snapshot, award):
+def award_line(snapshot, award, icons, *, legend=False):
     title, metric, unit = award
     ranked = snapshot.ranking(metric)
     if not ranked or ranked[0][1] <= 0:
@@ -148,18 +186,22 @@ def award_line(snapshot, award):
     name, value = ranked[0]
     tied = sum(v == value for _, v in ranked) - 1
     extra = f" (+{tied} tied)" if tied else ""
-    return f"**{title}**\n{safe(name)}{extra} · **{value:,}** {unit} · {len(ranked)} reporting"
+    crown = icon(icons, "ogrecrown") if legend else ""
+    return (f"{category_icon(icons, metric)}**{title}**\n"
+            f"{crown}**{safe(name)}**{extra} · {value:,} {unit}")
 
 
-def awards_embed(snapshot, full=False):
+def awards_embed(snapshot, full=False, *, guild=None):
+    icons = guild_icons(guild)
     sections = []
-    for title, awards in (("Guild legends", POSITIVE if full else POSITIVE[:6]),
-                          ("Ogre's special awards", FUNNY if full else FUNNY[:5])):
-        lines = [line for award in awards if (line := award_line(snapshot, award))]
+    for title, awards, legend in (("Guild Legends", POSITIVE if full else POSITIVE[:6], True),
+                                  ("Ogre's Special Awards", FUNNY if full else FUNNY[:5], False)):
+        lines = [line for award in awards
+                 if (line := award_line(snapshot, award, icons, legend=legend))]
         if lines:
-            sections.append(f"**{title}**\n\n" + "\n\n".join(lines))
+            sections.append(f"# {title}\n" + "\n\n".join(lines))
     body = "\n\n".join(sections) or "No qualifying award values reported."
-    e = embed(snapshot, "Hyped Awards 2026", meta(snapshot) + "\n\n" + body)
+    e = embed("Hyped Awards 2026", body)
     e.set_thumbnail(url=IMAGE)
     return e
 
@@ -170,16 +212,19 @@ def metrics(snapshot):
     return list(dict.fromkeys(curated + sorted(reported, key=str.casefold)))
 
 
-def leaderboard(snapshot, metric):
+def leaderboard(snapshot, metric, *, guild=None):
+    icons = guild_icons(guild)
     ranked = snapshot.ranking(metric)
-    lines = [meta(snapshot), f"**{len(ranked)} reporting this statistic**"]
+    lines = []
     for name, value in ranked[:5]:
         rank = 1 + sum(v > value for _, v in ranked)
-        lines.append(f"`#{rank}` {safe(name)} · **{value:,}**")
-    return embed(snapshot, metric_label(metric), "\n".join(lines))
+        lines.append(f"{rank_label(rank, icons)} **{safe(name)}**\n{value:,}")
+    return embed(f"Leaderboard | {metric_label(metric)}",
+                 "\n\n".join(lines) or "No reported values.")
 
 
-def personal(snapshot, name):
+def personal(snapshot, name, *, guild=None):
+    icons = guild_icons(guild)
     data = snapshot.rows[name]
     # Rank by percentile, not raw rank alone; avoid tiny sample awards.
     candidates = []
@@ -189,21 +234,28 @@ def personal(snapshot, name):
         ranked = snapshot.ranking(metric)
         rank = 1 + sum(v > data[metric] for _, v in ranked)
         if len(ranked) >= 5:
-            candidates.append(((rank - 1) / (len(ranked) - 1), rank, title, metric, unit, len(ranked)))
+            candidates.append(((rank - 1) / (len(ranked) - 1), rank, title, metric, unit))
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-    lines = [meta(snapshot), ""]
+    lines = []
     if candidates:
-        lines.append(f"**{candidates[0][2]}**")
-        lines.extend(f"{title} · **{data[metric]:,}** {unit} · #{rank}/{count}"
-                     for _, rank, title, metric, unit, count in candidates[:6])
+        _, rank, title, metric, unit = candidates[0]
+        lines.append(f"# {category_icon(icons, metric)}{title}\n"
+                     f"**{data[metric]:,}** {unit} · {rank_label(rank, icons)}")
+        if len(candidates) > 1:
+            lines.append("## Your standout stats")
+            lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
+                         f"**{data[metric]:,}** {unit}"
+                         for _, rank, _, metric, unit in candidates[1:6])
     else:
-        lines.append("Not enough comparable award statistics for a personal title yet.")
-        lines.extend(f"{metric_label(m)} · **{v:,}**" for m, v in list(data.items())[:5])
-    e = embed(snapshot, f"{name} | Wrapped 2026", "\n".join(lines))
-    return e
+        lines.append("## Your statistics")
+        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in list(data.items())[:5])
+        if not data:
+            lines.append("No reported values.")
+    return embed(f"{name} | Wrapped 2026", "\n\n".join(lines))
 
 
-def breakdown(snapshot, name, page):
+def breakdown(snapshot, name, page, *, guild=None):
+    icons = guild_icons(guild)
     data = snapshot.rows[name]
     keys = sorted(data, key=str.casefold)
     lines = []
@@ -211,10 +263,11 @@ def breakdown(snapshot, name, page):
         value = data[metric]
         ranked = snapshot.ranking(metric)
         rank = 1 + sum(v > value for _, v in ranked)
-        lines.append(f"{metric_label(metric)[:140]} · **{value:,}** · #{rank}/{len(ranked)}")
-    return embed(snapshot, f"{name} | Full statistics",
-                 meta(snapshot) + "\n\n" + "\n".join(lines)
-                 + f"\n\nPage {page+1}/{max(1, (len(keys)+14)//15)}")
+        lines.append(f"{rank_label(rank, icons)} {metric_label(metric)[:140]} · **{value:,}**")
+    return embed(f"{name} | Full statistics",
+                 "\n".join(lines)
+                 + f"\n\nPage {page+1}/{max(1, (len(keys)+14)//15)}"
+                 + "\n*Lifetime character records, including activity before joining Hyped.*")
 
 
 class PrivateView(discord.ui.View):
@@ -264,10 +317,10 @@ class Picker(PrivateView):
             if value not in owned:
                 await interaction.followup.send("Character registration no longer available.", ephemeral=True)
                 return
-            await interaction.edit_original_response(content=None, embed=personal(self.snapshot, value),
+            await interaction.edit_original_response(content=None, embed=personal(self.snapshot, value, guild=interaction.guild),
                 view=PersonalView(interaction, self.snapshot, value))
         else:
-            await interaction.response.edit_message(content=None, embed=leaderboard(self.snapshot, value))
+            await interaction.response.edit_message(content=None, embed=leaderboard(self.snapshot, value, guild=interaction.guild))
 
 
 class PersonalView(PrivateView):
@@ -281,7 +334,7 @@ class PersonalView(PrivateView):
                 button = discord.ui.Button(label=label, row=1, disabled=not
                     (0 <= page+step and (page+step)*15 < len(snapshot.rows[name])))
                 async def navigate(it, step=step):
-                    await it.response.edit_message(embed=breakdown(snapshot, name, page+step),
+                    await it.response.edit_message(embed=breakdown(snapshot, name, page+step, guild=it.guild),
                         view=self.with_page(it, page+step))
                 button.callback = navigate
                 self.add_item(button)
@@ -306,7 +359,7 @@ class PersonalView(PrivateView):
                     await interaction.followup.send("Character or private channel no longer available.", ephemeral=True)
                     return
                 # Explicit click is consent; sharing is confined to this test channel.
-                await interaction.channel.send(embed=personal(self.snapshot, self.name), allowed_mentions=MENTIONS)
+                await interaction.channel.send(embed=personal(self.snapshot, self.name, guild=interaction.guild), allowed_mentions=MENTIONS)
                 self.shared = True
                 button.disabled = True
             except (sqlite3.Error, discord.HTTPException):
@@ -317,7 +370,7 @@ class PersonalView(PrivateView):
 
     @discord.ui.button(label="Full statistics", style=discord.ButtonStyle.secondary)
     async def all_stats(self, interaction, button):
-        await interaction.response.edit_message(embed=breakdown(self.snapshot, self.name, 0),
+        await interaction.response.edit_message(embed=breakdown(self.snapshot, self.name, 0, guild=interaction.guild),
             view=self.with_page(interaction, 0))
 
 
@@ -354,7 +407,7 @@ class Panel(discord.ui.View):
             await interaction.followup.send("No matching registered characters reporting stats. Register your character first.",
                                             ephemeral=True)
         elif len(names) == 1:
-            await interaction.followup.send(embed=personal(snap, names[0]),
+            await interaction.followup.send(embed=personal(snap, names[0], guild=interaction.guild),
                 view=PersonalView(interaction, snap, names[0]), ephemeral=True)
         else:
             await interaction.followup.send("Choose one of your registered characters.",
@@ -375,4 +428,5 @@ class Panel(discord.ui.View):
     async def all_awards(self, interaction, button):
         snap = await self.get_snapshot(interaction)
         if snap:
-            await interaction.followup.send(embed=awards_embed(snap, full=True), ephemeral=True)
+            await interaction.followup.send(embed=awards_embed(snap, full=True, guild=interaction.guild), ephemeral=True)
+
