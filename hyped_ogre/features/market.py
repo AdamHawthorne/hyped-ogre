@@ -2,11 +2,18 @@
 
 import asyncio
 import io
+import logging
 import os
+import re
 import shutil
+import sqlite3
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
+from statistics import median
+from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
@@ -62,78 +69,81 @@ def hourly_volume(points):
     return hours
 
 
-def chart(points, days, flows=None):
-    img = Image.new("RGB", (960, 440), "black")
+def chart(points, days):
+    img = Image.new("RGB", (1080, 520), "black")
     d = ImageDraw.Draw(img)
-    font = ImageFont.load_default(size=18)
+    font = ImageFont.load_default(size=19)
 
-    def label(x, y, s, color="white"):
-        d.text((x, y), s, font=font, fill=color)
+    def label(x, y, s, color="white", anchor="lt"):
+        d.text((x, y), s, font=font, fill=color, anchor=anchor)
 
-    mint = "#46efc1"
-    colors = ("#46ef9b", "#ffac56", "#abb4bf", "#bf91ff")
-    blue = "#78aeff"
-    label(24, 15, "Lowest unit buyout", mint)
-    label(24, 238, "Incoming", blue)
-    for xx, name, color in zip(
-        (120, 232, 380, 535),
-        ("Est. sales", "Likely cancels", "Possible expiry", "Unknown"),
-        colors,
-    ):
-        label(xx, 238, name, color)
+    mint, blue, pink = "#46efc1", "#78aeff", "#ff87a1"
     start, end = points[0][0], points[-1][0]
 
     def x(t):
-        return 30 + int(890 * (t - start) / max(1, end - start))
+        return 192 + round(846 * (t - start) / max(1, end - start))
 
-    for y in (60, 130, 200, 285, 380):
-        d.line((25, y, 935, y), "#232733")
     prices = [p for _, p, *_ in points if p is not None]
+    label(20, 16, "Lowest unit buyout", mint)
     if prices:
         lo, hi = min(prices), max(prices)
-        label(290, 15, f"Low {money(lo)}     High {money(hi)}")
+        for frac in [0, 0.5, 1] if hi - lo >= 2 else [0, 1] if hi != lo else [0.5]:
+            y = round(213 - 150 * frac)
+            d.line((178, y, 1050, y), "#263139")
+            label(166, y, money(lo + frac * (hi - lo)), "#c3ccd4", "rm")
         prev = None
         for t, p, *_ in points:
             if p is None:
                 prev = None
                 continue
-            pos = (x(t), 195 - int(130 * (p - lo) / max(1, hi - lo)))
-            if prev:
-                d.line((prev, pos), mint, width=3)
-            d.circle(pos, 3, mint)
-            prev = pos
+            pos = (x(t), 213 - round(150 * (p - lo) / (hi - lo)) if hi > lo else 138)
+            if prev and t - prev[0] <= store.MAX_INTERVAL:
+                d.line((prev[1], pos), mint, width=3)
+            d.circle(pos, 2 if len(points) > 100 else 4, mint)
+            prev = t, pos
+    else:
+        label(192, 124, "No buyouts observed")
     hours = hourly_volume(points)
     peak = max((max(pair) for pair in hours.values()), default=0)
+    label(20, 253, "New listings (units)", blue)
+    label(238, 253, "Removed (units)", pink)
     value = f"{peak:,}" if hours else "pending"
-    caption = f"Peak hourly volume {value}"
-    label(935 - d.textlength(caption, font=font), 238, caption)
-    # On longer charts, preserve each direction's peak instead of adding hours.
+    label(1050, 253, f"Peak hourly volume {value}", anchor="rt")
+    for n in sorted({0, peak // 2, peak}):
+        y = 442 - round(130 * n / max(1, peak))
+        d.line((178, y, 1050, y), "#263139")
+        label(166, y, f"{n:,}", "#c3ccd4", "rm")
     bins = {}
     reported = {point[0] // 3600: point[0] for point in points}
     for hour, pair in hours.items():
-        bucket = x(reported[hour]) // 12 * 12
-        prior = bins.setdefault(bucket, [0, 0, ()])
-        prior[0] = max(prior[0], pair[0])
-        if pair[1] > prior[1]:
-            prior[1] = pair[1]
-            prior[2] = (flows or {}).get(hour, (0, 0, 0, pair[1]))
-    for xx, (incoming, outgoing, parts) in bins.items():
-        if incoming:
-            d.rectangle(
-                (xx, 380 - max(1, round(95 * incoming / peak)), xx + 3, 379), fill=blue
-            )
-        if outgoing:
-            used = 0
-            top = 380
-            for count, color in zip(parts, colors):
-                used += count
-                y = 380 - max(1, round(95 * used / peak)) if used else 380
-                if y < top:
-                    d.rectangle((xx + 5, y, xx + 10, top - 1), fill=color)
-                top = y
-    for xx, t in ((24, start), (760, end)):
-        label(xx, 402, time.strftime("%d %b %H:%M UTC", time.gmtime(t)))
-    label(370, 402, f"{days}d request · observed range")
+        prior = bins.setdefault(round(x(reported[hour]) / 12) * 12, [0, 0])
+        for i, n in enumerate(pair):
+            prior[i] = max(prior[i], n)
+    for xx, pair in bins.items():
+        for offset, n, color in zip((-5, 1), pair, (blue, pink)):
+            if n:
+                d.rectangle(
+                    (
+                        xx + offset,
+                        442 - max(1, round(130 * n / peak)),
+                        xx + offset + 4,
+                        441,
+                    ),
+                    fill=color,
+                )
+    if not hours:
+        label(192, 365, "Waiting for another snapshot")
+    label(20, 476, "UTC", "#c3ccd4")
+    ticks = 5 if end > start else 1
+    for i in range(ticks):
+        t = start + round((end - start) * i / 4)
+        label(
+            x(t),
+            476,
+            time.strftime("%d %b %H:%M", time.gmtime(t)),
+            "#c3ccd4",
+            "rt" if i == 4 else "mt",
+        )
     buf = io.BytesIO()
     img.save(buf, "PNG")
     buf.seek(0)
@@ -159,9 +169,9 @@ def report(path, item, qty, days):
     volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
         volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
-    if flows and any(sum(values) for values in flows.values()):
-        sold, cancel, expired, unknown = map(sum, zip(*flows.values()))
-        volume += f"\nEst. sales **{sold:,}** · Likely cancellations **{cancel:,}**\nPossible expiries **{expired:,}** · Unknown **{unknown:,}**"
+    sold = sum(parts[0] for parts in flows.values())
+    if sold:
+        volume += f" · Est. sales **{sold:,}**"
     embed = discord.Embed(
         title=title,
         colour=0x46EFC1,
@@ -178,13 +188,166 @@ def report(path, item, qty, days):
     )
     embed.add_field(name="Observed volume", value=volume, inline=False)
     embed.set_footer(
-        text="Estimates from listing changes. Gaps over 90 min excluded. Older removals are unknown. Cost assumes divisible stacks."
+        text="Removed units include cancellations and expiries. Gaps over 90 min excluded."
     )
     embed.set_image(url="attachment://market.png")
     return {
         "embed": embed,
-        "file": discord.File(chart(points, days, flows), filename="market.png"),
+        "file": discord.File(chart(points, days), filename="market.png"),
     }
+
+
+ROOM = 1585405793514033232
+UK = ZoneInfo("Europe/London")
+BOES = {
+    647: "Destiny",
+    14551: "Edgemaster's Handguards",
+    14555: "Alcor's Sunrazor",
+    14553: "Sash of Mercy",
+    2244: "Krol Blade",
+    812: "Glowing Brightwood Staff",
+}
+WATCH = {
+    **store.STAPLES,
+    **BOES,
+    18262: "Elemental Sharpening Stone",
+    12811: "Righteous Orb",
+    12800: "Azerothian Diamond",
+    7068: "Elemental Fire",
+    7078: "Essence of Fire",
+    12803: "Living Essence",
+    13457: "Greater Fire Protection Potion",
+}
+
+
+def query_text(raw):
+    raw = raw.strip()
+    link = re.fullmatch(
+        r"<?https://(?:www\.)?wowhead\.com/(?:[\w-]+/)*item=(\d{1,10})(?:/[^\s>]*)?>?",
+        raw,
+        re.IGNORECASE,
+    )
+    if link:
+        return link[1], True
+    prefix = re.match(
+        r"^(?:price\s*check|pc|check|price)\b[\s:?-]*(?:for\s+|on\s+)?",
+        raw,
+        re.IGNORECASE,
+    )
+    term = raw[prefix.end() :] if prefix else raw
+    term = term.strip(" ?!.[]")
+    if (
+        not term
+        or len(term) > 100
+        or (len(term) < 3 and not term.isdigit())
+        or any(x in term for x in ("<", ">", "@", "://", "\n"))
+        or raw.startswith(("/", "!"))
+    ):
+        return "", False
+    return term, bool(prefix)
+
+
+def brief(path, now):
+    card = discord.Embed(title="Hyped Auction House", colour=0xE9B95C)
+    state = store.state(path)
+    if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
+        card.description = (
+            "Waiting for fresh auction and commodity snapshots. No buying signals."
+        )
+        return card
+    card.description = (
+        f"EU PvP Horde · Updated <t:{min(v[1] for v in state.values())}:R>"
+    )
+    groups = {
+        "Potential buys": [],
+        "Big moves": [],
+        "BoE watch": [],
+        "Raid supplies": [],
+    }
+    with store.db(path) as c:
+        for item, name in WATCH.items():
+            rows = c.execute(
+                """select t,min(p),sum(q) from history where item=? and t>=? group by t order by t""",
+                (item, now - 7 * store.DAY),
+            ).fetchall()
+            if not rows:
+                continue
+            t, p, q = rows[-1]
+            if not p or not q or now - t > store.MAX_INTERVAL:
+                continue
+            history = [price for stamp, price, _ in rows[:-1] if price]
+            baseline = median(history) if len(history) >= 12 else None
+            delta = (p - baseline) / baseline if baseline else None
+            line = f"**{name}** · {money(p)} · {q:,} listed"
+            if delta is not None:
+                line += f" · {delta:+.0%}"
+            score = abs(delta or 0)
+            if item in BOES:
+                recent = [r for r in rows if r[0] >= now - 12 * 3600]
+                returned = any(r[2] == 0 for r in recent[:-1])
+                new = (
+                    rows[0][0] >= now - 12 * 3600
+                    and c.execute(
+                        "select 1 from samples where f='items' and t<? limit 1",
+                        (rows[0][0],),
+                    ).fetchone()
+                    is not None
+                )
+                if returned or new or score >= 0.15:
+                    note = (
+                        " · back in stock"
+                        if returned
+                        else " · newly seen"
+                        if new
+                        else ""
+                    )
+                    groups["BoE watch"].append(
+                        (score + int(returned or new), line + note)
+                    )
+            elif delta is not None and delta <= -0.10:
+                depth = (
+                    c.execute(
+                        "select sum(q) from live where item=? and p<=?",
+                        (item, p * 1.05),
+                    ).fetchone()[0]
+                    or 0
+                )
+                if depth >= 5:
+                    groups["Potential buys"].append(
+                        (
+                            score,
+                            line
+                            + f"\n{depth:,} units within 5% of the lowest price. Consider restocking.",
+                        )
+                    )
+                else:
+                    groups["Big moves"].append(
+                        (score, line + " · thin supply at this price")
+                    )
+            elif score >= 0.10:
+                groups["Big moves"].append((score, line + " · above typical price"))
+            else:
+                groups["Raid supplies"].append((score, line))
+    for name, lines in groups.items():
+        if lines:
+            card.add_field(
+                name=name,
+                value="\n".join(line for _, line in sorted(lines, reverse=True)[:3]),
+                inline=False,
+            )
+    if not card.fields:
+        card.description += "\nNo fresh watchlist prices available."
+    card.set_footer(
+        text="Changes compare the latest buyout with the median of up to 7 days of previous snapshots. At least 12 priced observations required."
+    )
+    return card
+
+
+def slot(now):
+    local = now.astimezone(UK)
+    if local.hour in (9, 21) and local.minute < 15:
+        return local.strftime("%Y-%m-%d-%H")
+    return None
 
 
 def english(name):
@@ -250,10 +413,13 @@ class Market(commands.Cog):
         self.room = 0
         self.name_lock = asyncio.Lock()
         self.next_lookup = 0
+        self.previewed = False
         self.poll.start()
+        self.bulletin.start()
 
     def cog_unload(self):
         self.poll.cancel()
+        self.bulletin.cancel()
 
     async def get_feed(self, session, f, suffix, state):
         headers = {}
@@ -449,6 +615,8 @@ class Market(commands.Cog):
                 "This channel is already off.", ephemeral=True
             )
             return
+        if not enabled or interaction.channel_id != ROOM:
+            await asyncio.to_thread(store.setting, self.path, "enabled", 0)
         self.room = await asyncio.to_thread(
             store.channel, self.path, interaction.channel_id if enabled else 0
         )
@@ -458,6 +626,75 @@ class Market(commands.Cog):
             else "Channel price replies disabled.",
             ephemeral=True,
         )
+
+    @market.command(
+        name="preview", description="Private preview of the next auction report"
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    async def preview(self, interaction: discord.Interaction):
+        if (
+            interaction.channel_id == ROOM
+            or not isinstance(interaction.channel, discord.TextChannel)
+            or interaction.channel.permissions_for(
+                interaction.guild.default_role
+            ).view_channel
+        ):
+            await interaction.response.send_message(
+                "Use a private staff channel for this preview.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        card = await asyncio.to_thread(brief, self.path, time.time())
+        await interaction.followup.send(embed=card, ephemeral=True)
+        if card.fields:
+            self.previewed = True
+
+    @market.command(
+        name="schedule",
+        description="Enable or disable the 09:00 and 21:00 UK auction reports",
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    async def schedule(self, interaction: discord.Interaction, enabled: bool):
+        if enabled and (
+            not self.previewed or self.room != ROOM or interaction.channel_id != ROOM
+        ):
+            await interaction.response.send_message(
+                "Preview privately first, enable /market channel in #auction-house, then enable the schedule there.",
+                ephemeral=True,
+            )
+            return
+        await asyncio.to_thread(store.setting, self.path, "enabled", int(enabled))
+        await interaction.response.send_message(
+            "09:00 and 21:00 UK reports enabled."
+            if enabled
+            else "Scheduled reports off.",
+            ephemeral=True,
+        )
+
+    @tasks.loop(minutes=1)
+    async def bulletin(self):
+        if self.room != ROOM:
+            return
+        key = slot(datetime.now(UK))
+        if not key:
+            return
+        try:
+            channel = self.bot.get_channel(ROOM)
+            if not channel or channel.guild.id != GUILD_ID:
+                return
+            if not await asyncio.to_thread(store.setting, self.path, "enabled"):
+                return
+            if await asyncio.to_thread(store.setting, self.path, "last") == key:
+                return
+            card = await asyncio.to_thread(brief, self.path, time.time())
+            if not card.fields or self.room != ROOM:
+                return
+            if await asyncio.to_thread(store.claim, self.path, key):
+                await channel.send(
+                    embed=card, allowed_mentions=discord.AllowedMentions.none()
+                )
+        except (discord.HTTPException, sqlite3.Error, OSError):
+            logging.getLogger(__name__).exception("Auction report unavailable")
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -470,17 +707,16 @@ class Market(commands.Cog):
             or message.webhook_id
         ):
             return
-        term = message.content.strip().strip(" ?!.")
-        if (
-            not term
-            or len(term) > 100
-            or (len(term) < 3 and not term.isdigit())
-            or "://" in term
-            or "<@" in term
-            or message.content.startswith(("/", "!"))
-        ):
+        term, explicit = query_text(message.content)
+        if not term:
             return
         result = await self.search(term, message.author.id)
+        if not result and (
+            explicit or (len(term.split()) <= 4 and message.channel.id == ROOM)
+        ):
+            result = {
+                "content": f"No matching item yet. [Search Wowhead](https://www.wowhead.com/classic/search?q={quote_plus(term)})"
+            }
         if result and message.channel.id == self.room:
             await message.reply(
                 **result,

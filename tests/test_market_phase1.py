@@ -287,3 +287,83 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             list(s.breakdown(self.path, 123, pts).values()), [[0, 0, 0, 30]]
         )
+
+    def test_queries(self):
+        for term in [
+            "Black Lotus",
+            "PC Black Lotus",
+            "price check: Black Lotus",
+            "Check [Black Lotus]",
+            "pricecheck for Black Lotus?",
+        ]:
+            self.assertEqual(market.query_text(term)[0], "Black Lotus")
+        self.assertEqual(
+            market.query_text("https://www.wowhead.com/classic/item=13468/black-lotus")[
+                0
+            ],
+            "13468",
+        )
+        self.assertFalse(market.query_text("<@123>")[0])
+
+    def test_public_volume(self):
+        self.add([listing()])
+        self.add([], 3600)
+        card = market.report(self.path, 123, 1, 1)["embed"]
+        self.assertIn("10 out", card.fields[-1].value)
+        for word in (
+            "Est. sales",
+            "Unknown",
+            "Likely cancellations",
+            "Possible expiries",
+        ):
+            self.assertNotIn(word, card.fields[-1].value)
+
+    def test_brief(self):
+        self.t -= 11 * 3600
+        for hour in range(13):
+            self.add(
+                [listing(q=6, p=90 if hour == 12 else 100) | {"item": {"id": 13468}}],
+                hour * 3600,
+                "commodities",
+            )
+        self.add([], 11 * 3600)
+        self.add([listing() | {"item": {"id": 647}}], 12 * 3600)
+        now = self.t + 12 * 3600
+        card = market.brief(self.path, now)
+        self.assertEqual([f.name for f in card.fields], ["Potential buys", "BoE watch"])
+        self.assertIn("Black Lotus", card.fields[0].value)
+        with s.db(self.path) as c:
+            c.execute("update live set q=1")
+        self.assertEqual(market.brief(self.path, now).fields[0].name, "Big moves")
+        self.assertFalse(market.brief(self.path, now + 6000).fields)
+
+    def test_slots(self):
+        from datetime import datetime
+
+        for stamp in [
+            "2026-12-23T09:00:00+00:00",
+            "2026-07-23T08:00:00+00:00",
+            "2026-07-23T20:00:00+00:00",
+        ]:
+            self.assertTrue(market.slot(datetime.fromisoformat(stamp)))
+        self.assertIsNone(
+            market.slot(datetime.fromisoformat("2026-12-23T11:00:00+00:00"))
+        )
+        self.assertFalse(s.claim(self.path, "2026-12-23-09"))
+        s.setting(self.path, "enabled", 1)
+        self.assertTrue(s.claim(self.path, "2026-12-23-09"))
+        s.maintain(self.path, 113)
+        self.assertFalse(s.claim(self.path, "2026-12-23-09"))
+        self.assertTrue(s.claim(self.path, "2026-12-23-21"))
+
+    async def test_preview_gate(self):
+        cog = object.__new__(market.Market)
+        cog.room = market.ROOM
+        cog.path = self.path
+        cog.previewed = False
+        interaction = MagicMock(channel_id=market.ROOM)
+        interaction.response.send_message = AsyncMock()
+        await market.Market.schedule.callback(cog, interaction, True)
+        self.assertFalse(s.setting(self.path, "enabled"))
+        await market.Market.preview.callback(cog, interaction)
+        self.assertFalse(cog.previewed)

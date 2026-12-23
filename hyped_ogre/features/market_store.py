@@ -74,6 +74,7 @@ def maintain(path, house):
         create index if not exists quotes on live(item,p);
         create table if not exists history(item int,t int,f text,p real,q int,added int,removed int,primary key(item,t,f)) without rowid;
         create index if not exists expiry on history(t);
+        create table if not exists report_settings(k text primary key,v);
         create table if not exists price_channel(slot integer primary key,channel integer);
         create table if not exists names(item integer primary key,name text,updated int);
         """)
@@ -440,3 +441,29 @@ def breakdown(path, item, points):
         for i, n in enumerate((*parts, out - sum(parts))):
             totals[i] += n
     return hours
+
+
+def setting(path, key, value=None):
+    with db(path) as c:
+        if value is not None:
+            c.execute(
+                "insert or replace into report_settings values(?,?)", (key, value)
+            )
+        row = c.execute("select v from report_settings where k=?", (key,)).fetchone()
+        return row[0] if row else None
+
+
+def claim(path, key):
+    with db(path) as c:
+        c.execute("begin immediate")
+        if not c.execute(
+            "select 1 from report_settings where k='enabled' and v=1"
+        ).fetchone():
+            return False
+        return (
+            c.execute(
+                "insert into report_settings values('last',?) on conflict(k) do update set v=excluded.v where v<excluded.v",
+                (key,),
+            ).rowcount
+            == 1
+        )
