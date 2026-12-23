@@ -15,7 +15,7 @@ def row(cid, name, **kwargs):
 class PublicCharactersTests(unittest.TestCase):
     def test_main_visibility_canonical_url_and_clean_role_heading(self):
         entries = [
-            row(1, "Big Snore", board_name="Snore"),
+            row(1, "Big Snore", board_name="Snore", raider=True),
             {**row(2, "Hidden Main"), "board_hidden": True},
             {**row(3, "An Alt"), "is_main": False},
             row(4, "Other Warrior", ilvl=60, attendance="100%"),
@@ -26,7 +26,8 @@ class PublicCharactersTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         block = pages[0][0]
         self.assertTrue(block.startswith("**Tanks (2)**\\n".replace("\\n", "\n")))
-        self.assertEqual(block.splitlines()[1], "-# \u2800")
+        self.assertTrue(block.splitlines()[1].endswith("/big-snore) (Raider)"))
+        self.assertEqual(block.count("(Raider)"), 1)
         self.assertIn("-# ICON [Snore](https://worldofwarcraft.blizzard.com/en-gb/forever/eu/armory/character/big-snore)", block)
         self.assertIn("/other-warrior)", block)
         self.assertNotIn("Hidden Main", block)
@@ -36,7 +37,7 @@ class PublicCharactersTests(unittest.TestCase):
 
     def test_large_roster_retains_every_link(self):
         entries = [row(i, f"Warrior Name{i}") for i in range(100)]
-        count, pages = v2.public_pages(entries)
+        count, pages = v2.public_pages(entries, armory_links=True)
         self.assertEqual(count, 100)
         self.assertGreater(len(pages), 1)
         self.assertTrue(all(sum(map(len, page)) <= v2.PUBLIC_TEXT_LIMIT for page in pages))
@@ -53,7 +54,7 @@ class PublicCharactersTests(unittest.TestCase):
              "spec": "Marksmanship", "role": "DPS"} for i in range(24)
         ]
         with patch.object(v2, "markup", return_value="<:warrior:123456789012345678>"):
-            count, pages = v2.public_pages(entries)
+            count, pages = v2.public_pages(entries, armory_links=True)
         self.assertEqual(count, 48)
         self.assertEqual(len(pages), 2)
         self.assertEqual(len(pages[0]), 1)
@@ -91,23 +92,62 @@ class PublicCharactersViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(last.is_persistent())
         self.assertEqual(len(last.children), 2)
         self.assertEqual([x.custom_id for x in last.children[1].children], [x.custom_id for x in old.children])
-        for page in (view, first, last):
-            self.assertEqual(page.children[0].children[-1].content,
-                             v2.PUBLIC_WIDTH_PADDING)
-        self.assertEqual(len(v2.PUBLIC_WIDTH_PADDING), 28)
-        self.assertLessEqual(v2.PUBLIC_TEXT_LIMIT + len(v2.PUBLIC_WIDTH_PADDING)
-                             + 3 + len(logo + " **Characters (999999)**"), 4000)
+        self.assertEqual(len(controls.children), 5)
 
+    async def test_guild_roster_one_card_no_spacer_rows_and_private_links(self):
+        entries = []
+        for size, klass, spec, role in (
+            (5, "Warrior", "Protection", "Tank"),
+            (10, "Priest", "Holy", "Healer"),
+            (12, "Rogue", "Combat", "DPS"),
+            (20, "Mage", "Frost", "DPS"),
+        ):
+            for _ in range(size):
+                i = len(entries)
+                entries.append({**row(i, f"Test Player{i:02}", raider=i < 33),
+                                "class_name": klass, "spec": spec, "role": role})
+        entries.append(row(99, "Invisible Main", board_hidden=True, raider=True))
+        count, pages = v2.public_pages(entries)
+        self.assertEqual((count, len(pages)), (47, 1))
+        view = hub.PublicCharacterBoard(None, 123, total=count, blocks=pages[0],
+                                        logo_markup="<:hyped_roster_logo:1234567890123456789>")
+        texts = [item.content for item in view.children[0].children]
+        self.assertEqual([len(t.splitlines()) for t in texts], [1, 6, 11, 13, 21])
+        self.assertLessEqual(sum(map(v2._units, texts)), 4000)
+        text = "\n".join(texts)
+        self.assertNotIn("\u2800", text)
+        self.assertNotIn("Invisible", text)
+        self.assertNotIn("https://", text)
+        self.assertEqual(text.count("(Raider)"), 33)
+        for entry in entries[:-1]:
+            self.assertEqual(text.count(entry["name"]), 1)
 
-    async def test_equal_blank_lines_between_role_groups(self):
-        roles = ["**Tanks (1)**", "**Healers (1)**", "**Melee (1)**"]
-        view = hub.PublicCharacterBoard(None, 123, total=3, blocks=roles)
-        header, *body = view.children[0].children
-        contents = [header.content] + [item.content for item in body]
-        self.assertEqual(contents, [
-            "**Characters (3)**", roles[0], "\u2800", roles[1],
-            "\u2800", roles[2], v2.PUBLIC_WIDTH_PADDING,
-        ])
+        interaction = SimpleNamespace(response=AsyncMock(), followup=AsyncMock())
+        with patch.object(hub, "rows", return_value=entries):
+            await view.children[1].children[-1].callback(interaction)
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        sent = interaction.followup.send.await_args.kwargs
+        self.assertTrue(sent["ephemeral"])
+        directory = sent["view"]
+        self.assertTrue(directory.previous.disabled)
+        links = sent["embed"].description
+        while not directory.next_page.disabled:
+            await directory.next_page.callback(interaction)
+            links += interaction.response.edit_message.await_args.kwargs["embed"].description
+        self.assertNotIn("Invisible", links)
+        self.assertEqual(links.count("https://"), 47)
+        await directory.previous.callback(interaction)
+        self.assertFalse(directory.next_page.disabled)
+
+    async def test_oversized_compact_roster_still_keeps_every_main(self):
+        entries = [row(i, f"Test Name{i:03}", raider=True) for i in range(150)]
+        count, pages = v2.public_pages(entries)
+        self.assertEqual(count, 150)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(sum(map(v2._units, p)) <= v2.PUBLIC_TEXT_LIMIT for p in pages))
+        self.assertEqual(str(pages).count("(Raider)"), 150)
+        for entry in entries:
+            self.assertEqual(str(pages).count(entry["name"]), 1)
 
     async def test_reuses_application_logo_without_creating_duplicate(self):
         logo = SimpleNamespace(name="hyped_roster_logo")

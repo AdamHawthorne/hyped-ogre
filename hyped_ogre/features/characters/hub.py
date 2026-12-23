@@ -18,7 +18,7 @@ from hyped_ogre.features.classrooms.config import GUILD_ID, LEADERSHIP_ROLE_ID
 from .roster import rows, ROSTER_IMAGE
 from .absence_ui import AbsenceActions
 from . import armory
-from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages, PUBLIC_WIDTH_PADDING
+from .v2 import CharacterBoardV2, groups as v2_groups, chunks as v2_chunks, public_pages
 
 LOG = logging.getLogger(__name__)
 ROSTER_ANNOUNCEMENT = (
@@ -134,6 +134,45 @@ class HubView(discord.ui.View):
             "Absence details stay private. Existing raid sign-ups need their own Absent update.",
             view=AbsenceActions(interaction.user.id), ephemeral=True)
 
+    @discord.ui.button(label="Armory", style=discord.ButtonStyle.secondary,
+                       custom_id="hyped_characters:armory:v1")
+    async def armory_links(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        _, pages = public_pages(await asyncio.to_thread(rows, raid.RAID_DB), armory_links=True)
+        directory = ArmoryDirectory(pages)
+        await interaction.followup.send(embed=directory.embed(), ephemeral=True,
+                                        view=directory, allowed_mentions=discord.AllowedMentions.none())
+
+
+class ArmoryDirectory(discord.ui.View):
+    """Private links for the same visible mains, in public board order."""
+
+    def __init__(self, pages):
+        super().__init__(timeout=300)
+        self.pages = pages
+        self.index = 0
+        if len(pages) == 1:
+            self.clear_items()
+
+    def embed(self):
+        self.previous.disabled = self.index == 0
+        self.next_page.disabled = self.index == len(self.pages) - 1
+        return discord.Embed(
+            title=f"Armory ({self.index + 1}/{len(self.pages)})",
+            description="\n".join(self.pages[self.index]),
+            colour=0xA87535,
+        )
+
+    @discord.ui.button(label="Previous")
+    async def previous(self, interaction, button):
+        self.index = max(0, self.index - 1)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Next")
+    async def next_page(self, interaction, button):
+        self.index = min(len(self.pages) - 1, self.index + 1)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
 
 class PublicCharacterBoard(discord.ui.LayoutView):
     """Public V2 board with the existing persistent member controls."""
@@ -148,16 +187,10 @@ class PublicCharacterBoard(discord.ui.LayoutView):
             elements.append(discord.ui.TextDisplay(
                 f"{prefix}**Characters ({total})**"
             ))
-        for index, block in enumerate(blocks):
-            elements.append(discord.ui.TextDisplay(block))
-            # Match the final role's blank line between role groups too.
-            # Only the final spacer needs the full minimum-width padding.
-            if index < len(blocks) - 1:
-                elements.append(discord.ui.TextDisplay("\u2800"))
+        # The action row sets the width. Native container gaps separate roles.
+        elements.extend(discord.ui.TextDisplay(block) for block in blocks)
         if not elements:
             elements.append(discord.ui.TextDisplay("-# No further characters."))
-        # Identical invisible width floor on every public roster page.
-        elements.append(discord.ui.TextDisplay(PUBLIC_WIDTH_PADDING))
         self.add_item(discord.ui.Container(*elements, accent_color=0xA87535))
         if show_controls:
             controls = discord.ui.ActionRow()

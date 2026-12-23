@@ -8,6 +8,7 @@ import sqlite3
 import discord
 from cogs import raid_signup as raid
 from cogs.emojis import markup
+from hyped_ogre.features.raids import raider_rank
 from hyped_ogre.features.raids.schedule import signup_role_group
 from hyped_ogre.features.raids.season import START
 from . import armory, equipment, items, attunement
@@ -72,12 +73,16 @@ def rows(path):
                 + ",".join("?" for _ in window) + ") AND status='Attended' GROUP BY discord_id",
                 window):
                 credits[row[0]] = row[1]
+    # Same account-level Hyjal assessment as Forever Roster column I.
+    rank_window, rank_credit = raider_rank.read(path)
     armory_levels = armory.cached(path)
     exports = {entry["character_id"]: entry
                for entry in equipment.latest_profiles(path)}
     catalog = items.cached_catalog(path) if exports else {}
     captured = guild_sync.latest_levels_by_name() if os.getenv("HYPED_SYNC_ENABLED") == "true" else {}
     for character in characters:
+        state, _, _ = raider_rank.assessment(rank_window, rank_credit, character["discord_id"])
+        character["raider"] = state == "eligible"
         character["attendance"] = (f"{100 * credits.get(character['discord_id'], 0) / len(window):.0f}%"
                                    if window else "N/A")
         live = armory_levels.get(character["character_id"], {})

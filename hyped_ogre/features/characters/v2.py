@@ -265,14 +265,15 @@ class CharacterBoardV2(discord.ui.LayoutView):
         )
 
 
-PUBLIC_WIDTH_PADDING = "\u2800" * 28  # Narrow the width floor by ten blank characters.
-PUBLIC_TEXT_LIMIT = 3900  # Reserve room for title and width padding within 4000.
+PUBLIC_TEXT_LIMIT = 3900  # Leave room for the logo and title within 4000.
 
 
-def public_pages(characters):
-    """Keep role sections together when possible; split only at character rows."""
-    from . import armory
+def _units(text):
+    return len(text.encode("utf-16-le")) // 2
 
+
+def public_pages(characters, *, armory_links=False):
+    """Keep direct links if they fit, otherwise put them in the private directory."""
     visible = [row for row in characters
                if row.get("is_main") and not row.get("board_hidden")]
     grouped = {role: [] for role in ROLE_ORDER}
@@ -280,53 +281,53 @@ def public_pages(characters):
         grouped[signup_role_group(
             row.get("class_name"), row.get("spec"), row.get("role")
         )].append(row)
+    for members in grouped.values():
+        members.sort(key=roster.v1_class_ilvl_sort_key)
+
+    pages = _public_blocks(grouped, linked=True)
+    if not armory_links and len(pages) > 1:
+        pages = _public_blocks(grouped, linked=False)
+    return len(visible), pages
+
+
+def _public_blocks(grouped, *, linked):
+    from . import armory
 
     pages = [[]]
     used = 0
-
-    def new_page():
-        nonlocal used
-        pages.append([])
-        used = 0
-
-    for role in ROLE_ORDER:
-        members = sorted(grouped[role], key=roster.v1_class_ilvl_sort_key)
+    for role, members in grouped.items():
         if not members:
             continue
-        # A subtext-height invisible line is the smallest practical gap.
-        heading = f"**{role} ({len(members)})**\n-# \u2800"
+        heading = f"**{role} ({len(members)})**"
         lines = []
         for row in members:
             label = safe(row.get("board_name") or row["name"])
-            url = armory.public_url(row["name"])
-            linked = f"[{label}]({url})" if url else label
+            url = armory.public_url(row["name"]) if linked else None
+            if url:
+                label = f"[{label}]({url})"
+            if row.get("raider"):
+                label += " (Raider)"
             icon = markup(row.get("class_name") or "Unknown") or ""
-            lines.append("-# " + " ".join(part for part in (icon, linked) if part))
+            lines.append("-# " + " ".join(part for part in (icon, label) if part))
 
-        full = "\n".join([heading, *lines])
-        # Prefer a clean break between roles over splitting a normal section.
-        if len(full) <= PUBLIC_TEXT_LIMIT:
-            if used and used + len(full) > PUBLIC_TEXT_LIMIT:
-                new_page()
-            pages[-1].append(full)
-            used += len(full)
-            continue
-
-        # An exceptionally large role can span messages, but show its heading
-        # only once. Never duplicate names or replace direct Armory URLs.
-        block = heading
+        # Prefer a clean break between roles. Even oversized groups start
+        # with their heading and first character on the same page.
+        size = _units("\n".join([heading, *lines]))
+        if used and used + size > PUBLIC_TEXT_LIMIT:
+            pages.append([])
+            used = 0
+        block = [heading]
+        used += _units(heading)
         for line in lines:
-            candidate = block + "\n" + line if block else line
-            if used + len(candidate) > PUBLIC_TEXT_LIMIT:
-                if block and block != heading:
-                    pages[-1].append(block)
-                    block = ""
-                new_page()
-                candidate = block + "\n" + line if block else line
-            block = candidate
-        if block:
-            pages[-1].append(block)
-            used += len(block)
-    if not visible:
+            length = _units(line)
+            if used + 1 + length > PUBLIC_TEXT_LIMIT:
+                pages[-1].append("\n".join(block))
+                pages.append([])
+                block = []
+                used = 0
+            used += length + bool(block)
+            block.append(line)
+        pages[-1].append("\n".join(block))
+    if not pages[0]:
         pages[0].append("-# No mains registered.")
-    return len(visible), pages
+    return pages

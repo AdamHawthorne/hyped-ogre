@@ -96,6 +96,13 @@ class RosterDataTests(unittest.TestCase):
                             (n,42,self.cid,'Attended'))
         self.assertEqual([r['attendance'] for r in roster.rows(self.path)], ['50%', '50%'])
 
+    def test_raider_tracks_sheet_eligibility_by_member_only(self):
+        self.assertFalse(roster.rows(self.path)[0]["raider"])
+        with patch.object(roster.raider_rank, "read") as ranks:
+            for own, expected in (({"2", "3", "4"}, True), ({"1", "2", "3"}, False), (set(), False)):
+                ranks.return_value = (list("12345"), {"42": own, "99": set("12345")})
+                self.assertEqual(roster.rows(self.path)[0]["raider"], expected)
+
     def test_wowsims_ilvl_displays_average_for_partial_gear(self):
         self.assertEqual(roster.rows(self.path)[0]['ilvl'], 'N/A')
         export = {'name':'Snore','class':'warrior','spec':'protection','version':'v3.2.6',
@@ -533,7 +540,8 @@ class PanelActionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertEqual([(b.label,b.style) for b in view.children],
                          [('Add',discord.ButtonStyle.success),('Manage',discord.ButtonStyle.secondary),
-                          ('WoWSims',discord.ButtonStyle.secondary),('Remove / Absent',discord.ButtonStyle.danger)])
+                          ('WoWSims',discord.ButtonStyle.secondary),('Remove / Absent',discord.ButtonStyle.danger),
+                          ('Armory',discord.ButtonStyle.secondary)])
         interaction=self.interaction()
         with patch.object(raid, 'member_characters', return_value=[]):
             await view.children[0].callback(interaction)
