@@ -75,8 +75,8 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
         ])
         e = v.awards_pages(self.snapshot, full=True, guild=guild)[0]
-        self.assertIn("<:Warrior:101> **The Conqueror**", e.description)
-        self.assertIn("## <:ogrecrown:100> Big Snore", e.description)
+        self.assertIn("### <:Warrior:101> The Conqueror", e.description)
+        self.assertIn("`#1` <:ogrecrown:100> **Big Snore** · **56,079** kills", e.description)
         self.assertNotIn("<:swords:", e.description)
         self.assertNotIn("<:Hunter:", e.description)
         self.assertEqual(e.description.count("<:ogrecrown:100>"), 1)
@@ -90,7 +90,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.snapshot.rows["Third Main"]["Total kills"] = 44488
         self.snapshot.rows["Fourth Main"]["Total kills"] = 44488
         block = v.award_line(self.snapshot, v.POSITIVE[0], {})
-        self.assertIn("## Big Snore\n`#1` **56,079** kills", block)
+        self.assertTrue(block.startswith("### The Conqueror\n`#1` **Big Snore** · **56,079** kills\n"))
         self.assertIn("`#2` **Fourth Main**", block)
         self.assertIn("`#2` **Fu Ming**", block)
         self.assertNotIn("Third Main", block)
@@ -113,7 +113,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         body = "\n".join(e.description for e in v.awards_pages(self.snapshot, guild=guild))
         for i, (name, award) in enumerate(zip(("alchemy", "Priest", "pepebadman", "fisted"),
             ("Permanently Thirsty", "Spirit Healer's Favourite", "Gravity Tester", "Commitment Issues")), 100):
-            self.assertIn(f"<:{name}:{i}> **{award}**", body)
+            self.assertIn(f"### <:{name}:{i}> {award}", body)
         self.assertIn("Walking Honour Point", body)
         self.assertIn("PvP deaths", body)
         self.assertNotIn("opposite-faction deaths", body)
@@ -231,6 +231,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(v.breakdown(self.snapshot, "Big Snore", 0)), 6000)
         personal = v.PersonalView(it, self.snapshot, "Big Snore", 0)
         self.assertEqual(len(personal.children), 4)
+
 
 
 
