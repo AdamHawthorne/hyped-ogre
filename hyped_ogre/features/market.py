@@ -293,22 +293,289 @@ WATCH = {
 }
 
 
-# Extra choices appear only in the class menu and only for matching guides.
+# Archon WoW Forever Hyjal consumables, checked 23 Dec 2026. Snapshot only.
+# https://www.archon.gg/wow-forever/builds/{spec}/{class}/20-player/consumables-and-enchants/normal/all-bosses
+HYJAL = {
+    "druid/balance": [
+        20750,
+        13512,
+        13454,
+        13452,
+        250343,
+        13935,
+        20746,
+        9155,
+        13510,
+        13511,
+        13928,
+        250066,
+        13444,
+        13446,
+        20747,
+    ],
+    "druid/feral": [13510, 13442, 250069, 12643],
+    "druid/restoration": [
+        13452,
+        250341,
+        20747,
+        13511,
+        250333,
+        249870,
+        249876,
+        250066,
+        20750,
+        13510,
+        13512,
+        20007,
+    ],
+    "hunter/beast-mastery": [13511, 13444, 20747, 250069],
+    "hunter/marksmanship": [
+        20747,
+        13511,
+        13510,
+        13452,
+        250341,
+        9206,
+        250069,
+        13934,
+        13928,
+        20007,
+        274274,
+    ],
+    "hunter/survival": [13511, 13444, 250069, 12404],
+    "mage/arcane": [13512, 13444, 13935, 20750],
+    "mage/fire": [20750, 13444, 13512, 13935, 20746, 13446, 13928, 20747, 250068],
+    "mage/frost": [13512, 13444, 13935, 20750],
+    "paladin/holy": [
+        20747,
+        13511,
+        13452,
+        250333,
+        250341,
+        249870,
+        250066,
+        20750,
+        13510,
+        13512,
+        13928,
+        20007,
+        13444,
+    ],
+    "paladin/protection": [
+        13510,
+        13512,
+        13452,
+        13454,
+        9206,
+        250068,
+        13935,
+        20750,
+        3829,
+        3824,
+        9155,
+        20452,
+        13455,
+    ],
+    "paladin/retribution": [13512, 13444, 13935, 3824],
+    "priest/discipline": [
+        13444,
+        13511,
+        249870,
+        250066,
+        249876,
+        20747,
+        20750,
+        20746,
+        13935,
+    ],
+    "priest/holy": [
+        20747,
+        13511,
+        13452,
+        250333,
+        250341,
+        249870,
+        249876,
+        250066,
+        20750,
+        13510,
+        13512,
+        20007,
+    ],
+    "priest/shadow": [
+        13512,
+        9264,
+        13454,
+        13452,
+        13935,
+        20750,
+        20746,
+        9155,
+        13511,
+        249870,
+        250066,
+        274273,
+        13444,
+    ],
+    "rogue/assassination": [
+        13510,
+        274274,
+        274273,
+        13452,
+        9206,
+        250335,
+        250069,
+        13934,
+        12404,
+        13928,
+        13446,
+    ],
+    "rogue/combat": [
+        13510,
+        13452,
+        9206,
+        9187,
+        250069,
+        13934,
+        12404,
+        13512,
+        13513,
+        13928,
+        13446,
+    ],
+    "rogue/subtlety": [13510, 13446, 250069, 12404],
+    "shaman/elemental": [13512, 13444, 13935, 20750],
+    "shaman/enhancement": [
+        13512,
+        13510,
+        13511,
+        13452,
+        13454,
+        9206,
+        250066,
+        20452,
+        3824,
+        12643,
+        13444,
+    ],
+    "shaman/restoration": [13444, 13511, 20747, 249870],
+    "warlock/affliction": [13512, 13444],
+    "warlock/demonology": [
+        13444,
+        13512,
+        13935,
+        20750,
+        20746,
+        13446,
+        13928,
+        20747,
+        250066,
+    ],
+    "warlock/destruction": [
+        13444,
+        13512,
+        13935,
+        250068,
+        20750,
+        20746,
+        13928,
+        13446,
+        20747,
+        250066,
+    ],
+    "warrior/arms": [9206, 13452, 13442, 20452, 12404],
+    "warrior/fury": [13510, 13442, 20452, 12404, 9206, 13445, 13452],
+    "warrior/protection": [13510, 250068, 20452, 250069, 12404, 12643, 18262, 13455],
+}
+
 CLASS_OPTIONS = {
-    **ESSENTIALS,
-    "Elixirs": ESSENTIALS["Elixirs"] + (13445, 13447, 250338, 250347, 9088),
-    "Food": ESSENTIALS["Food"] + (250068, 274971, 20452, 13931, 250067),
-    "Weapon buffs": ESSENTIALS["Weapon buffs"] + (8928, 8985, 12643),
-    "Combat potions": ESSENTIALS["Combat potions"] + (9224, 250955, 250953, 250951),
+    "Flasks": ESSENTIALS["Flasks"] + (13506, 13513),
+    "Elixirs": tuple(i for i, n in ITEMS.items() if "Elixir" in n) + (9088,),
+    "Food": ESSENTIALS["Food"]
+    + (
+        250068,
+        274971,
+        20452,
+        13931,
+        250067,
+        13928,
+        13934,
+        13935,
+        13932,
+        249876,
+        267341,
+        13810,
+        250065,
+    ),
+    "Weapon buffs": ESSENTIALS["Weapon buffs"]
+    + (8928, 8985, 12643, 12404, 20746, 277499),
+    "Combat potions": ESSENTIALS["Combat potions"]
+    + (9224, 250955, 250953, 250951, 250950, 241650, 282013),
     "Protection potions": ESSENTIALS["Protection potions"] + (9036, 250954),
-    "Raid utility": (20520, 7676, 5634, 3387, 20008, 9172, 2459),
-    "Juju and other buffs": (12451, 12460, 12820, 12455, 12457, 246948, 21151),
-    "Engineering": (10646, 260817, 260814, 15993, 16005, 16040, 18641, 260816, 260818),
+    "Raid utility": (
+        20520,
+        7676,
+        5634,
+        3387,
+        20008,
+        9172,
+        2459,
+        10305,
+        12662,
+        13180,
+        11951,
+        11952,
+        15723,
+        277493,
+    ),
+    "Juju and other buffs": (
+        12451,
+        12460,
+        12820,
+        12455,
+        12457,
+        246948,
+        21151,
+        21114,
+        227286,
+        18269,
+        18284,
+        20079,
+        8410,
+        8411,
+        8412,
+        8423,
+        8424,
+        11563,
+        5206,
+        21519,
+    ),
+    "Engineering": (
+        10646,
+        260817,
+        260814,
+        15993,
+        16005,
+        16040,
+        18641,
+        260816,
+        260818,
+        16023,
+        18587,
+        18588,
+        260825,
+        260830,
+    ),
+    "Ammunition": (274387, 274388),
 }
 CLASS_ITEMS = set().union(*CLASS_OPTIONS.values())
 
 
-def popularity(c, now, items=COVERAGE):
+def guide_items(key):
+    return (set(GUIDES[key]) | set(HYJAL.get(key.rsplit("/", 1)[0], ()))) & CLASS_ITEMS
+
+
+def popularity(c, now, items):
     return {
         i: c.execute(
             "select coalesce(sum(sales),0) from flows where item=? and t>=?",
@@ -318,15 +585,20 @@ def popularity(c, now, items=COVERAGE):
     }
 
 
-def ranked(available, sales, limit):
+def ranked(available, sales, observed):
     for title, items in CLASS_OPTIONS.items():
         choices = [i for i in items if i in available]
         choices.sort(
-            key=lambda i: (i in COVERAGE, sales.get(i, 0), COVERAGE.get(i, 0)),
+            key=lambda i: (
+                i in observed,
+                i in COVERAGE,
+                sales.get(i, 0),
+                COVERAGE.get(i, 0),
+            ),
             reverse=True,
         )
         if choices:
-            yield title, choices[:limit]
+            yield title, choices
 
 
 def profession_icons(guild):
@@ -370,7 +642,8 @@ def class_pages(path, cls, selected="all"):
         for k, v in GUIDES.items()
         if k.startswith(cls + "/") and selected in ("all", k)
     }
-    ids = set().union(*guides.values()).intersection(CLASS_ITEMS)
+    ids = set().union(*(guide_items(k) for k in guides))
+    observed = set().union(*(HYJAL.get(k.rsplit("/", 1)[0], ()) for k in guides))
     prices = {}
     with store.db(path) as c:
         c.execute("begin")
@@ -389,7 +662,17 @@ def class_pages(path, cls, selected="all"):
     fresh = len(state) == 2 and all(
         time.time() - row[1] <= store.MAX_INTERVAL for row in state.values()
     )
-    sections = list(ranked(prices, sales, 4))
+    sections = []
+    for title, choices in ranked(prices, sales, observed):
+        lines = []
+        for i in choices:
+            line = f"{link(i)}  **{compact(prices[i])}**"
+            if len("\n".join([*lines, line])) > 1024:
+                sections.append((title, "\n".join(lines)))
+                lines = []
+                title = title.split(" · ")[0] + " · continued"
+            lines.append(line)
+        sections.append((title, "\n".join(lines)))
     pages = []
     for start in range(0, max(len(sections), 1), 4):
         card = discord.Embed(title=f"{cls.title()} · Raid consumables", colour=0xE9B95C)
@@ -399,10 +682,10 @@ def class_pages(path, cls, selected="all"):
             card.description += "\n**Snapshot stale or incomplete**"
         if not sections:
             card.description += "\nNo priced consumables available right now."
-        for name, items in sections[start : start + 4]:
+        for name, value in sections[start : start + 4]:
             card.add_field(
                 name=name,
-                value="\n".join(f"{link(i)}  **{compact(prices[i])}**" for i in items),
+                value=value,
                 inline=False,
             )
         if len(sections) > 4:
@@ -483,6 +766,7 @@ class Supplies(discord.ui.View):
 BASKET_NAMES = {
     **WATCH,
     **ITEMS,
+    13928: "Grilled Squid",
     16202: "Lesser Eternal Essence",
     14343: "Small Brilliant Shard",
     12359: "Thorium Bar",
@@ -519,13 +803,21 @@ def watch_lines(c, now):
     return "\n".join(lines)
 
 
-def brief(path, now, icons=None) -> list[discord.Embed]:
+def heading_list(title, rows):
+    return (
+        "\n## "
+        + title
+        + "\n"
+        + "\n".join("### " + row.replace("**", "").replace("  ", " ") for row in rows)
+    )
+
+
+def brief(path, now, icons=None) -> discord.Embed | None:
     card = discord.Embed(title="Ogre AH Trends and Checker", colour=0xE9B95C)
     card.set_thumbnail(url=THUMB)
     state = store.state(path)
     if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
-        card.description = "Waiting for fresh auction and commodity snapshots."
-        return [card]
+        return None
     end = min(v[1] for v in state.values())
     card.description = f"Last updated: <t:{end}:R>"
     groups = {
@@ -536,10 +828,11 @@ def brief(path, now, icons=None) -> list[discord.Embed]:
     changes = {}
     prices = {}
     listed = {}
+    unit_prices = {}
     with store.db(path) as c:
         c.execute("begin")
         requests = watch_lines(c, now)
-        sales = popularity(c, now)
+
         start = (
             c.execute(
                 "select min(t) from samples where t>=?", (end - store.DAY - 300,)
@@ -557,6 +850,7 @@ def brief(path, now, icons=None) -> list[discord.Embed]:
             if not p or not q or now - t > store.MAX_INTERVAL:
                 continue
             listed[item] = q
+            unit_prices[item] = p
             old = next(
                 (
                     price
@@ -606,60 +900,63 @@ def brief(path, now, icons=None) -> list[discord.Embed]:
                 )
     labels = []
     for name, ids in BASKETS.items():
-        top = sorted((i for i in ids if i in listed), key=listed.get, reverse=True)[:3]
+        available = sorted(
+            (i for i in ids if i in listed), key=listed.get, reverse=True
+        )
+        # Reserve the highest unit price and Mooncloth, then fill by listed units.
+        featured = [14342] if 14342 in available else []
+        if available:
+            featured.append(max(available, key=unit_prices.get))
+        top = list(dict.fromkeys(featured + available))[:3]
         if not top:
             continue
         moves = [changes[i] for i in ids if i in changes]
         fallback, profession = name.split(" ", 1)
         icon = (icons or {}).get(profession.casefold(), fallback)
-        trend = f"  **{direction(median(moves))}**" if len(moves) >= 3 else ""
-        labels.append(f"{icon}  **{profession}**{trend}")
-        labels.extend(prices[i] for i in top)
-    if labels:
-        card.description += "\n\n**Profession trends**\n" + "\n".join(labels)
-    # A second description keeps all 15 rows together in the same Discord message.
-    raid = sorted(
-        (i for i in COVERAGE if i in prices),
-        key=lambda i: (sales[i], listed[i], COVERAGE[i]),
-        reverse=True,
-    )[:15]
-    cards = [card]
-    if raid:
-        card = discord.Embed(
-            title="Raid consumables",
-            colour=card.colour,
-            description="\n".join(prices[i] for i in raid),
-        )
-        cards.append(card)
-    for name in ("BoE watch", "🛒 Potential buys", "📈 Big moves"):
-        lines = groups[name]
-        if lines:
-            card.add_field(
-                name=name,
-                value="\n".join(row[-1] for row in sorted(lines, reverse=True)[:3]),
-                inline=False,
+        trend = f"  {direction(median(moves))}" if len(moves) >= 3 else ""
+        labels.append(
+            heading_list(
+                f"{icon} {profession}{trend}",
+                [prices[i] for i in top],
             )
-    if labels or raid or card.fields or requests:
-        card.add_field(
-            name="Watchlist · Most checked · 7d",
-            value=requests
-            or "Type an item name in #auction-house to start the watchlist.",
-            inline=False,
         )
-        # Keep the watchlist and raid sections when long optional deal lists overflow.
-        while sum(map(len, cards)) > 6000 and len(card.fields) > 1:
-            index = len(card.fields) - 2
-            field = card.fields[index]
-            lines = field.value.splitlines()
-            if len(lines) == 1:
-                card.remove_field(index)
-            else:
-                card.set_field_at(
-                    index, name=field.name, value="\n".join(lines[:-1]), inline=False
-                )
+    if not labels and not any(groups.values()) and not requests:
+        return None
+    if labels:
+        card.description += "\n\n**Profession trends**" + "".join(labels)
+    boes = [row[-1] for row in sorted(groups["BoE watch"], reverse=True)[:3]]
+    if boes:
+        card.description += heading_list("BoE watch", boes)
+    watch = "Watchlist · Most checked · 7d"
+    prompt = "Type an item name in #auction-house to start the watchlist."
+    tail = (
+        heading_list(watch, requests.splitlines())
+        if requests
+        else f"\n## {watch}\n{prompt}"
+    )
+    # Keep the core board in the description, where Discord supports headings.
+    # If unusually long names overflow, keep whole links intact in a field.
+    if len(card.description) + len(tail) > 4096 and boes:
+        card.description = card.description.removesuffix(
+            heading_list("BoE watch", boes)
+        )
+        card.add_field(name="BoE watch", value="\n".join(boes), inline=False)
+    if len(card.description) + len(tail) > 4096:
+        tail = ""
+    for name in ("🛒 Potential buys", "📈 Big moves"):
+        rows = [row[-1] for row in sorted(groups[name], reverse=True)[:3]]
+        if not rows:
+            continue
+        section = heading_list(name, rows)
+        if len(card.description) + len(section) + len(tail) <= 4096:
+            card.description += section
+        else:
+            card.add_field(name=name, value="\n".join(rows), inline=False)
+    if tail:
+        card.description += tail
     else:
-        card.description += "\nWaiting for watchlist prices."
-    return cards
+        card.add_field(name=watch, value=requests or prompt, inline=False)
+    return card
 
 
 def query_text(raw):
@@ -997,14 +1294,18 @@ class Market(commands.Cog):
             )
             return
         await interaction.response.defer(ephemeral=True)
-        cards = await asyncio.to_thread(
+        card = await asyncio.to_thread(
             brief, self.path, time.time(), profession_icons(interaction.guild)
         )
+        if card is None:
+            await interaction.followup.send(
+                "Waiting for fresh auction and commodity prices.", ephemeral=True
+            )
+            return
         await interaction.followup.send(
-            embeds=cards, view=Supplies(self.path), ephemeral=True
+            embed=card, view=Supplies(self.path), ephemeral=True
         )
-        if cards[-1].fields:
-            self.previewed = True
+        self.previewed = True
 
     @market.command(
         name="schedule",
@@ -1045,25 +1346,25 @@ class Market(commands.Cog):
             board = await asyncio.to_thread(store.setting, self.path, "board")
             if not post and not board:
                 return
-            cards = await asyncio.to_thread(
+            card = await asyncio.to_thread(
                 brief, self.path, time.time(), profession_icons(channel.guild)
             )
-            if not cards[-1].fields or self.room != ROOM:
+            if card is None or self.room != ROOM:
                 return
-            payload = [card.to_dict() for card in cards]
+            payload = card.to_dict()
             if post:
                 if not await asyncio.to_thread(store.claim, self.path, key):
                     return
                 sent = await channel.send(
                     silent=True,
-                    embeds=cards,
+                    embed=card,
                     view=Supplies(self.path),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
                 await asyncio.to_thread(store.setting, self.path, "board", sent.id)
             elif payload != self.last_board:
                 try:
-                    await channel.get_partial_message(board).edit(embeds=cards)
+                    await channel.get_partial_message(board).edit(embed=card)
                 except discord.NotFound:
                     await asyncio.to_thread(store.setting, self.path, "board", 0)
                     return
