@@ -111,17 +111,26 @@ def chart(points, days):
 
 def report(path, item, qty, days):
     title, points, filled, cost = store.quote(path, item, qty, days)
-    status = freshness(store.state(path))
+    state = store.state(path)
+    stamp = points[-1][0] if points else max((v[1] for v in state.values()), default=0)
+    status = f"Last update <t:{stamp}:R>" if stamp else "Waiting for first update"
+    if stamp and time.time() - stamp > store.MAX_INTERVAL:
+        status += " · STALE"
+    for feed in FEEDS:
+        if feed not in state:
+            status += f" · Missing {feed}"
     if not points:
-        return {"content": f"No observations for #{item} in this period.\n{status}"}
+        return {
+            "content": f"No observations for {title} (#{item}) in this period.\n{status}"
+        }
     first, last = points[0], points[-1]
     volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
         volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
     embed = discord.Embed(
-        title=f"{title} · #{item}",
+        title=title,
         colour=0x46EFC1,
-        description=f"Forever EU PvP Horde · {days}d · all variants\n{status}\nCompared with first observation <t:{first[0]}:R>",
+        description=f"Forever EU PvP Horde · {days}d · all variants\n{status}",
     )
     embed.add_field(
         name="Lowest / unit", value=f"{money(last[1])} ({change(first[1], last[1])})"
@@ -143,6 +152,51 @@ def report(path, item, qty, days):
     }
 
 
+def english(name):
+    if isinstance(name, dict):
+        name = name.get("en_GB") or name.get("en_US")
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
+class ItemChoice(discord.ui.View):
+    def __init__(self, cog, author, matches, qty, days, private):
+        super().__init__(timeout=120)
+        select = discord.ui.Select(
+            placeholder="Choose an item",
+            options=[
+                discord.SelectOption(label=f"{name[:80]} (#{item})", value=str(item))
+                for item, name in matches
+            ],
+        )
+
+        async def pick(interaction):
+            if interaction.user.id != author:
+                await interaction.response.send_message(
+                    "Start your own price search to choose an item.", ephemeral=True
+                )
+                return
+            if not private and interaction.channel_id != cog.room:
+                await interaction.response.send_message(
+                    "Price searches are off here.", ephemeral=True
+                )
+                return
+            await interaction.response.defer()
+            result = await asyncio.to_thread(
+                report, cog.path, int(select.values[0]), qty, days
+            )
+            file = result.pop("file", None)
+            await interaction.edit_original_response(
+                content=result.pop("content", None),
+                view=None,
+                attachments=[file] if file else [],
+                **result,
+            )
+            self.stop()
+
+        select.callback = pick
+        self.add_item(select)
+
+
 class Market(commands.Cog):
     market = app_commands.Group(
         name="market",
@@ -158,6 +212,9 @@ class Market(commands.Cog):
         self.error = "Starting"
         self.retry = 0
         self.failures = 0
+        self.room = 0
+        self.name_lock = asyncio.Lock()
+        self.next_lookup = 0
         self.poll.start()
 
     def cog_unload(self):
@@ -237,7 +294,9 @@ class Market(commands.Cog):
                         if r.status not in (200, 404):
                             raise RuntimeError(f"HTTP {r.status}")
                         name = (await r.json()).get("name") if r.status == 200 else None
-                        await asyncio.to_thread(store.save_name, self.path, item, name)
+                        await asyncio.to_thread(
+                            store.save_name, self.path, item, english(name)
+                        )
                     await asyncio.sleep(0.25)
             self.error = "OK"
             self.failures = 0
@@ -274,18 +333,125 @@ class Market(commands.Cog):
         period: int = 7,
     ):
         await interaction.response.defer(ephemeral=True)
-        if not item.isascii() or not item.isdigit() or len(item) > 10:
-            matches = await asyncio.to_thread(store.lookup, self.path, item)
-            exact = [i for i, n in matches if n.casefold() == item.casefold()]
-            if len(exact) != 1:
-                await interaction.followup.send(
-                    "Choose an autocomplete result or enter a numeric item ID. Names populate gradually.",
-                    ephemeral=True,
-                )
+        result = await self.search(item, interaction.user.id, quantity, period, True)
+        await interaction.followup.send(
+            **(
+                result
+                or {"content": "No matching item yet. Try a shorter name or item ID."}
+            ),
+            ephemeral=True,
+        )
+
+    async def resolve_id(self, item):
+        if (
+            self.name_lock.locked()
+            or time.monotonic() < self.next_lookup
+            or time.time() < self.retry
+        ):
+            return
+        async with self.name_lock:
+            if not await asyncio.to_thread(store.needs_name, self.path, item):
                 return
-            item = str(exact[0])
-        result = await asyncio.to_thread(report, self.path, int(item), quantity, period)
-        await interaction.followup.send(**result, ephemeral=True)
+            self.next_lookup = time.monotonic() + 2
+            try:
+                async with asyncio.timeout(6), aiohttp.ClientSession() as session:
+                    token = await access_token(session)
+                    if not token:
+                        return
+                    async with session.get(
+                        f"{BASE}/item/{item}",
+                        params={"namespace": "static-forever-eu", "locale": "en_GB"},
+                        headers={"Authorization": "Bearer " + token},
+                        allow_redirects=False,
+                    ) as r:
+                        if r.status == 429:
+                            self.next_lookup = time.monotonic() + 600
+                        if r.status == 200:
+                            row = await r.json()
+                            if (
+                                isinstance(row, dict)
+                                and row.get("id") == item
+                                and english(row.get("name"))
+                            ):
+                                await asyncio.to_thread(
+                                    store.save_name,
+                                    self.path,
+                                    item,
+                                    english(row["name"]),
+                                )
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                return
+
+    async def search(self, term, user, qty=1, days=7, private=False):
+        term = " ".join(term.split()).lstrip("#")
+        if not term:
+            return None
+        if term.isascii() and term.isdigit() and len(term) <= 10:
+            item = int(term)
+            await self.resolve_id(item)
+        else:
+            matches = await asyncio.to_thread(store.lookup, self.path, term)
+            if not matches:
+                return None
+            exact = [pair for pair in matches if pair[1].casefold() == term.casefold()]
+            options = exact or matches
+            if len(options) > 1:
+                return {
+                    "content": "Which item?",
+                    "view": ItemChoice(self, user, options, qty, days, private),
+                }
+            item = options[0][0]
+        return await asyncio.to_thread(report, self.path, item, qty, days)
+
+    @market.command(
+        name="channel",
+        description="Enable plain item searches here or disable this channel",
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    async def set_room(self, interaction: discord.Interaction, enabled: bool = True):
+        if not enabled and self.room != interaction.channel_id:
+            await interaction.response.send_message(
+                "This channel is already off.", ephemeral=True
+            )
+            return
+        self.room = await asyncio.to_thread(
+            store.channel, self.path, interaction.channel_id if enabled else 0
+        )
+        await interaction.response.send_message(
+            "Type an item name or ID here for a price board."
+            if enabled
+            else "Channel price replies disabled.",
+            ephemeral=True,
+        )
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        if (
+            not self.room
+            or not message.guild
+            or message.guild.id != GUILD_ID
+            or message.channel.id != self.room
+            or message.author.bot
+            or message.webhook_id
+        ):
+            return
+        term = message.content.strip().strip(" ?!.")
+        if (
+            not term
+            or len(term) > 100
+            or (len(term) < 3 and not term.isdigit())
+            or "://" in term
+            or "<@" in term
+            or message.content.startswith(("/", "!"))
+        ):
+            return
+        result = await self.search(term, message.author.id)
+        if result and message.channel.id == self.room:
+            await message.reply(
+                **result,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     @price.autocomplete("item")
     async def suggest(self, interaction: discord.Interaction, current: str):
@@ -325,4 +491,7 @@ async def setup(bot):
     if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
         await asyncio.to_thread(store.maintain, path, HOUSE)
-        await bot.add_cog(Market(bot))
+        room = await asyncio.to_thread(store.channel, path)
+        cog = Market(bot)
+        cog.room = room
+        await bot.add_cog(cog)

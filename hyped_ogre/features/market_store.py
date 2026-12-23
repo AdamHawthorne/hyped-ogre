@@ -8,6 +8,37 @@ from email.utils import parsedate_to_datetime
 
 import ijson
 
+# Known guild staples for cold starts and missing Blizzard item records.
+STAPLES = {
+    13468: "Black Lotus",
+    13467: "Icecap",
+    13463: "Dreamfoil",
+    13465: "Mountain Silversage",
+    13466: "Plaguebloom",
+    13464: "Golden Sansam",
+    8838: "Sungrass",
+    8846: "Gromsblood",
+    13512: "Flask of Supreme Power",
+    13510: "Flask of the Titans",
+    13511: "Flask of Distilled Wisdom",
+    13454: "Greater Arcane Elixir",
+    13444: "Major Mana Potion",
+    13446: "Major Healing Potion",
+    13457: "Greater Fire Protection Potion",
+    13458: "Greater Nature Protection Potion",
+    13459: "Greater Shadow Protection Potion",
+    13456: "Greater Frost Protection Potion",
+    13452: "Elixir of the Mongoose",
+    13442: "Mighty Rage Potion",
+    13455: "Greater Stoneshield Potion",
+    12360: "Arcanite Bar",
+    12363: "Arcane Crystal",
+    14342: "Mooncloth",
+    16203: "Greater Eternal Essence",
+    16204: "Illusion Dust",
+    14344: "Large Brilliant Shard",
+    18253: "Major Rejuvenation Potion",
+}
 DAY = 86400
 MAX_INTERVAL = 5400
 
@@ -32,6 +63,7 @@ def maintain(path, house):
         create index if not exists quotes on live(item,p);
         create table if not exists history(item int,t int,f text,p real,q int,added int,removed int,primary key(item,t,f)) without rowid;
         create index if not exists expiry on history(t);
+        create table if not exists price_channel(slot integer primary key,channel integer);
         create table if not exists names(item integer primary key,name text,updated int);
         """)
         if c.execute("select h from identity").fetchone() not in (None, (house,)):
@@ -144,21 +176,75 @@ def ingest(path, house, f, modified, file):
         )
 
 
-def lookup(path, term):
+def channel(path, new=None):
     with db(path) as c:
-        return c.execute(
+        if new is not None:
+            c.execute("insert or replace into price_channel values(1,?)", (new,))
+        row = c.execute("select channel from price_channel where slot=1").fetchone()
+        return row[0] if row else 0
+
+
+def lookup(path, term):
+    term = " ".join(term.lower().split())
+    with db(path) as c:
+        rows = c.execute(
             """select item,name from names where name is not null and
-        (instr(lower(name),lower(?)) or cast(item as text) like ?)
-        order by lower(name)=lower(?) desc,name limit 25""",
-            (term, term + "%", term),
+        (instr(lower(name),?) or instr(cast(item as text),?)=1)
+        order by lower(name)=? desc,instr(lower(name),?)=1 desc,name limit 25""",
+            (term, term, term, term),
         ).fetchall()
+        observed = {
+            item
+            for item in STAPLES
+            if c.execute(
+                "select 1 from history where item=? limit 1", (item,)
+            ).fetchone()
+        }
+        known = dict(
+            c.execute(
+                "select item,name from names where item in ("
+                + ",".join("?" for _ in STAPLES)
+                + ")",
+                tuple(STAPLES),
+            )
+        )
+    matches = dict(rows)
+    for item, default in STAPLES.items():
+        if item not in observed:
+            continue
+        name = known.get(item) or default
+        if term in name.lower() or str(item).startswith(term):
+            matches[item] = name
+
+    def rank(pair):
+        item, name = pair
+        name = name.lower()
+        return (term not in (name, str(item)), not name.startswith(term), name, item)
+
+    return sorted(matches.items(), key=rank)[:25]
+
+
+def needs_name(path, item):
+    with db(path) as c:
+        return (
+            item not in STAPLES
+            and not c.execute(
+                "select 1 from names where item=? and (name is not null or updated>?)",
+                (item, time.time() - DAY),
+            ).fetchone()
+            and bool(
+                c.execute(
+                    "select 1 from history where item=? limit 1", (item,)
+                ).fetchone()
+            )
+        )
 
 
 def missing(path):
     with db(path) as c:
         return c.execute(
             """select distinct l.item from live l left join names n using(item)
-          where n.item is null or (n.name is null and n.updated<?) limit 40""",
+          where n.item is null or (n.name is null and n.updated<?) order by n.item is null desc limit 120""",
             (time.time() - DAY,),
         ).fetchall()
 
@@ -166,7 +252,8 @@ def missing(path):
 def save_name(path, item, name):
     with db(path) as c:
         c.execute(
-            "insert or replace into names values(?,?,?)", (item, name, int(time.time()))
+            "insert into names values(?,?,?) on conflict(item) do update set name=excluded.name,updated=excluded.updated where excluded.name is not null or names.name is null",
+            (item, name, int(time.time())),
         )
 
 
@@ -206,7 +293,12 @@ def quote(path, item, qty, days):
                     else None
                 )
             points.append((t, low, sum(n for _, n in feeds.values()), inc, out))
-        return (title and title[0]) or f"Item {item}", points, qty - left, round(cost)
+        return (
+            (title and title[0]) or STAPLES.get(item) or f"Item {item}",
+            points,
+            qty - left,
+            round(cost),
+        )
 
 
 def cadence(path):
