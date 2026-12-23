@@ -9,7 +9,7 @@ import sqlite3
 import discord
 from discord.ext import commands, tasks
 
-from . import activity
+from . import activity, raider_review
 from hyped_ogre.features.characters import availability
 from hyped_ogre.features.classrooms.config import BOT_ROLE_ID, GUILD_ID, LEADERSHIP_ROLE_ID
 
@@ -116,12 +116,17 @@ def summary_marker(message):
 class RaidNotifications(commands.Cog):
     def __init__(self, bot):
         self.bot, self.lock = bot, asyncio.Lock()
+        self.review_key = None
+        self.review_check_at = 0
+        self.review_panel = raider_review.Panel(CHANNEL_ID)
 
     async def cog_load(self):
         if int(os.getenv("HYPED_GUILD_ID") or 0) == GUILD_ID:
+            self.bot.add_view(self.review_panel)
             self.maintenance.start()
 
     async def cog_unload(self):
+        self.review_panel.stop()
         task = self.maintenance.get_task()
         self.maintenance.cancel()
         if task:
@@ -163,6 +168,10 @@ class RaidNotifications(commands.Cog):
                     "view_channel", "send_messages", "read_message_history", "embed_links")):
                 raise ValueError("Leadership alerts need View, Send, History and Embed Links.")
             await self.refresh_summaries(channel, raid, events)
+            try:
+                await raider_review.refresh(self, channel, raid, CHANNEL_ID)
+            except (ValueError, sqlite3.Error, discord.HTTPException):
+                LOG.exception("Raider review refresh delayed")
             events = [e for e in events if e.get("scope") == "character"]
             if not events:
                 return 0

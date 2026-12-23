@@ -137,7 +137,7 @@ class DataFixture(unittest.TestCase):
         rows[2][2] = "99"
         self.assertEqual(attendance.mirror_rows(self.path, rows), 0)
 
-    def test_bench_completion_writes_sheet_and_local_attendance_and_preserves_exceptions(self):
+    def test_bench_completion_leaves_pending_and_preserves_exceptions(self):
         member = ["Player", "Paladin", "Paladin", "Retribution", "DPS", "Main", "", "", "Signed", "Bench", "Yes",
                   "Yes", "No", "No", "", "", "42", str(self.cid)]
         existing = [list(sheets.ATTENDANCE_HEADERS)] if hasattr(sheets, "ATTENDANCE_HEADERS") else [[]]
@@ -148,9 +148,9 @@ class DataFixture(unittest.TestCase):
             self.assertEqual(sheets.attendance_complete(self.path, 1), 1)
             batch.assert_called_once()
             self.assertEqual(batch.call_args.kwargs["json"]["data"][0]
-                             ["values"][0][9], "Attended")
+                             ["values"][0][9], "Pending")
         with raid.database(self.path) as con:
-            self.assertEqual(con.execute("SELECT status FROM attendance").fetchone()[0], "Attended")
+            self.assertEqual(con.execute("SELECT status FROM attendance").fetchone()[0], "Pending")
         with patch.object(sheets, "attendance_candidates", return_value=[member]), \
              patch.object(sheets.raid_sheets, "_session", return_value=MagicMock()), \
              patch.object(sheets, "_permanent_read", return_value=[[], self.attendance_row("Excused")]), \

@@ -1,6 +1,6 @@
 import unittest
 
-from hyped_ogre.features.raids.raider_rank import evaluate, assessment, label
+from hyped_ogre.features.raids.raider_rank import _legacy, assessment
 
 
 def raid(i, day, instance="Hyjal (20m)", archived=True):
@@ -12,11 +12,11 @@ def signup(i, member=10):
     return dict(raid_id=i, discord_id=member, availability="Available")
 
 
-class RaiderRankTest(unittest.TestCase):
+class LegacyRaiderRankTest(unittest.TestCase):
     def test_initial_window_excludes_barrows_and_future(self):
         raids = [raid(4, 9), raid(5, 13), raid(6, 15, "Barrows"),
                  raid(8, 16), raid(9, 20, archived=False)]
-        ids, credit = evaluate(raids, [signup(i) for i in (4, 5, 6, 8)], [], [])
+        ids, credit = _legacy(raids, [signup(i) for i in (4, 5, 6, 8)], [], [])
         self.assertEqual(ids, ["4", "5", "8"])
         self.assertEqual(assessment(ids, credit, 10), ("eligible", 3, 3))
         self.assertEqual(assessment(ids, credit, 11), ("grace", 0, 3))
@@ -31,11 +31,11 @@ class RaiderRankTest(unittest.TestCase):
 
     def test_absence_and_no_show_override_signup_but_attendance_counts(self):
         raids = [raid(4, 9), raid(5, 13), raid(8, 16)]
-        ids, credit = evaluate(raids, [signup(4), signup(5)],
+        ids, credit = _legacy(raids, [signup(4), signup(5)],
                                [dict(raid_id=4, discord_id=10)],
                                [dict(raid_id=5, discord_id=10, status="No-show"),
                                 dict(raid_id=8, discord_id=10, status="Late")])
-        self.assertEqual(label(ids, credit, 10), "1/3 · Grace")
+        self.assertEqual(assessment(ids, credit, 10), ("grace", 1, 3))
 
     def test_no_demotions_before_three_raids(self):
         self.assertEqual(assessment(["1", "2"], {}, 10), ("unknown", 0, 2))

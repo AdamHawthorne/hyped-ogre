@@ -32,19 +32,19 @@ def mirror_rows(path, rows):
             if status == "Attended" and late:
                 status = "Late"
             notes = str(raw[13]) if len(raw) > 13 else ""
-            old = con.execute("SELECT character_id,status,late_minutes,afk_minutes,leadership_notes "
+            old = con.execute("SELECT character_id,status,late_minutes,afk_minutes,leadership_notes,selection "
                               "FROM attendance WHERE raid_id=? AND discord_id=?",
                               (raid_id, member_id)).fetchone()
-            desired = (character_id, status, late, afk, notes)
+            desired = (character_id, status, late, afk, notes, str(raw[8]).strip())
             if old == desired:
                 continue
             updated = str(raw[14]) if len(raw) > 14 and raw[14] else datetime.now(timezone.utc).isoformat()
             con.execute("INSERT INTO attendance "
-                        "(raid_id,discord_id,character_id,status,late_minutes,afk_minutes,leadership_notes,updated_at) "
-                        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(raid_id,discord_id) DO UPDATE SET "
+                        "(raid_id,discord_id,character_id,status,late_minutes,afk_minutes,leadership_notes,selection,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(raid_id,discord_id) DO UPDATE SET "
                         "character_id=excluded.character_id,status=excluded.status,"
                         "late_minutes=excluded.late_minutes,afk_minutes=excluded.afk_minutes,"
-                        "leadership_notes=excluded.leadership_notes,updated_at=excluded.updated_at",
+                        "leadership_notes=excluded.leadership_notes,selection=excluded.selection,updated_at=excluded.updated_at",
                         (raid_id, member_id, *desired, updated))
             changed += 1
     return changed
