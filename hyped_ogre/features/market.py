@@ -496,6 +496,10 @@ class Market(commands.Cog):
             lines.append(
                 f"{f} checked <t:{k}:R> · last interval {str(t - prev) + 's' if prev else 'pending'}"
             )
+        for feed, (known, total) in (
+            await asyncio.to_thread(store.timer_coverage, self.path)
+        ).items():
+            lines.append(f"{feed} time left · {known:,}/{total:,} listings")
         if self.retry > time.time():
             lines.append(f"Retry <t:{int(self.retry)}:R>")
         lines.append(
