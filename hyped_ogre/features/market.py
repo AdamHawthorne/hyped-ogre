@@ -803,23 +803,25 @@ def watch_lines(c, now):
     return "\n".join(lines)
 
 
-def heading_list(title, rows):
-    return (
-        "\n## "
-        + title
-        + "\n"
-        + "\n".join("### " + row.replace("**", "").replace("  ", " ") for row in rows)
+def listing_rows(rows):
+    # One bold span per line keeps links, prices and movement at body size.
+    return "\n".join(
+        "**" + row.replace("**", "").replace("  ", " ") + "**" for row in rows
     )
 
 
+def heading_list(title, rows):
+    return f"\n## {title}\n{listing_rows(rows)}"
+
+
 def brief(path, now, icons=None) -> discord.Embed | None:
-    card = discord.Embed(title="Ogre AH Trends and Checker", colour=0xE9B95C)
+    card = discord.Embed(colour=0xE9B95C)
     card.set_thumbnail(url=THUMB)
     state = store.state(path)
     if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
         return None
     end = min(v[1] for v in state.values())
-    card.description = f"Last updated: <t:{end}:R>"
+    card.description = f"## Ogre AH Trends and Checker\nLast updated: <t:{end}:R>"
     groups = {
         "🛒 Potential buys": [],
         "📈 Big moves": [],
@@ -923,7 +925,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
     if not labels and not any(groups.values()) and not requests:
         return None
     if labels:
-        card.description += "\n\n**Profession trends**" + "".join(labels)
+        card.description += "\n## Profession trends" + "".join(labels)
     boes = [row[-1] for row in sorted(groups["BoE watch"], reverse=True)[:3]]
     if boes:
         card.description += heading_list("BoE watch", boes)
@@ -940,7 +942,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         card.description = card.description.removesuffix(
             heading_list("BoE watch", boes)
         )
-        card.add_field(name="BoE watch", value="\n".join(boes), inline=False)
+        card.add_field(name="BoE watch", value=listing_rows(boes), inline=False)
     if len(card.description) + len(tail) > 4096:
         tail = ""
     for name in ("🛒 Potential buys", "📈 Big moves"):
@@ -951,11 +953,15 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         if len(card.description) + len(section) + len(tail) <= 4096:
             card.description += section
         else:
-            card.add_field(name=name, value="\n".join(rows), inline=False)
+            card.add_field(name=name, value=listing_rows(rows), inline=False)
     if tail:
         card.description += tail
     else:
-        card.add_field(name=watch, value=requests or prompt, inline=False)
+        card.add_field(
+            name=watch,
+            value=listing_rows(requests.splitlines()) or prompt,
+            inline=False,
+        )
     return card
 
 
