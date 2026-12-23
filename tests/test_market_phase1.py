@@ -330,11 +330,15 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([listing() | {"item": {"id": 647}}], 12 * 3600)
         now = self.t + 12 * 3600
         card = market.brief(self.path, now)
-        self.assertEqual([f.name for f in card.fields], ["Potential buys", "BoE watch"])
-        self.assertIn("Black Lotus", card.fields[0].value)
+        self.assertEqual(
+            [f.name for f in card.fields], ["🛡️ BoE watch", "🛒 Potential buys"]
+        )
+        self.assertIn("Black Lotus", card.fields[1].value)
         with s.db(self.path) as c:
             c.execute("update live set q=1")
-        self.assertEqual(market.brief(self.path, now).fields[0].name, "Big moves")
+        self.assertIn(
+            "📈 Big moves", [x.name for x in market.brief(self.path, now).fields]
+        )
         self.assertFalse(market.brief(self.path, now + 6000).fields)
 
     def test_slots(self):
@@ -367,3 +371,53 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s.setting(self.path, "enabled"))
         await market.Market.preview.callback(cog, interaction)
         self.assertFalse(cog.previewed)
+
+    def test_summary_layout(self):
+        rows = [
+            listing(i, p=100) | {"item": {"id": i}}
+            for i in (13468, 13510, 13511, 13512, 647)
+        ]
+        self.add(rows)
+        self.add(
+            [
+                row | {"unit_price": price}
+                for row, price in zip(rows, (20, 110, 110, 900, 300))
+            ],
+            3600,
+        )
+        self.add([], 3600, "commodities")
+        card = market.brief(self.path, self.t + 3600)
+        self.assertEqual(card.title, "Ogre AH Summary")
+        self.assertEqual(card.thumbnail.url, "https://i.vgy.me/aVktlR.png")
+        self.assertEqual(card.description, f"Last updated: <t:{self.t + 3600}:R>")
+        self.assertIn("Alchemy  **↗ 10.0%**", card.fields[0].value)
+        raid = next(x.value for x in card.fields if "Raid consumables" in x.name)
+        self.assertNotIn("Black Lotus", raid)
+        self.assertIn("forever/item=13512", raid)
+        self.assertIn("forever/item=647", card.fields[-1].value)
+
+    async def test_class_menu(self):
+        view = market.Supplies(self.path)
+        self.assertTrue(view.is_persistent())
+        self.assertEqual(len(view.classes.options), 9)
+        self.assertEqual(len(market.GUIDES), 28)
+        for key, ids in market.GUIDES.items():
+            cls = key.split("/")[0]
+            pages = market.class_pages(self.path, cls, key)
+            self.assertTrue(pages)
+            self.assertTrue(all(len(p.description) < 4096 for p in pages))
+            self.assertEqual(
+                sum(p.description.count("/forever/item=") for p in pages), len(set(ids))
+            )
+            self.assertNotIn(13468, ids)
+        x = MagicMock(guild_id=market.GUILD_ID, data={"values": ["druid"]})
+        x.response.defer = AsyncMock()
+        x.followup.send = AsyncMock()
+        await view.classes.callback(x)
+        result = x.followup.send.await_args.kwargs
+        self.assertTrue(result["ephemeral"])
+        self.assertEqual(len(result["view"].spec.options), 5)
+        x.data["values"] = [result["view"].spec.options[1].value]
+        x.edit_original_response = AsyncMock()
+        await result["view"].spec.callback(x)
+        x.edit_original_response.assert_awaited_once()

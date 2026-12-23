@@ -21,9 +21,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
+from ..core.emojis import markup
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
+from .market_catalog import GUIDES, ITEMS
 
 BASE = "https://eu.api.blizzard.com/data/wow"
 GUILD = discord.Object(id=GUILD_ID)
@@ -207,17 +209,339 @@ BOES = {
     2244: "Krol Blade",
     812: "Glowing Brightwood Staff",
 }
+THUMB = "https://i.vgy.me/aVktlR.png"
+CLASSES = sorted({key.split("/")[0] for key in GUIDES})
+BASKETS = {
+    "⚗️ Alchemy": (
+        13510,
+        13511,
+        13512,
+        274273,
+        274274,
+        274275,
+        274276,
+        13444,
+        13446,
+        13454,
+        13452,
+        13455,
+        250937,
+        250943,
+        250341,
+        250333,
+    ),
+    "✨ Enchanting": (16203, 16204, 14344, 16202, 14343, 20750, 20747, 20746),
+    "🍖 Cooking": (
+        250070,
+        250071,
+        250072,
+        250069,
+        250081,
+        250068,
+        249870,
+        13933,
+        13935,
+        12217,
+    ),
+    "⚒️ Blacksmithing": (12404, 12643, 18262, 12360, 12359, 11371),
+    "💣 Engineering": (10646, 15993, 16005, 18641, 16040, 260817, 260814),
+    "🧵 Tailoring": (14342, 14048, 14047, 14256, 14341, 4339),
+    "🪡 Leatherworking": (8170, 15407, 8171, 12810, 15417, 15410),
+    "🌿 Herbalism": (13468, 13467, 13463, 13465, 13466, 13464, 8846, 8838),
+    "⛏️ Mining": (10620, 12363, 12365, 12359, 3858, 7911, 11370),
+}
 WATCH = {
     **store.STAPLES,
     **BOES,
-    18262: "Elemental Sharpening Stone",
+    **ITEMS,
     12811: "Righteous Orb",
     12800: "Azerothian Diamond",
     7068: "Elemental Fire",
     7078: "Essence of Fire",
     12803: "Living Essence",
-    13457: "Greater Fire Protection Potion",
 }
+FEATURED = (
+    13510,
+    13512,
+    13511,
+    13444,
+    13454,
+    13452,
+    250943,
+    250937,
+    249870,
+    250070,
+    10646,
+    18262,
+)
+
+
+def link(item):
+    return f"[{WATCH[item]}](https://www.wowhead.com/forever/item={item})"
+
+
+def compact(price):
+    gold, rem = divmod(round(price), 10000)
+    silver, copper = divmod(rem, 100)
+    return (
+        " ".join(
+            f"{n}{unit}" for n, unit in ((gold, "g"), (silver, "s"), (copper, "c")) if n
+        )
+        or "0c"
+    )
+
+
+def direction(value):
+    return (
+        "↗" if value > 0.0005 else "↘" if value < -0.0005 else "→"
+    ) + f" {abs(value):.1%}"
+
+
+def spec_label(key):
+    _, spec, role = key.split("/")
+    name = spec.replace("-", " ").title()
+    if spec == "feral":
+        name += " Tank" if role.endswith("tank") else " DPS"
+    return name
+
+
+def class_pages(path, cls, selected="all"):
+    guides = {
+        k: v
+        for k, v in GUIDES.items()
+        if k.startswith(cls + "/") and selected in ("all", k)
+    }
+    ids = set().union(*guides.values())
+    prices = {}
+    with store.db(path) as c:
+        c.execute("begin")
+        for item in ids:
+            price = c.execute(
+                "select min(p) from live where item=? and p is not null", (item,)
+            ).fetchone()[0]
+            if price:
+                prices[item] = price
+    links = []
+    for key in guides:
+        name = spec_label(key)
+        links.append(f"[{name}](https://www.wowhead.com/forever/guide/classes/{key})")
+    lines = [
+        f"{link(i)} · **{compact(prices[i])}**"
+        if i in prices
+        else f"{link(i)} · No buyout"
+        for i in sorted(ids, key=lambda i: (i not in prices, WATCH[i]))
+    ]
+    pages = []
+    state = store.state(path)
+    fresh = len(state) == 2 and all(
+        time.time() - row[1] <= store.MAX_INTERVAL for row in state.values()
+    )
+    for offset in range(0, len(lines), 12):
+        card = discord.Embed(title=f"{cls.title()} · Raid consumables", colour=0xE9B95C)
+        card.set_thumbnail(url=THUMB)
+        card.description = (
+            " · ".join(links)
+            + "\n\n"
+            + ("" if fresh else "**Snapshot stale or incomplete**\n")
+            + "\n".join(lines[offset : offset + 12])
+        )
+        card.set_footer(
+            text=f"Page {offset // 12 + 1} of {(len(lines) + 11) // 12} · Includes alternatives · Lowest unit buyout"
+        )
+        pages.append(card)
+    return pages
+
+
+class Pages(discord.ui.View):
+    def __init__(self, pages, path, cls):
+        super().__init__(timeout=300)
+        self.path = path
+        self.cls = cls
+        self.spec.options = [discord.SelectOption(label="All specs", value="all")] + [
+            discord.SelectOption(label=spec_label(k), value=k)
+            for k in GUIDES
+            if k.startswith(cls + "/")
+        ]
+        self.pages = pages
+        self.index = 0
+        self.previous.disabled = True
+        self.next_page.disabled = len(pages) == 1
+
+    @discord.ui.select(placeholder="Filter by spec", row=1)
+    async def spec(self, interaction, select):
+        selected = interaction.data["values"][0]
+        if selected not in {option.value for option in self.spec.options}:
+            return
+        await interaction.response.defer()
+        self.pages = await asyncio.to_thread(class_pages, self.path, self.cls, selected)
+        self.index = 0
+        self.previous.disabled = True
+        self.next_page.disabled = len(self.pages) == 1
+        for option in self.spec.options:
+            option.default = option.value == selected
+        await interaction.edit_original_response(embed=self.pages[0], view=self)
+
+    async def move(self, interaction, step):
+        self.index = max(0, min(len(self.pages) - 1, self.index + step))
+        self.previous.disabled = self.index == 0
+        self.next_page.disabled = self.index == len(self.pages) - 1
+        await interaction.response.edit_message(embed=self.pages[self.index], view=self)
+
+    @discord.ui.button(label="Previous")
+    async def previous(self, interaction, button):
+        await self.move(interaction, -1)
+
+    @discord.ui.button(label="Next")
+    async def next_page(self, interaction, button):
+        await self.move(interaction, 1)
+
+
+class Supplies(discord.ui.View):
+    def __init__(self, path):
+        super().__init__(timeout=None)
+        self.path = path
+        self.classes.options = [
+            discord.SelectOption(
+                label=cls.title(), value=cls, emoji=markup(cls.title())
+            )
+            for cls in CLASSES
+        ]
+
+    @discord.ui.select(
+        custom_id="ogre:market:class:v1", placeholder="Raid consumables by class"
+    )
+    async def classes(self, interaction, select):
+        cls = interaction.data["values"][0]
+        if cls not in CLASSES or interaction.guild_id != GUILD_ID:
+            return
+        await interaction.response.defer(ephemeral=True)
+        pages = await asyncio.to_thread(class_pages, self.path, cls)
+        await interaction.followup.send(
+            embed=pages[0], view=Pages(pages, self.path, cls), ephemeral=True
+        )
+
+
+def brief(path, now):
+    card = discord.Embed(title="Ogre AH Summary", colour=0xE9B95C)
+    card.set_thumbnail(url=THUMB)
+    state = store.state(path)
+    if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
+        card.description = "Waiting for fresh auction and commodity snapshots."
+        return card
+    end = min(v[1] for v in state.values())
+    card.description = f"Last updated: <t:{end}:R>"
+    groups = {
+        "🛒 Potential buys": [],
+        "📈 Big moves": [],
+        "⚔️ Raid consumables": [],
+        "🛡️ BoE watch": [],
+    }
+    changes = {}
+    with store.db(path) as c:
+        c.execute("begin")
+        start = (
+            c.execute(
+                "select min(t) from samples where t>=?", (end - store.DAY - 300,)
+            ).fetchone()[0]
+            or end
+        )
+        for item in set(WATCH).union(*BASKETS.values()):
+            rows = c.execute(
+                """select t,min(p),sum(q) from history where item=? and t>=? group by t order by t""",
+                (item, now - 7 * store.DAY),
+            ).fetchall()
+            if not rows:
+                continue
+            t, p, q = rows[-1]
+            if not p or not q or now - t > store.MAX_INTERVAL:
+                continue
+            old = next(
+                (
+                    price
+                    for stamp, price, _ in rows
+                    if start <= stamp < start + 1800 and stamp < t and price
+                ),
+                None,
+            )
+            if old and end - start >= 3000:
+                changes[item] = p / old - 1
+            if item not in WATCH:
+                continue
+            line = f"{link(item)}  **{compact(p)}**"
+            if item in changes:
+                line += f"  {direction(changes[item])}"
+            if item in ITEMS:
+                score = abs(changes.get(item, 0))
+                groups["⚔️ Raid consumables"].append(
+                    (score, -FEATURED.index(item) if item in FEATURED else -100, line)
+                )
+            prior = [v for _, v, _ in rows[:-1] if v]
+            baseline = median(prior) if len(prior) >= 12 else None
+            delta = (p - baseline) / baseline if baseline else None
+            if item in BOES:
+                returned = any(r[2] == 0 for r in rows[:-1] if r[0] >= now - 43200)
+                new = (
+                    rows[0][0] >= now - 43200
+                    and c.execute(
+                        "select 1 from samples where f='items' and t<? limit 1",
+                        (rows[0][0],),
+                    ).fetchone()
+                )
+                note = (
+                    " · Back in stock" if returned else " · Newly seen" if new else ""
+                )
+                groups["🛡️ BoE watch"].append((bool(note), abs(delta or 0), line + note))
+            elif delta is not None and abs(delta) >= 0.10:
+                depth = (
+                    c.execute(
+                        "select sum(q) from live where item=? and p<=?",
+                        (item, p * 1.05),
+                    ).fetchone()[0]
+                    or 0
+                )
+                buy = delta < 0 and depth >= 5
+                signal = f"{link(item)}  **{compact(p)}** · {delta:+.0%} vs median"
+                if buy:
+                    signal += f" · {depth:,} near low"
+                groups["🛒 Potential buys" if buy else "📈 Big moves"].append(
+                    (abs(delta), 0, signal)
+                )
+    hours = round((end - start) / 3600)
+    if hours:
+        labels = []
+        for name, ids in BASKETS.items():
+            moves = [changes[i] for i in ids if i in changes]
+            if len(moves) >= 3:
+                labels.append(f"{name}  **{direction(median(moves))}**")
+        if labels:
+            card.add_field(
+                name=f"📊 Profession trends · {hours}h",
+                value="\n".join(labels),
+                inline=False,
+            )
+    for name in (
+        "⚔️ Raid consumables",
+        "🛡️ BoE watch",
+        "🛒 Potential buys",
+        "📈 Big moves",
+    ):
+        lines = groups[name]
+        if lines:
+            card.add_field(
+                name=name,
+                value="\n".join(
+                    row[-1]
+                    for row in sorted(lines, reverse=True)[: 5 if "Raid" in name else 3]
+                ),
+                inline=False,
+            )
+    if not card.fields:
+        card.description += "\nWaiting for watchlist prices."
+    if hours:
+        card.set_footer(
+            text=f"Arrows show {hours}h changes · Professions use median item moves · Deals use up to 7 days"
+        )
+    return card
 
 
 def query_text(raw):
@@ -245,102 +569,6 @@ def query_text(raw):
     ):
         return "", False
     return term, bool(prefix)
-
-
-def brief(path, now):
-    card = discord.Embed(title="Hyped Auction House", colour=0xE9B95C)
-    state = store.state(path)
-    if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
-        card.description = (
-            "Waiting for fresh auction and commodity snapshots. No buying signals."
-        )
-        return card
-    card.description = (
-        f"EU PvP Horde · Updated <t:{min(v[1] for v in state.values())}:R>"
-    )
-    groups = {
-        "Potential buys": [],
-        "Big moves": [],
-        "BoE watch": [],
-        "Raid supplies": [],
-    }
-    with store.db(path) as c:
-        for item, name in WATCH.items():
-            rows = c.execute(
-                """select t,min(p),sum(q) from history where item=? and t>=? group by t order by t""",
-                (item, now - 7 * store.DAY),
-            ).fetchall()
-            if not rows:
-                continue
-            t, p, q = rows[-1]
-            if not p or not q or now - t > store.MAX_INTERVAL:
-                continue
-            history = [price for stamp, price, _ in rows[:-1] if price]
-            baseline = median(history) if len(history) >= 12 else None
-            delta = (p - baseline) / baseline if baseline else None
-            line = f"**{name}** · {money(p)} · {q:,} listed"
-            if delta is not None:
-                line += f" · {delta:+.0%}"
-            score = abs(delta or 0)
-            if item in BOES:
-                recent = [r for r in rows if r[0] >= now - 12 * 3600]
-                returned = any(r[2] == 0 for r in recent[:-1])
-                new = (
-                    rows[0][0] >= now - 12 * 3600
-                    and c.execute(
-                        "select 1 from samples where f='items' and t<? limit 1",
-                        (rows[0][0],),
-                    ).fetchone()
-                    is not None
-                )
-                if returned or new or score >= 0.15:
-                    note = (
-                        " · back in stock"
-                        if returned
-                        else " · newly seen"
-                        if new
-                        else ""
-                    )
-                    groups["BoE watch"].append(
-                        (score + int(returned or new), line + note)
-                    )
-            elif delta is not None and delta <= -0.10:
-                depth = (
-                    c.execute(
-                        "select sum(q) from live where item=? and p<=?",
-                        (item, p * 1.05),
-                    ).fetchone()[0]
-                    or 0
-                )
-                if depth >= 5:
-                    groups["Potential buys"].append(
-                        (
-                            score,
-                            line
-                            + f"\n{depth:,} units within 5% of the lowest price. Consider restocking.",
-                        )
-                    )
-                else:
-                    groups["Big moves"].append(
-                        (score, line + " · thin supply at this price")
-                    )
-            elif score >= 0.10:
-                groups["Big moves"].append((score, line + " · above typical price"))
-            else:
-                groups["Raid supplies"].append((score, line))
-    for name, lines in groups.items():
-        if lines:
-            card.add_field(
-                name=name,
-                value="\n".join(line for _, line in sorted(lines, reverse=True)[:3]),
-                inline=False,
-            )
-    if not card.fields:
-        card.description += "\nNo fresh watchlist prices available."
-    card.set_footer(
-        text="Changes compare the latest buyout with the median of up to 7 days of previous snapshots. At least 12 priced observations required."
-    )
-    return card
 
 
 def slot(now):
@@ -645,7 +873,9 @@ class Market(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         card = await asyncio.to_thread(brief, self.path, time.time())
-        await interaction.followup.send(embed=card, ephemeral=True)
+        await interaction.followup.send(
+            embed=card, view=Supplies(self.path), ephemeral=True
+        )
         if card.fields:
             self.previewed = True
 
@@ -691,7 +921,9 @@ class Market(commands.Cog):
                 return
             if await asyncio.to_thread(store.claim, self.path, key):
                 await channel.send(
-                    embed=card, allowed_mentions=discord.AllowedMentions.none()
+                    embed=card,
+                    view=Supplies(self.path),
+                    allowed_mentions=discord.AllowedMentions.none(),
                 )
         except (discord.HTTPException, sqlite3.Error, OSError):
             logging.getLogger(__name__).exception("Auction report unavailable")
@@ -770,3 +1002,4 @@ async def setup(bot):
         cog = Market(bot)
         cog.room = room
         await bot.add_cog(cog)
+        bot.add_view(Supplies(path))
