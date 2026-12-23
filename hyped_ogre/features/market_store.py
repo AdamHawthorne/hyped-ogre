@@ -74,6 +74,7 @@ def maintain(path, house):
         create index if not exists quotes on live(item,p);
         create table if not exists history(item int,t int,f text,p real,q int,added int,removed int,primary key(item,t,f)) without rowid;
         create index if not exists expiry on history(t);
+        create table if not exists price_requests(t integer,item integer,n integer,primary key(t,item)) without rowid;
         create table if not exists report_settings(k text primary key,v);
         create table if not exists price_channel(slot integer primary key,channel integer);
         create table if not exists names(item integer primary key,name text,updated int);
@@ -90,6 +91,9 @@ def maintain(path, house):
         c.execute("delete from flows where t<=?", (cutoff,))
         c.execute("delete from samples where t<=?", (cutoff,))
         c.execute("delete from history where t<=?", (cutoff,))
+        c.execute(
+            "delete from price_requests where t<=?", (int(time.time()) - 7 * DAY,)
+        )
         c.execute("delete from names where updated<=?", (cutoff,))
         c.execute(
             "delete from live where f in(select f from feed where stamp<=?)", (cutoff,)
@@ -467,3 +471,24 @@ def claim(path, key):
             ).rowcount
             == 1
         )
+
+
+def record_request(path, item):
+    with db(path) as c:
+        c.execute(
+            "insert into price_requests values(?,?,1) on conflict(t,item) do update set n=n+1",
+            (int(time.time()), item),
+        )
+
+
+def most_requested(c, now):
+    return c.execute(
+        """
+        select r.item, sum(r.n) as total, names.name,
+            (select min(p) from live where live.item=r.item)
+        from price_requests r left join names using(item)
+        where r.t>? and r.t<=?
+        group by r.item order by total desc,max(r.t) desc,r.item limit 5
+        """,
+        (now - 7 * DAY, now),
+    ).fetchall()
