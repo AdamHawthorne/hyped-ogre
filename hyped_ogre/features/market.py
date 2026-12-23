@@ -21,6 +21,7 @@ from .classrooms.config import GUILD_ID
 BASE = "https://eu.api.blizzard.com/data/wow"
 GUILD = discord.Object(id=GUILD_ID)
 FEEDS = {"items": "", "commodities": "/commodities"}
+HOUSE = 113
 POLL = 300
 
 
@@ -42,7 +43,7 @@ def freshness(state):
             lines.append(f"Missing {f} feed")
             continue
         _, t, _, _ = state[f]
-        warning = "STALE · " if time.time() - t > 5400 else ""
+        warning = "STALE · " if time.time() - t > store.MAX_INTERVAL else ""
         lines.append(
             f"{warning}{f.title()} · <t:{t}:F> (<t:{t}:R>) · {time.strftime('%H:%M:%S UTC', time.gmtime(t))}"
         )
@@ -114,7 +115,7 @@ def report(path, item, qty, days):
     if not points:
         return {"content": f"No observations for #{item} in this period.\n{status}"}
     first, last = points[0], points[-1]
-    volume = "Awaiting second snapshot"
+    volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
         volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
     embed = discord.Embed(
@@ -133,7 +134,7 @@ def report(path, item, qty, days):
     )
     embed.add_field(name="Observed volume", value=volume, inline=False)
     embed.set_footer(
-        text="Outgoing includes cancellations and expiries. Sales unconfirmed. Cost assumes divisible stacks."
+        text="Gaps over 90 min excluded. Outgoing includes cancellations and expiries. Sales unconfirmed. Cost assumes divisible stacks."
     )
     embed.set_image(url="attachment://market.png")
     return {
@@ -153,7 +154,7 @@ class Market(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
-        self.house = int(os.environ["FOREVER_PVP_HORDE_HOUSE"])
+        self.house = HOUSE
         self.error = "Starting"
         self.retry = 0
         self.failures = 0
@@ -302,7 +303,13 @@ class Market(commands.Cog):
             f"EU PvP Horde #{self.house} · poll {POLL}s · {self.error}",
             freshness(state),
         ]
+        stats = await asyncio.to_thread(store.cadence, self.path)
         for f, (_, t, k, prev) in state.items():
+            count, typical, gaps = stats.get(f, (0, None, 0))
+            median_text = f"{typical / 60:.1f} min" if typical else "pending"
+            lines.append(
+                f"{f} · {count} snapshots in 24h · median {median_text} · {gaps} gaps over 90 min"
+            )
             lines.append(
                 f"{f} checked <t:{k}:R> · last interval {str(t - prev) + 's' if prev else 'pending'}"
             )
@@ -315,9 +322,7 @@ class Market(commands.Cog):
 
 
 async def setup(bot):
-    if os.getenv("FOREVER_PVP_HORDE_HOUSE", "").isdigit():
+    if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
-        await asyncio.to_thread(
-            store.maintain, path, int(os.environ["FOREVER_PVP_HORDE_HOUSE"])
-        )
+        await asyncio.to_thread(store.maintain, path, HOUSE)
         await bot.add_cog(Market(bot))

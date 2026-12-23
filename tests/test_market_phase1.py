@@ -118,3 +118,24 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             state["items"][0],
         )
         self.assertEqual(s.state(self.path)["items"][1], self.t)
+
+    def test_cadence_excludes_repeats_and_long_gap_volume(self):
+        self.t -= 7200
+        self.add([listing()])
+        self.add([listing()], 3600)
+        self.add([listing()], 3600)
+        s.checked(self.path, "items")
+        self.add([listing()], 7202)
+        self.add([], 14000)
+        self.add([listing()], f="commodities")
+        self.assertEqual(
+            s.cadence(self.path), {"items": (4, 3602, 1), "commodities": (1, None, 0)}
+        )
+        self.assertEqual(s.quote(self.path, 123, 1, 1)[1][-1][3:], (None, None))
+
+    async def test_wrong_house_does_not_start(self):
+        bot = MagicMock()
+        with patch.dict("os.environ", FOREVER_PVP_HORDE_HOUSE="114"):
+            await market.setup(bot)
+        bot.add_cog.assert_not_called()
+        self.assertEqual(market.HOUSE, 113)

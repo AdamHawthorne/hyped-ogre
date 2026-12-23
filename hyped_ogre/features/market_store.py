@@ -1,5 +1,6 @@
 """EU Forever PvP Horde. Each feed advances independently, atomically."""
 
+import itertools
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -8,6 +9,7 @@ from email.utils import parsedate_to_datetime
 import ijson
 
 DAY = 86400
+MAX_INTERVAL = 5400
 
 
 @contextmanager
@@ -24,6 +26,7 @@ def maintain(path, house):
     with db(path) as c:
         c.executescript("""
         create table if not exists identity(h integer primary key);
+        create table if not exists samples(f text,t int,primary key(f,t)) without rowid;
         create table if not exists feed(f text primary key, modified text, stamp int, checked int, previous int);
         create table if not exists live(f text,id integer,item integer,q integer,p real,primary key(f,id)) without rowid;
         create index if not exists quotes on live(item,p);
@@ -35,6 +38,7 @@ def maintain(path, house):
             raise ValueError("House changed")
         c.execute("insert or ignore into identity values(?)", (house,))
         cutoff = int(time.time()) - 30 * DAY + 600
+        c.execute("delete from samples where t<=?", (cutoff,))
         c.execute("delete from history where t<=?", (cutoff,))
         c.execute("delete from names where updated<=?", (cutoff,))
         c.execute(
@@ -115,7 +119,9 @@ def ingest(path, house, f, modified, file):
                 yield positive(a["id"]), positive(a["item"]["id"]), q, p
 
         c.executemany("insert into fresh values(?,?,?,?)", rows())
-        # Null volume for first observation. Matched IDs track partial fills.
+        # Comparing across missed hours misrepresents turnover.
+        comparable = bool(old and stamp - old[0] <= MAX_INTERVAL)
+        c.execute("insert into samples values(?,?)", (f, stamp))
         c.execute(
             """
         insert into history
@@ -128,7 +134,7 @@ def ingest(path, house, f, modified, file):
           from live o left join fresh n on n.id=o.id and n.item=o.item where o.f=?
         ) group by item
         """,
-            (stamp, f, bool(old), bool(old), f, f),
+            (stamp, f, comparable, comparable, f, f),
         )
         c.execute("delete from live where f=?", (f,))
         c.execute("insert into live select ?,* from fresh", (f,))
@@ -201,3 +207,26 @@ def quote(path, item, qty, days):
                 )
             points.append((t, low, sum(n for _, n in feeds.values()), inc, out))
         return (title and title[0]) or f"Item {item}", points, qty - left, round(cost)
+
+
+def cadence(path):
+    """Summarise unique upstream timestamps, never poll or HTTP 304 times."""
+    from statistics import median
+
+    result = {}
+    with db(path) as c:
+        for (feed,) in c.execute("select f from feed"):
+            times = [
+                row[0]
+                for row in c.execute(
+                    "select t from samples where f=? and t>=? order by t",
+                    (feed, int(time.time()) - DAY),
+                )
+            ]
+            intervals = [b - a for a, b in itertools.pairwise(times)]
+            result[feed] = (
+                len(times),
+                median(intervals) if intervals else None,
+                sum(g > MAX_INTERVAL for g in intervals),
+            )
+    return result
