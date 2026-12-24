@@ -109,8 +109,8 @@ def chart(points, days):
         label(192, 124, "No buyouts observed")
     hours = hourly_volume(points)
     peak = max((max(pair) for pair in hours.values()), default=0)
-    label(20, 253, "New listings (units)", blue)
-    label(238, 253, "Removed (units)", pink)
+    label(20, 253, "In · New listings (units)", blue)
+    label(280, 253, "Out · Removed units", pink)
     value = f"{peak:,}" if hours else "pending"
     label(1050, 253, f"Peak hourly volume {value}", anchor="rt")
     for n in sorted({0, peak // 2, peak}):
@@ -172,7 +172,7 @@ def report(path, item, qty, days):
     first, last = points[0], points[-1]
     volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
-        volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
+        volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out (Cancelled, expired, purchased)"
     sold = sum(parts[0] for parts in flows.values())
     if sold:
         volume += f" · Est. sales **{sold:,}**"
@@ -1268,6 +1268,8 @@ class Market(commands.Cog):
 
     @tasks.loop(seconds=POLL)
     async def poll(self):
+        # Bound the entire backfill, including slow feeds, before the next poll.
+        index_until = time.monotonic() + POLL - 30
         stage = "storage"
         try:
             await asyncio.to_thread(store.maintain, self.path, self.house)
@@ -1289,9 +1291,9 @@ class Market(commands.Cog):
                     await self.get_feed(session, stage, suffix, state)
                 stage = "item names"
                 await asyncio.to_thread(store.seed_names, self.path, BASKET_NAMES)
-                deadline = time.monotonic() + 45
+                deadline = min(index_until, time.monotonic() + 120)
                 for (item,) in await asyncio.to_thread(store.missing, self.path):
-                    if time.monotonic() > deadline:
+                    if time.monotonic() >= deadline:
                         break
                     async with session.get(
                         f"{BASE}/item/{item}",
@@ -1316,7 +1318,7 @@ class Market(commands.Cog):
                         )
                     await asyncio.sleep(0.25)
             for (item,) in await asyncio.to_thread(store.fallback_ids, self.path):
-                if time.monotonic() < self.next_wowhead:
+                if not self.next_wowhead <= time.monotonic() < index_until:
                     break
                 await self.wowhead_lookup(item)
                 await asyncio.sleep(2)

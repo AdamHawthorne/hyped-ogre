@@ -310,7 +310,9 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([listing()])
         self.add([], 3600)
         card = market.report(self.path, 123, 1, 1)["embed"]
-        self.assertIn("10 out", card.fields[-1].value)
+        self.assertEqual(
+            card.fields[-1].value, "+0 in · 10 out (Cancelled, expired, purchased)"
+        )
         for word in (
             "Est. sales",
             "Unknown",
@@ -1416,3 +1418,33 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         for i in ids:
             self.assertIn(f"item={i}) · 45c", body)
         self.assertNotIn("→", body)
+
+    def test_index_queue_priority_and_daily_cooldown(self):
+        now = int(time.time())
+        ids = range(50000, 50310)
+        self.add([listing(i) | {"item": {"id": i}} for i in ids])
+        s.save_name(self.path, 50000, "Already indexed")
+        for i in range(50001, 50006):
+            s.save_name(self.path, i, None)
+        with s.db(self.path) as c:
+            c.execute("insert into price_requests values(?,?,1)", (now, 50309))
+            c.execute("update names set updated=? where item=50005", (now - s.DAY - 1,))
+        queue = s.missing(self.path)
+        self.assertEqual(len(queue), 300)
+        self.assertEqual(queue[0], (50309,))
+        self.assertTrue(all(item >= 50006 for (item,) in queue))
+        for i in range(50006, 50050):
+            s.save_name(self.path, i, None)
+        self.assertEqual(len(s.fallback_ids(self.path)), 32)
+        self.assertIn((50005,), s.missing(self.path))
+        self.assertNotIn((50001,), s.missing(self.path))
+
+    def test_chart_revision_refreshes_once(self):
+        self.add([listing()])
+        s.track_reply(self.path, 999, 123)
+        with s.db(self.path) as c:
+            c.execute("update price_replies set revision=substr(revision,4)")
+        [(message, _, _, revision)] = s.due_replies(self.path, True)
+        self.assertEqual(message, 999)
+        s.finish_reply(self.path, message, revision)
+        self.assertEqual(s.due_replies(self.path, True), [])
