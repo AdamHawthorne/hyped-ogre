@@ -23,6 +23,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.emojis import markup
+from . import market_lab
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
@@ -1130,6 +1131,7 @@ class Market(commands.Cog):
                     f,
                     r.headers["Last-Modified"],
                     tmp,
+                    research=set(WATCH).union(*BASKETS.values()),
                 )
 
     @tasks.loop(seconds=POLL)
@@ -1616,6 +1618,26 @@ class Market(commands.Cog):
             for i, name in await asyncio.to_thread(store.lookup, self.path, current)
         ]
 
+    def research_status(self, verbose=False, item_id=None):
+        with store.db(self.path) as c:
+            c.execute("begin")
+            if item_id is not None:
+                return market_lab.inspect_item(c, item_id, compact)
+            return market_lab.summary(c, verbose)
+
+    @market.command(
+        name="lab", description="Private forecasts and simulated trading performance"
+    )
+    @app_commands.checks.has_permissions(administrator=True)
+    async def lab(
+        self,
+        interaction: discord.Interaction,
+        item_id: app_commands.Range[int, 1, 2147483647] | None = None,
+    ):
+        await interaction.response.defer(ephemeral=True)
+        body = await asyncio.to_thread(self.research_status, True, item_id)
+        await interaction.followup.send(body, ephemeral=True)
+
     @market.command(name="status", description="Collector freshness, cadence and disk")
     @app_commands.checks.has_permissions(administrator=True)
     async def status(self, interaction: discord.Interaction):
@@ -1647,6 +1669,7 @@ class Market(commands.Cog):
             lines.append(f"{feed} time left · {known:,}/{total:,} listings")
         if self.retry > time.time():
             lines.append(f"Retry <t:{int(self.retry)}:R>")
+        lines.append(await asyncio.to_thread(self.research_status))
         days, observations, size = await asyncio.to_thread(
             store.archive_status, self.path
         )

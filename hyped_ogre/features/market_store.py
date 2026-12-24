@@ -13,6 +13,8 @@ from statistics import median
 
 import ijson
 
+from . import market_lab
+
 # Known guild staples for cold starts and missing Blizzard item records.
 STAPLES = {
     1168: "Skullflame Shield",
@@ -315,6 +317,7 @@ def maintain(path, house, *, schema_only=False):
         if c.execute("select h from identity").fetchone() not in (None, (house,)):
             raise ValueError("House changed")
         c.execute("insert or ignore into identity values(?)", (house,))
+        c.executescript(market_lab.SCHEMA)
         if schema_only:
             return
         now = int(time.time())
@@ -361,7 +364,7 @@ def positive(x):
     return x
 
 
-def ingest(path, house, f, modified, file):
+def ingest(path, house, f, modified, file, *, research=None):
     now = int(time.time())
     stamp = int(parsedate_to_datetime(modified).timestamp())
     if not now - detail_days() * DAY + 600 < stamp <= now + 300:
@@ -453,6 +456,8 @@ def ingest(path, house, f, modified, file):
         )
         if comparable:
             classify(c, f, stamp)
+        if research is not None:
+            market_lab.capture(c, f, stamp, comparable, research, now)
         # Only current IDs need individual timers. Retain compact per-feed
         # counts for historical coverage without archiving millions of rows.
         c.execute(
