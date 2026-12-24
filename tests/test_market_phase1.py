@@ -1254,10 +1254,10 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         ]
         timing = market.raid_market.timing
         self.assertEqual(timing([points[:4]], points[3][0]), "Timing pending")
-        self.assertEqual(timing([points[:24]], points[23][0]), "Low 04:00 · High 18:00")
+        self.assertEqual(timing([points[:24]], points[23][0]), "Low: 4am · High: 6pm")
         self.assertEqual(
             timing([points, [(t, p * 5000) for t, p in points]], points[-1][0]),
-            "Buy 04:00 · Sell 18:00",
+            "Buy: 4am · Sell: 6pm",
         )
         self.assertEqual(timing([points, points[-2:]], points[-1][0]), "Timing pending")
         self.assertEqual(
@@ -1267,7 +1267,12 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
     async def test_one_raid_page(self):
         now = self.t + 7200
         self.t = now - 12 * 3600
-        ids = sorted(set(market.COVERAGE).union(*market.raid_market.EXTRAS.values()))
+        ids = sorted(
+            set(market.COVERAGE).union(
+                *market.raid_market.categories(market.ESSENTIALS).values(),
+                {11737, 12640},
+            )
+        )
         for h in range(13):
             self.add(
                 [
@@ -1292,20 +1297,29 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len((header + body).encode("utf-16-le")) // 2, 3900)
         for label in (
             "Flasks",
-            "Food",
             "Elixirs",
             "Weapon imbues",
             "Protection potions",
             "Combat potions",
             "Raid utility",
-            "Arcanum supplies",
             "Enchant materials",
-            "BiS & pre-raid BoEs",
         ):
             self.assertIn("### " + label + " · ", body)
         self.assertIn("### <:telescope:123> Watchlist", body)
         self.assertEqual(body.count("100 checks"), 10)
-        self.assertIn("### <:MoveTo:456> Big movers", body)
+        for old in (
+            "Big movers",
+            "### Food",
+            "Arcanum supplies",
+            "BiS & pre-raid BoEs",
+            "Buy/sell based",
+        ):
+            self.assertNotIn(old, header + body)
+        self.assertIn("Low: ", body)
+        self.assertIn("High: ", body)
+        for line in body.splitlines():
+            if "forever/item=" in line:
+                self.assertIn("↗ 23.5%", line)
         self.assertIn("-# 1. [", body)
         self.assertNotIn("Profession trends", body)
         self.assertTrue(body.endswith(f"Last updated: <t:{now}:R>"))
@@ -1357,3 +1371,28 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(sent["silent"])
             self.assertNotIn("embed", sent)
             self.assertIsInstance(sent["view"], market.discord.ui.LayoutView)
+
+    def test_raid_times_and_reference(self):
+        clock = market.raid_market.clock
+        self.assertEqual(
+            [clock(h) for h in [0, 2, 12, 15]], ["12am", "2am", "12pm", "3pm"]
+        )
+        self.assertEqual(clock(14, 5), "2:05pm")
+        self.add([listing(1, p=100)], 0)
+        self.add([listing(1, p=70)], 7200)
+        with s.db(self.path) as c:
+            self.assertEqual(market.raid_trend(c, 123, 70), "")
+        self.t -= 3600
+        self.add([listing(1, p=200)], 0, "commodities")
+        self.add([listing(1, p=50)], 10800, "commodities")
+        with s.db(self.path) as c:
+            self.assertEqual(market.raid_trend(c, 123, 50), " ↘ 75.0%")
+
+    def test_extra_raid_choices(self):
+        ids = (13513, 250338, 12404, 250955, 250954, 18641)
+        self.add([listing(i, p=45) | {"item": {"id": i}} for i in ids], 7200)
+        self.add([], 7200, "commodities")
+        _, body = market.raid_brief(self.path, self.t + 7200)
+        for i in ids:
+            self.assertIn(f"item={i}) · 45c", body)
+        self.assertNotIn("→", body)

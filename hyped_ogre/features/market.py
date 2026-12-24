@@ -817,13 +817,29 @@ def watch_range(c, item, now, *, separator=" · "):
     return f"Low {compact(low)} at <t:{low_at}:t>{separator}High {compact(high)} at <t:{high_at}:t>"
 
 
-def watch_lines(c, now):
+def raid_trend(c, item, price):
+    # Match the feed with the cheapest live listing. Skip missing or stale
+    # reference points instead of treating them as an unchanged price.
+    row = c.execute(
+        """select h.p from feed f join history h on h.f=f.f
+        where h.item=? and h.p>0 and h.q>0
+        and exists(select 1 from live l where l.f=f.f and l.item=h.item and l.p=?)
+        and h.t between f.stamp-11700 and f.stamp-9900
+        order by abs(h.t-(f.stamp-10800)), h.t desc limit 1""",
+        (item, price),
+    ).fetchone()
+    return f" {direction(price / row[0] - 1)}" if row else ""
+
+
+def watch_lines(c, now, *, raid=False):
     entries = []
     for rank, (item, count, name, price) in enumerate(store.most_requested(c, now), 1):
         label = discord.utils.escape_markdown(
             (name or BASKET_NAMES.get(item) or f"Item {item}")[:48]
         )
         cost = f" · {compact(price)}" if price else ""
+        if raid and price:
+            cost += raid_trend(c, item, price)
         entries.append(
             f"{rank}. [{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}\n   "
             + watch_range(c, item, now)
@@ -969,20 +985,21 @@ def brief(path, now, icons=None) -> discord.Embed | None:
 def raid_brief(path, now, icons=None):
     """One raid board. Reserve the entire Watchlist before allocating rows."""
     icons = icons or {}
-    categories = {**ESSENTIALS, **raid_market.EXTRAS}
-    coverage = {i: {key for key in GUIDES if i in guide_items(key)} for i in COVERAGE}
+    categories = raid_market.categories(ESSENTIALS)
     ids = set().union(*categories.values())
+    guides = {key: guide_items(key) for key in GUIDES}
+    coverage = {i: {key for key, items in guides.items() if i in items} for i in ids}
     with store.db(path) as c:
         c.execute("begin")
         stamps = dict(c.execute("select f,stamp from feed"))
         if any(f not in stamps or now - stamps[f] > store.MAX_INTERVAL for f in FEEDS):
             return None
         end = min(stamps[f] for f in FEEDS)
-        requests = watch_lines(c, now)
+        requests = watch_lines(c, now, raid=True)
         sales = popularity(c, now, ids)
         prices = {}
         history = {}
-        movers = []
+        trends = {}
         for item in sorted(ids):
             p = c.execute(
                 "select min(p) from live where item=? and p>0 and q>0", (item,)
@@ -990,31 +1007,32 @@ def raid_brief(path, now, icons=None):
             if not p:
                 continue
             prices[item] = p
+            trends[item] = raid_trend(c, item, p)
             points = c.execute(
                 """select t,min(p) from history where item=? and t>? and t<=?
                 and p>0 and q>0 group by t order by t""",
                 (item, end - 7 * store.DAY, end),
             ).fetchall()
             history[item] = points
-            prior = [v for t, v in points if t < end]
-            if len(prior) >= 12:
-                delta = p / median(prior) - 1
-                if abs(delta) >= 0.10:
-                    movers.append((abs(delta), item, delta))
     if not prices and not requests:
         return None
     # Match the requested recipes board (Components V2). All TextDisplays
     # together share a single text limit. Keep whole rows and all ten checks.
-    heading = "## Ogre AH Trends and Checker\n-# UK time · 24h lows/highs · Buy/sell based on up to 7 days"
+    heading = "## Ogre AH Trends and Checker\n-# UK time · 24h lows/highs"
     footer = f"-# Last updated: <t:{end}:R>"
     watch = f"### {icons.get('telescope', '🔭')} Watchlist"
+
+    def local_time(match):
+        dt = datetime.fromtimestamp(int(match[1]), UK)
+        return raid_market.clock(dt.hour, dt.minute)
+
     watch_rows = []
     for entry in requests:
         first, _, last = entry.partition("\n")
         last = re.sub(
             r"<t:(\d+):t>",
-            lambda m: datetime.fromtimestamp(int(m[1]), UK).strftime("%H:%M"),
-            last.strip(),
+            local_time,
+            last.strip().replace("Low ", "Low: ").replace("High ", "High: "),
         )
         watch_rows.append(f"-# {first}\n-# {last}")
     tail = [
@@ -1032,10 +1050,7 @@ def raid_brief(path, now, icons=None):
             groups["Weapon imbues" if title == "Weapon buffs" else title] = ranked_ids
 
     def line(i, rank):
-        spec = raid_market.SPECS.get(i)
-        return f"-# {rank}. {link(i)} · {compact(prices[i])}" + (
-            f" · {spec}" if spec else ""
-        )
+        return f"-# {rank}. {link(i)} · {compact(prices[i])}{trends[i]}"
 
     # Reserve the longest timing label up front. Use UTF-16 units to
     # leave enough room for supplementary characters in names and emoji.
@@ -1043,11 +1058,10 @@ def raid_brief(path, now, icons=None):
         return len(s.encode("utf-16-le")) // 2 + 1
 
     budget = 3900 - size(heading) - sum(map(size, tail))
-    budget -= sum(size(f"### {k} · Buy 00:00 · Sell 00:00") for k in groups)
+    budget -= sum(size(f"### {k} · Buy: 12am · Sell: 12pm") for k in groups)
     chosen = {k: [] for k in groups}
 
-    def add_round(idx):
-        nonlocal budget
+    for idx in range(max(map(len, groups.values()), default=0)):
         for title, items in groups.items():
             if idx >= len(items):
                 continue
@@ -1057,20 +1071,6 @@ def raid_brief(path, now, icons=None):
                 chosen[title].append(item)
                 budget -= n
 
-    add_round(0)
-    if movers:
-        name = f"### {icons.get('moveto', markup('MoveTo'))} Big movers"
-        changes = []
-        for _, i, d in sorted(movers, reverse=True)[:3]:
-            change = f"-# {len(changes) + 1}. {link(i)} · {compact(prices[i])} · {d:+.0%} vs median"
-            need = size(change) + (0 if changes else size(name))
-            if need <= budget:
-                changes.append(change)
-                budget -= need
-        if changes:
-            tail = [name, *changes, *tail]
-    for idx in range(1, max(map(len, groups.values()), default=0)):
-        add_round(idx)
     lines = []
     for title, items in chosen.items():
         if items:
