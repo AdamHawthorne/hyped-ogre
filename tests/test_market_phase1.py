@@ -1130,12 +1130,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
 
     def test_archive_14_day_switch_preserves_30_day_chart(self):
         self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
-        for f in ("items", "commodities"):
-            self.add([listing(q=8, p=150)], 0, f)
-            self.add([listing(q=6, p=125)], 3600, f)
-            self.add([listing(q=6, p=200)], 10800, f)
-            self.add([], 14400, f)
-        self.add([listing(q=2, p=90)], 19 * s.DAY)
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
+            for f in ("items", "commodities"):
+                self.add([listing(q=8, p=150)], 0, f)
+                self.add([listing(q=6, p=125)], 3600, f)
+                self.add([listing(q=6, p=200)], 10800, f)
+                self.add([], 14400, f)
+            self.add([listing(q=2, p=90)], 19 * s.DAY)
         with s.db(self.path) as c:
             c.execute(
                 "insert or replace into flows values(?,?,?,?,?,?)",
@@ -1174,7 +1175,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
 
     def test_archive_damaged_block_prevents_deletion(self):
         self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
-        self.add([listing()])
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
+            self.add([listing()])
         with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
             s.maintain(self.path, 113)
         with s.db(self.path) as c:
@@ -1221,7 +1223,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
 
     def test_archive_failed_write_rolls_back(self):
         self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
-        self.add([listing()])
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
+            self.add([listing()])
         with (
             patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="14"),
             patch.object(s, "pack", side_effect=OSError("full")),

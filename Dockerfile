@@ -16,4 +16,7 @@ RUN useradd --create-home --uid 1000 diceman \
 
 USER diceman
 
+# Archive verified UTC days before pruning raw market history.
+ENV OGRE_MARKET_DETAIL_DAYS=14
+
 CMD ["python", "rollogre.py"]
