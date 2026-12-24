@@ -137,6 +137,42 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             await picker.choose(it)
             fetch.assert_not_called()
 
+    def test_removed_awards_keep_underlying_statistics(self):
+        self.snapshot.rows["Big Snore"].update({
+            "Health potions consumed": 1234, "Deaths from drowning": 56,
+            "Flight paths taken": 42, "Number of times hearthed": 25})
+        awards = "\n".join(page.description for page in v.awards_pages(self.snapshot))
+        card = v.personal(self.snapshot, "Big Snore").description
+        for text in ("Always Prepared", "Swimming Lessons", "health potions used", "drownings"):
+            self.assertNotIn(text, awards)
+            self.assertNotIn(text, card)
+        self.assertIn("The Wayfarer", awards)
+        self.assertIn("Home Sweet Home", awards)
+        full = v.breakdown(self.snapshot, "Big Snore", 0).description
+        self.assertIn("Health potions consumed", full)
+        self.assertIn("Deaths from drowning", full)
+        self.assertIn("1,234", full)
+        self.assertIn("56", full)
+
+    def test_preview_raid_records_separate_from_lifetime_and_restart_safe(self):
+        from hyped_ogre.features.characters import wrapped_raids as raids
+        self.store.save(self.snapshot, daily=True)
+        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5}}
+        self.store.bind(1, 2, self.snapshot.stamp, raid_rows=rows)
+        self.store.bind(3, 2, self.snapshot.stamp)
+        rebooted = v.Store(self.store.path)
+        enriched = rebooted.preview(1, 2)
+        self.assertEqual(enriched.raid_rows, rows)
+        self.assertEqual(rebooted.preview(3, 2), self.snapshot)
+        self.assertNotIn(raids.KILLS, enriched.rows["Big Snore"])
+        self.assertEqual(enriched.ranking(raids.KILLS), [("Big Snore", 5)])
+        awards = "\n".join(page.description for page in v.awards_pages(enriched))
+        for title in ("Raid Veteran", "Iron Gamer", "Progression Gamer"):
+            self.assertIn(title, awards)
+        self.assertIn("logged boss hours (2026)", v.personal(enriched, "Big Snore").description)
+        self.assertIn("Warcraft Logs: public Hyped raid reports in 2026", v.breakdown(enriched, "Big Snore", 0).description)
+        self.assertNotIn(raids.KILLS, w.export_csv(self.snapshot).fp.getvalue().decode())
+
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
             obj = MagicMock(name=name)
@@ -249,7 +285,6 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                  "pepemeltdown": "<:pepeMeltdown:12>"}
         self.assertEqual(v.category_icon(icons, "Deaths from fire and lava"), "<:flame:10> ")
         self.assertEqual(v.category_icon(icons, "Times camped"), "<:check:11> ")
-        self.assertEqual(v.category_icon(icons, "Deaths from drowning"), "<:pepeMeltdown:12> ")
         self.assertEqual(v.category_icon({}, "Deaths from fire and lava"), "🔥 ")
 
     def test_snapshot_restart_daily_and_expiry(self):
@@ -300,12 +335,15 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             it = self.interaction()
             with patch.dict(os.environ, {"OWNER_ID": "34"}), \
                     patch.object(v, "private_channel", return_value=True), \
-                    patch.object(cog, "current", AsyncMock(return_value=self.snapshot)) as scan:
+                    patch.object(cog, "current", AsyncMock(return_value=self.snapshot)) as scan, \
+                    patch.object(w.wrapped_raids, "collect", AsyncMock(return_value=({}, "No reports."))) as collect:
                 await cmd.callback(cog, it)
                 scan.assert_not_called()
+                collect.assert_not_called()
                 it.channel.send.assert_not_called()
                 it.user.id = 34
                 await cmd.callback(cog, it)
+                collect.assert_awaited_once_with(self.snapshot.rows)
                 it.channel.send.assert_awaited_once()
                 sent = it.channel.send.await_args.kwargs
                 self.assertEqual(sent["embed"].title, "Hyped Awards")

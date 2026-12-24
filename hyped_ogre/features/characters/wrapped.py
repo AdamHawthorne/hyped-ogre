@@ -1,7 +1,7 @@
 """Private Hyped Wrapped previews. Only Blizzard character lifetime counters."""
 import asyncio
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import io
 import logging
 import math
@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from ..classrooms.config import GUILD_ID
-from . import armory, guild_craft_sync as census, wrapped_v2 as v2
+from . import armory, guild_craft_sync as census, wrapped_v2 as v2, wrapped_raids
 
 # English labels from the Forever Statistics tab. Do not infer absent values.
 METRICS = (
@@ -96,9 +96,14 @@ class Snapshot:
     stamp: int
     warning: str = ""
     members: dict = field(default_factory=dict)
+    raid_rows: dict = field(default_factory=dict)
+
+    def records(self, name):
+        return {**self.rows.get(name, {}), **self.raid_rows.get(name, {})}
 
     def ranking(self, metric):
-        return sorted(((name, row[metric]) for name, row in self.rows.items()
+        return sorted(((name, row[metric]) for name, row in
+                       ((name, self.records(name)) for name in self.rows)
                        if metric in row), key=lambda pair: (-pair[1], pair[0].casefold()))
 
 
@@ -286,6 +291,10 @@ class Wrapped(commands.Cog):
             if snapshot.warning:
                 raise Unavailable(snapshot.warning + " Retry before publishing awards.")
             await asyncio.to_thread(self.store.save, snapshot)
+            # Collect raid participation only for the owner preview, never
+            # change the cached Blizzard scan or the weekly snapshot baseline.
+            raid_rows, raid_status = await wrapped_raids.collect(snapshot.rows)
+            snapshot = replace(snapshot, raid_rows=raid_rows)
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             pages = v2.awards_pages(snapshot, guild=interaction.guild)
@@ -293,7 +302,7 @@ class Wrapped(commands.Cog):
                 embed=pages[0], view=v2.Panel(self, count=len(pages)),
                 allowed_mentions=discord.AllowedMentions.none())
             try:
-                await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id, snapshot.stamp)
+                await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id, snapshot.stamp, raid_rows=snapshot.raid_rows)
             except (OSError, v2.sqlite3.Error):
                 await message.delete()
                 raise
@@ -302,7 +311,7 @@ class Wrapped(commands.Cog):
             await interaction.edit_original_response(content=(
                 str(exc) if isinstance(exc, Unavailable) else "Could not publish the private preview."))
             return
-        await interaction.edit_original_response(content="Wrapped 2026 preview posted here.")
+        await interaction.edit_original_response(content=f"Wrapped 2026 preview posted here. {raid_status}")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
