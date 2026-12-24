@@ -31,7 +31,6 @@ POSITIVE = (
     ("Loot Goblin", "Epic items looted", "epics looted"),
     ("Master Angler", "Fish caught", "fish caught"),
     ("Duel Master", "Duels won", "duels won"),
-    ("Always Prepared", "Health potions consumed", "health potions used"),
 )
 FUNNY = (
     ("The Critter Butcher", "Critters killed", "critters killed"),
@@ -43,7 +42,6 @@ FUNNY = (
     ("Druid's Favourite", "Rebirthed by druids", "rebirths"),
     ("Professional Passenger", "Summons accepted", "summons accepted"),
     ("Professional Camper", "Times camped", "times camped"),
-    ("Swimming Lessons", "Deaths from drowning", "drownings"),
     ("Playing with Fire", "Deaths from fire and lava", "fire/lava deaths"),
     ("Healthstone Enthusiast", "Healthstones used", "healthstones used"),
 )
@@ -138,7 +136,6 @@ AWARD_ICONS = {
     "Epic items looted": ("epic", "loot", "ogrecoin"),
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
-    "Health potions consumed": ("healthpotion", "potion", "Healer"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
     "Beverages consumed": ("alchemy", "beer", "drink"),
     "Total deaths": ("Priest", "skull", "death"),
@@ -148,7 +145,6 @@ AWARD_ICONS = {
     "Rebirthed by druids": ("rebirth", "Druid"),
     "Summons accepted": ("summon", "Warlock"),
     "Times camped": ("check", "campfire", "camp"),
-    "Deaths from drowning": ("pepeMeltdown", "water", "drowning"),
     "Deaths from fire and lava": ("flame", "fire", "lava"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
@@ -173,7 +169,6 @@ WINNER_LINES = {
     "Epic items looted": "Shiny purple things! Ogre demands inspection. For science.",
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
-    "Health potions consumed": "Ogre says drink red stuff BEFORE face meets floor. Good gamer.",
     "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
     "Beverages consumed": "Ogre says save some for rest of guild. Thirsty little gamer.",
     "Total deaths": "Spirit Healer knows your name. Ogre knows repair bill.",
@@ -183,7 +178,6 @@ WINNER_LINES = {
     "Rebirthed by druids": "Ogre thanks druids for keeping this one operational.",
     "Summons accepted": "Ogre says legs are optional when warlock online.",
     "Times camped": "Ogre impressed. You even grind logging out.",
-    "Deaths from drowning": "Ogre says breathe air. Not water. Very simple.",
     "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
     "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
 }

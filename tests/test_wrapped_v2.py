@@ -137,6 +137,20 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             await picker.choose(it)
             fetch.assert_not_called()
 
+    def test_removed_awards_keep_underlying_statistics(self):
+        self.snapshot.rows["Big Snore"].update({
+            "Health potions consumed": 1234, "Deaths from drowning": 56})
+        awards = "\n".join(page.description for page in v.awards_pages(self.snapshot))
+        card = v.personal(self.snapshot, "Big Snore").description
+        for text in ("Always Prepared", "Swimming Lessons", "health potions used", "drownings"):
+            self.assertNotIn(text, awards)
+            self.assertNotIn(text, card)
+        full = v.breakdown(self.snapshot, "Big Snore", 0).description
+        self.assertIn("Health potions consumed", full)
+        self.assertIn("Deaths from drowning", full)
+        self.assertIn("1,234", full)
+        self.assertIn("56", full)
+
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
             obj = MagicMock(name=name)
@@ -249,7 +263,6 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                  "pepemeltdown": "<:pepeMeltdown:12>"}
         self.assertEqual(v.category_icon(icons, "Deaths from fire and lava"), "<:flame:10> ")
         self.assertEqual(v.category_icon(icons, "Times camped"), "<:check:11> ")
-        self.assertEqual(v.category_icon(icons, "Deaths from drowning"), "<:pepeMeltdown:12> ")
         self.assertEqual(v.category_icon({}, "Deaths from fire and lava"), "🔥 ")
 
     def test_snapshot_restart_daily_and_expiry(self):

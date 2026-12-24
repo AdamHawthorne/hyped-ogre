@@ -29,6 +29,8 @@ messages or publish weekly boards. Delete obsolete preview posts manually.
   prefers an explicit opposing-faction counter, otherwise uses labelled PvP
   deaths. Available guild emoji are resolved at render time. No separate
   All Awards or Leaderboards buttons; the original /wrapped command remains.
+  Health potions consumed and drowning deaths are retained in full statistics
+  but are not curated awards or personal highlights.
 - My Wrapped lists only the requesting member's registered characters with
   reported stats. It highlights every curated first-place record with its
   own humorous line, plus other standout rankings up to six total if space
