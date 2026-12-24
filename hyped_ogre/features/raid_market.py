@@ -28,44 +28,40 @@ NAMES = {
     15062: "Devilsaur Leggings",
     19050: "Mantle of the Timbermaw",
 }
-SPECS = {
-    12640: "Fury",
-    18405: "Frost Mage",
-    1443: "Holy Priest",
-    15063: "MM Hunter",
-    15062: "MM Hunter",
-    647: "Fury",
-    812: "Holy Priest",
-    19050: "Destro Lock",
+# Additional recommendations from Forever class enchant/consumable guides.
+# Keep this display selection independent of the collector's research set.
+ADDITIONS = {
+    "Flasks": (13513,),
+    "Elixirs": (250338, 250348, 9206, 9179, 9088, 247755, 250336),
+    "Weapon buffs": (8928, 8985, 12643, 12404, 277499),
+    "Combat potions": (9224, 250955, 250953, 250951, 250950),
+    "Protection potions": (250954,),
+    "Raid utility": (260814, 18641, 21151, 246948, 20008),
 }
-EXTRAS = {
-    "Enchant materials": (
-        14344,
-        16203,
-        16204,
-        12811,
-        16202,
-        14343,
-        13926,
-        12803,
-        7078,
-        7080,
-        7082,
-    ),
-    "Arcanum supplies": (
-        11737,
-        11754,
-        18335,
-        18333,
-        18332,
-        18334,
-        11733,
-        11736,
-        11734,
-        11732,
-    ),
-    "BiS & pre-raid BoEs": tuple(SPECS),
-}
+
+
+def categories(essentials):
+    return {
+        **{title: essentials[title] + extra for title, extra in ADDITIONS.items()},
+        "Enchant materials": (
+            14344,
+            16203,
+            16204,
+            12811,
+            16202,
+            14343,
+            13926,
+            12803,
+            7078,
+            7080,
+            7082,
+        ),
+    }
+
+
+def clock(hour, minute=0):
+    minutes = f":{minute:02}" if minute else ""
+    return f"{hour % 12 or 12}{minutes}{'am' if hour < 12 else 'pm'}"
 
 
 def timing(series, end):
@@ -106,8 +102,8 @@ def timing(series, end):
         if index[high] / index[low] < 1.01:
             return "Prices steady"
         if recurring:
-            return f"Buy {low:02}:00 · Sell {high:02}:00"
-        return f"Low {low:02}:00 · High {high:02}:00"
+            return f"Buy: {clock(low)} · Sell: {clock(high)}"
+        return f"Low: {clock(low)} · High: {clock(high)}"
     return "Timing pending"
 
 
