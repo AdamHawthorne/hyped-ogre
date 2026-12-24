@@ -92,7 +92,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.lookup(self.path, "lot"), [(123, "Black Lotus")])
         with patch.object(time, "time", return_value=self.t + 31 * s.DAY):
             s.maintain(self.path, 113)
-        self.assertFalse(s.lookup(self.path, "lot"))
+        self.assertEqual(s.lookup(self.path, "lot"), [(123, "Black Lotus")])
         self.assertFalse(s.state(self.path))
         self.assertEqual(s.quote(self.path, 123, 1, 30)[1:], ([], 0, 0))
 
@@ -697,3 +697,129 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             await market.Market.bulletin.coro(cog)
             await market.Market.bulletin.coro(cog)
             x.channel.send.assert_awaited_once()
+
+    async def test_skullflame_and_local_search(self):
+        self.add(
+            [
+                listing() | {"item": {"id": 1168}},
+                listing(2) | {"item": {"id": 1168}},
+                listing(3),
+            ]
+        )
+        self.assertEqual(s.name_coverage(self.path), (1, 2))
+        s.save_name(self.path, 1168, None)
+        s.seed_names(self.path, market.BASKET_NAMES)
+        self.assertEqual(
+            s.lookup(self.path, "Skullflame Shield"), [(1168, "Skullflame Shield")]
+        )
+        self.assertFalse(s.lookup(self.path, "Mooncloth"))
+        cog = object.__new__(market.Market)
+        cog.path = self.path
+        for term in ("Skullflame Shield", "skull flame shield", "shield skullflame"):
+            result = await cog.search(term, 5)
+            self.assertEqual(result["embed"].title, "Skullflame Shield")
+            self.assertEqual(result["requested_item"], 1168)
+        s.save_name(self.path, 123, "Nature's Gift")
+        self.assertEqual(
+            s.loose_lookup(self.path, "Natures Gift"), [(123, "Nature's Gift")]
+        )
+        self.assertEqual(s.name_coverage(self.path), (2, 2))
+
+    def test_wowhead_validation(self):
+        xml = (
+            b'<wowhead><item id="123"><name><![CDATA[Example]]></name></item></wowhead>'
+        )
+        self.assertEqual(market.wowhead_name(xml, 123), "Example")
+        self.assertIsNone(market.wowhead_name(xml, 124))
+        self.assertIsNone(market.wowhead_name(xml + xml, 123))
+        self.assertIsNone(market.wowhead_name(b"<html>blocked</html>", 123))
+        self.assertIsNone(
+            market.wowhead_name(xml.replace(b"Example", b"@everyone"), 123)
+        )
+
+    async def test_wowhead_after_blizzard_miss_and_board_refresh(self):
+        self.add([listing()], 7200)
+        self.add([], 7200, "commodities")
+        cog, x = self.schedule_context()
+        cog.name_lock = asyncio.Lock()
+        cog.next_lookup = cog.next_wowhead = cog.retry = 0
+        s.save_name(self.path, 123, None)
+        s.record_request(self.path, 123)
+        self.assertEqual(s.fallback_ids(self.path), [(123,)])
+        with patch.object(market, "slot", return_value=None):
+            await market.Market.schedule.callback(cog, x, True)
+            self.assertIn(
+                "Item 123", x.channel.send.await_args.kwargs["embed"].description
+            )
+            with patch.object(market.aiohttp, "ClientSession") as factory:
+                session = MagicMock()
+                factory.return_value.__aenter__.return_value = session
+                response = session.get.return_value.__aenter__.return_value
+                response.status = 200
+
+                async def chunks(size):
+                    yield b'<wowhead><item id="123"><name>Exam'
+                    yield b"ple</name></item></wowhead>"
+
+                response.content = MagicMock()
+                response.content.iter_chunked = chunks
+                result = await cog.search("123", 5)
+                self.assertEqual(result["embed"].title, "Example")
+                session.get.assert_called_once_with(
+                    "https://www.wowhead.com/forever/item=123&xml",
+                    allow_redirects=False,
+                )
+                self.assertEqual(s.fallback_ids(self.path), [])
+                self.assertEqual(s.lookup(self.path, "example"), [(123, "Example")])
+                self.assertEqual(s.name_coverage(self.path), (1, 1))
+            await market.Market.bulletin.coro(cog)
+            x.channel.send.assert_awaited_once()
+            edit = x.channel.get_partial_message.return_value.edit
+            edit.assert_awaited_once()
+            self.assertIn("Example", edit.await_args.kwargs["embed"].description)
+        s.save_name(self.path, 123, "Blizzard")
+        s.save_fallback(self.path, 123, "Outdated")
+        self.assertEqual(s.quote(self.path, 123, 1, 7)[0], "Blizzard")
+
+    async def test_wowhead_backoff(self):
+        self.add([listing()])
+        cog = object.__new__(market.Market)
+        cog.path = self.path
+        cog.next_wowhead = 0
+        cog.retry = 0
+        with patch.object(market.aiohttp, "ClientSession") as factory:
+            session = MagicMock()
+            factory.return_value.__aenter__.return_value = session
+            response = session.get.return_value.__aenter__.return_value
+            response.status = 429
+            response.headers = {"Retry-After": "1200"}
+            await cog.wowhead_lookup(123)
+            self.assertGreater(cog.next_wowhead, time.monotonic() + 1190)
+            self.assertEqual(cog.retry, 0)
+            self.assertFalse(s.claim_fallback(self.path, 123))
+            self.assertFalse(s.claim_fallback(self.path, 999))
+            self.assertEqual(s.name_coverage(self.path), (0, 1))
+
+    async def test_status_counts_live_ids_once(self):
+        self.add([listing(), listing(2), listing(3) | {"item": {"id": 1168}}], 7200)
+        self.add([listing(4)], 7200, "commodities")
+        s.save_name(self.path, 98765, "No longer listed")
+        cog, x = self.schedule_context()
+        cog.error = "OK"
+        cog.house = 113
+        cog.retry = 0
+        await market.Market.status.callback(cog, x)
+        self.assertIn(
+            "1/2 live IDs (50.0%) · 1 missing", x.followup.send.await_args.args[0]
+        )
+
+    def test_fallback_priority_and_retry(self):
+        self.add([listing(), listing(2) | {"item": {"id": 456}}])
+        for item in (123, 456):
+            s.save_name(self.path, item, None)
+        s.record_request(self.path, 456)
+        self.assertEqual(s.fallback_ids(self.path), [(456,), (123,)])
+        self.assertTrue(s.claim_fallback(self.path, 456))
+        self.assertEqual(s.fallback_ids(self.path), [(123,)])
+        with patch.object(time, "time", return_value=time.time() + s.DAY + 1):
+            self.assertTrue(s.claim_fallback(self.path, 456))

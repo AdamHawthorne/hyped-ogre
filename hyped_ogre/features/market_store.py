@@ -1,6 +1,7 @@
 """EU Forever PvP Horde. Each feed advances independently, atomically."""
 
 import itertools
+import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -10,6 +11,7 @@ import ijson
 
 # Known guild staples for cold starts and missing Blizzard item records.
 STAPLES = {
+    1168: "Skullflame Shield",
     13468: "Black Lotus",
     13467: "Icecap",
     13463: "Dreamfoil",
@@ -77,6 +79,7 @@ def maintain(path, house):
         create table if not exists price_requests(t integer,item integer,n integer,primary key(t,item)) without rowid;
         create table if not exists report_settings(k text primary key,v);
         create table if not exists price_channel(slot integer primary key,channel integer);
+        create table if not exists wowhead_attempts(item integer primary key, attempted int);
         create table if not exists names(item integer primary key,name text,updated int);
         """)
         if c.execute("select h from identity").fetchone() not in (None, (house,)):
@@ -94,7 +97,10 @@ def maintain(path, house):
         c.execute(
             "delete from price_requests where t<=?", (int(time.time()) - 7 * DAY,)
         )
-        c.execute("delete from names where updated<=?", (cutoff,))
+        c.execute("delete from names where name is null and updated<=?", (cutoff,))
+        c.execute(
+            "delete from wowhead_attempts where attempted<=?", (int(time.time()) - DAY,)
+        )
         c.execute(
             "delete from live where f in(select f from feed where stamp<=?)", (cutoff,)
         )
@@ -236,6 +242,98 @@ def channel(path, new=None):
         return row[0] if row else 0
 
 
+def seed_names(path, catalog):
+    # Never introduce items that this house has not seen, or overwrite a real name.
+    with db(path) as c:
+        c.executemany(
+            """insert into names(item,name,updated)
+        select ?,?,? where exists(select 1 from history where item=?)
+        on conflict(item) do update set name=excluded.name,updated=excluded.updated
+        where names.name is null""",
+            ((i, n, int(time.time()), i) for i, n in catalog.items()),
+        )
+
+
+def name_coverage(path):
+    with db(path) as c:
+        rows = c.execute("""select ids.item,n.name from (select distinct item from live) ids
+        left join names n on ids.item=n.item""").fetchall()
+    return sum(bool(name or i in STAPLES) for i, name in rows), len(rows)
+
+
+def fallback_ids(path):
+    # Prioritise recently requested items, including ones no longer listed.
+    with db(path) as c:
+        return c.execute(
+            """select n.item from names n left join wowhead_attempts w using(item)
+        left join (select item,max(t) as last from price_requests group by item) r using(item)
+        where n.name is null and (w.attempted is null or w.attempted<=?)
+        and (r.last is not null or exists(select 1 from live where item=n.item))
+        order by r.last desc,n.updated,n.item limit 8""",
+            (time.time() - DAY,),
+        ).fetchall()
+
+
+def claim_fallback(path, item):
+    with db(path) as c:
+        now = int(time.time())
+        return (
+            c.execute(
+                """insert into wowhead_attempts(item,attempted)
+            select ?,? where exists(select 1 from history where item=?)
+            and not exists(select 1 from names where item=? and name is not null)
+            on conflict(item) do update set attempted=excluded.attempted
+            where attempted<=?""",
+                (item, now, item, item, now - DAY),
+            ).rowcount
+            == 1
+        )
+
+
+def save_fallback(path, item, name):
+    with db(path) as c:
+        c.execute(
+            """insert into names values(?,?,?) on conflict(item) do update
+            set name=excluded.name,updated=excluded.updated where names.name is null""",
+            (item, name, int(time.time())),
+        )
+
+
+def loose_lookup(path, term):
+    # Only compare observed names locally. Never send Discord chat to a search site.
+    def words(value):
+        return re.findall(
+            r"[a-z0-9]+", value.casefold().replace("'", "").replace("’", "")
+        )
+
+    parts = words(term)
+    compact = "".join(parts)
+    if len(compact) < 4:
+        return []
+    with db(path) as c:
+        candidates = dict(
+            c.execute("""select item,name from names where name is not null
+            and exists(select 1 from history where history.item=names.item)""")
+        )
+        for i, n in STAPLES.items():
+            if (
+                i not in candidates
+                and c.execute(
+                    "select 1 from history where item=? limit 1", (i,)
+                ).fetchone()
+            ):
+                candidates[i] = n
+    exact = []
+    matches = []
+    for item, name in candidates.items():
+        tokens = words(name)
+        if compact == "".join(tokens):
+            exact.append((item, name))
+        elif len(parts) > 1 and set(parts) <= set(tokens):
+            matches.append((item, name))
+    return sorted(exact or matches, key=lambda x: (len(x[1]), x[1], x[0]))[:25]
+
+
 def lookup(path, term):
     term = " ".join(term.lower().split())
     with db(path) as c:
@@ -274,6 +372,17 @@ def lookup(path, term):
         return (term not in (name, str(item)), not name.startswith(term), name, item)
 
     return sorted(matches.items(), key=rank)[:25]
+
+
+def unresolved(path, item):
+    with db(path) as c:
+        return item not in STAPLES and bool(
+            c.execute(
+                """select 1 from history h left join names n using(item)
+            where h.item=? and n.name is null limit 1""",
+                (item,),
+            ).fetchone()
+        )
 
 
 def needs_name(path, item):

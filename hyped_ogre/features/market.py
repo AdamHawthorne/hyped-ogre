@@ -1,6 +1,7 @@
 """Private Phase 1 market preview. No API traffic until explicitly configured."""
 
 import asyncio
+import html
 import io
 import logging
 import os
@@ -1005,6 +1006,26 @@ def english(name):
     return name.strip() if isinstance(name, str) and name.strip() else None
 
 
+def wowhead_name(data, item):
+    # Only accept an unambiguous item record for the requested Forever ID.
+    # Extract the two scalar fields without evaluating XML declarations/entities.
+    text = data.decode("utf-8-sig")
+    records = re.findall(r'<item\s+id=["\'](\d+)["\'][^>]*>', text)
+    if records != [str(item)] or "<wowhead>" not in text:
+        return None
+    match = re.search(
+        r"<item\s+id=[^>]*>\s*<name>(?:<!\[CDATA\[(.*?)\]\]>|([^<]+))</name>", text
+    )
+    if not match or "</item>" not in text or "</wowhead>" not in text:
+        return None
+    name = (match[1] or html.unescape(match[2] or "")).strip()
+    if re.fullmatch(r"[^<>\[\]@\x00-\x1f]{1,100}", name) and any(
+        c.isalpha() for c in name
+    ):
+        return name
+    return None
+
+
 class ItemChoice(discord.ui.View):
     def __init__(self, cog, author, matches, qty, days, private):
         super().__init__(timeout=120)
@@ -1065,6 +1086,7 @@ class Market(commands.Cog):
         self.room = 0
         self.name_lock = asyncio.Lock()
         self.next_lookup = 0
+        self.next_wowhead = 0
         self.previewed = False
         self.board_lock = asyncio.Lock()
         self.last_board = None
@@ -1132,6 +1154,7 @@ class Market(commands.Cog):
                 for stage, suffix in FEEDS.items():
                     await self.get_feed(session, stage, suffix, state)
                 stage = "item names"
+                await asyncio.to_thread(store.seed_names, self.path, BASKET_NAMES)
                 deadline = time.monotonic() + 45
                 for (item,) in await asyncio.to_thread(store.missing, self.path):
                     if time.monotonic() > deadline:
@@ -1148,11 +1171,21 @@ class Market(commands.Cog):
                             )
                         if r.status not in (200, 404):
                             raise RuntimeError(f"HTTP {r.status}")
-                        name = (await r.json()).get("name") if r.status == 200 else None
+                        row = await r.json() if r.status == 200 else {}
+                        name = (
+                            row.get("name")
+                            if isinstance(row, dict) and row.get("id") == item
+                            else None
+                        )
                         await asyncio.to_thread(
                             store.save_name, self.path, item, english(name)
                         )
                     await asyncio.sleep(0.25)
+            for (item,) in await asyncio.to_thread(store.fallback_ids, self.path):
+                if time.monotonic() < self.next_wowhead:
+                    break
+                await self.wowhead_lookup(item)
+                await asyncio.sleep(2)
             self.error = "OK"
             self.failures = 0
             self.retry = 0
@@ -1196,6 +1229,44 @@ class Market(commands.Cog):
             ),
             ephemeral=True,
         )
+
+    async def wowhead_lookup(self, item):
+        if item in store.STAPLES or time.monotonic() < self.next_wowhead:
+            return
+        self.next_wowhead = time.monotonic() + 2
+        if not await asyncio.to_thread(store.claim_fallback, self.path, item):
+            return
+        try:
+            # A separate session prevents forwarding the Blizzard bearer token.
+            async with (
+                asyncio.timeout(4),
+                aiohttp.ClientSession() as session,
+                session.get(
+                    f"https://www.wowhead.com/forever/item={int(item)}&xml",
+                    allow_redirects=False,
+                ) as r,
+            ):
+                if r.status == 404:
+                    return
+                if r.status != 200:
+                    delay = r.headers.get("Retry-After", "600")
+                    self.next_wowhead = time.monotonic() + max(
+                        600,
+                        int(delay) if delay.isdecimal() and len(delay) < 9 else 600,
+                    )
+                    return
+                data = bytearray()
+                async for block in r.content.iter_chunked(8192):
+                    if len(data) + len(block) > 131072:
+                        return
+                    data.extend(block)
+                name = wowhead_name(data, item)
+                if name:
+                    await asyncio.to_thread(store.save_fallback, self.path, item, name)
+                elif b"<wowhead>" not in data:
+                    self.next_wowhead = time.monotonic() + 600
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            self.next_wowhead = time.monotonic() + 60
 
     async def resolve_id(self, item):
         if (
@@ -1244,8 +1315,12 @@ class Market(commands.Cog):
         if term.isascii() and term.isdigit() and len(term) <= 10:
             item = int(term)
             await self.resolve_id(item)
+            if await asyncio.to_thread(store.unresolved, self.path, item):
+                await self.wowhead_lookup(item)
         else:
             matches = await asyncio.to_thread(store.lookup, self.path, term)
+            if not matches:
+                matches = await asyncio.to_thread(store.loose_lookup, self.path, term)
             if not matches:
                 return None
             exact = [pair for pair in matches if pair[1].casefold() == term.casefold()]
@@ -1432,7 +1507,7 @@ class Market(commands.Cog):
             explicit or (len(term.split()) <= 4 and message.channel.id == ROOM)
         ):
             result = {
-                "content": f"No matching item yet. [Search Wowhead](https://www.wowhead.com/classic/search?q={quote_plus(term)})"
+                "content": f"No matching item yet. [Search Wowhead](https://www.wowhead.com/forever/search?q={quote_plus(term)})"
             }
         if result and message.channel.id == self.room:
             item = result.pop("requested_item", None)
@@ -1461,6 +1536,12 @@ class Market(commands.Cog):
             f"EU PvP Horde #{self.house} · poll {POLL}s · {self.error}",
             freshness(state),
         ]
+        known, total = await asyncio.to_thread(store.name_coverage, self.path)
+        lines.append(
+            f"Item names · {known:,}/{total:,} live IDs ({known / total:.1%}) · {total - known:,} missing"
+            if total
+            else "Item names · no live IDs yet"
+        )
         stats = await asyncio.to_thread(store.cadence, self.path)
         for f, (_, t, k, prev) in state.items():
             count, typical, gaps = stats.get(f, (0, None, 0))
@@ -1487,6 +1568,7 @@ async def setup(bot):
     if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
         await asyncio.to_thread(store.maintain, path, HOUSE)
+        await asyncio.to_thread(store.seed_names, path, BASKET_NAMES)
         room = await asyncio.to_thread(store.channel, path)
         cog = Market(bot)
         cog.room = room
