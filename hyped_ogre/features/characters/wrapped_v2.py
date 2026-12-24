@@ -13,7 +13,7 @@ import aiohttp
 import discord
 
 from ..classrooms.config import GUILD_ID
-from . import armory, queries
+from . import armory, queries, wrapped_raids as raids
 
 IMAGE = "https://i.vgy.me/NSAkMI.png"
 GOLD = 0xDF9D47
@@ -31,7 +31,10 @@ POSITIVE = (
     ("Loot Goblin", "Epic items looted", "epics looted"),
     ("Master Angler", "Fish caught", "fish caught"),
     ("Duel Master", "Duels won", "duels won"),
-    ("Always Prepared", "Health potions consumed", "health potions used"),
+    ("The Wayfarer", "Flight paths taken", "flights taken"),
+    ("Raid Veteran", raids.KILLS, "logged boss kills (2026)"),
+    ("Iron Gamer", raids.HOURS, "logged boss hours (2026)"),
+    ("Progression Gamer", raids.PULLS, "logged boss attempts (2026)"),
 )
 FUNNY = (
     ("The Critter Butcher", "Critters killed", "critters killed"),
@@ -43,7 +46,7 @@ FUNNY = (
     ("Druid's Favourite", "Rebirthed by druids", "rebirths"),
     ("Professional Passenger", "Summons accepted", "summons accepted"),
     ("Professional Camper", "Times camped", "times camped"),
-    ("Swimming Lessons", "Deaths from drowning", "drownings"),
+    ("Home Sweet Home", "Number of times hearthed", "hearths used"),
     ("Playing with Fire", "Deaths from fire and lava", "fire/lava deaths"),
     ("Healthstone Enthusiast", "Healthstones used", "healthstones used"),
 )
@@ -71,6 +74,10 @@ class Store:
                 message_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL,
                 stamp INTEGER NOT NULL REFERENCES snapshots(stamp) ON DELETE CASCADE
             )""")
+            con.execute("""CREATE TABLE IF NOT EXISTS preview_raid_stats (
+                message_id INTEGER PRIMARY KEY REFERENCES previews(message_id) ON DELETE CASCADE,
+                payload TEXT NOT NULL
+            )""")
             yield con
 
     def daily_due(self, now=None):
@@ -89,19 +96,22 @@ class Store:
             if daily and not snapshot.warning:
                 con.execute("UPDATE snapshots SET daily=1 WHERE stamp=?", (snapshot.stamp,))
 
-    def bind(self, message_id, channel_id, stamp):
+    def bind(self, message_id, channel_id, stamp, *, raid_rows=None):
         with self.connection() as con:
             con.execute("INSERT INTO previews VALUES(?,?,?)", (message_id, channel_id, stamp))
+            if raid_rows:
+                con.execute("INSERT INTO preview_raid_stats VALUES(?,?)",
+                            (message_id, json.dumps(raid_rows, allow_nan=False)))
 
     def preview(self, message_id, channel_id):
         from .wrapped import Snapshot
         with self.connection() as con:
-            row = con.execute("""SELECT s.stamp,s.payload FROM snapshots s JOIN previews p
-                ON p.stamp=s.stamp WHERE p.message_id=? AND p.channel_id=? AND s.stamp>=?""",
+            row = con.execute("""SELECT s.stamp,s.payload,r.payload FROM snapshots s JOIN previews p
+                ON p.stamp=s.stamp LEFT JOIN preview_raid_stats r ON r.message_id=p.message_id WHERE p.message_id=? AND p.channel_id=? AND s.stamp>=?""",
                 (message_id, channel_id, int(time.time()) - RETENTION_DAYS * DAY)).fetchone()
         if row:
             data = json.loads(row[1])
-            return Snapshot(data["rows"], row[0], data["warning"], data["members"])
+            return Snapshot(data["rows"], row[0], data["warning"], data["members"], json.loads(row[2] or "{}"))
         return None
 
 
@@ -119,7 +129,7 @@ def registered_names(user_id, snapshot, path=None):
     # Read only, do not create or migrate the roster database.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)) as con:
         registered = queries.list_characters(con, user_id)
-    names = {armory.slug(n): n for n, row in snapshot.rows.items() if row}
+    names = {armory.slug(n): n for n in snapshot.rows if snapshot.records(n)}
     return list(dict.fromkeys(names[slug] for row in registered
                               if (slug := armory.slug(row[0])) and slug in names))
 
@@ -138,7 +148,11 @@ AWARD_ICONS = {
     "Epic items looted": ("epic", "loot", "ogrecoin"),
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
-    "Health potions consumed": ("healthpotion", "potion", "Healer"),
+    "Flight paths taken": ("MoveTo", "flight", "Hunter"),
+    raids.KILLS: ("Warrior", "Melee"),
+    raids.HOURS: ("Tank", "telescope"),
+    raids.PULLS: ("Ranged", "swords"),
+    "Number of times hearthed": ("MoveTo", "hearthstone"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
     "Beverages consumed": ("alchemy", "beer", "drink"),
     "Total deaths": ("Priest", "skull", "death"),
@@ -148,7 +162,6 @@ AWARD_ICONS = {
     "Rebirthed by druids": ("rebirth", "Druid"),
     "Summons accepted": ("summon", "Warlock"),
     "Times camped": ("check", "campfire", "camp"),
-    "Deaths from drowning": ("pepeMeltdown", "water", "drowning"),
     "Deaths from fire and lava": ("flame", "fire", "lava"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
@@ -173,7 +186,11 @@ WINNER_LINES = {
     "Epic items looted": "Shiny purple things! Ogre demands inspection. For science.",
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
-    "Health potions consumed": "Ogre says drink red stuff BEFORE face meets floor. Good gamer.",
+    "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
+    raids.KILLS: "Ogre counts bosses. Stops counting when fingers run out.",
+    raids.HOURS: "Ogre thinks raid instance should charge you rent.",
+    raids.PULLS: "Ogre approves. Boss cannot escape if you keep pulling.",
+    "Number of times hearthed": "Ogre says home is where the hearthstone is.",
     "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
     "Beverages consumed": "Ogre says save some for rest of guild. Thirsty little gamer.",
     "Total deaths": "Spirit Healer knows your name. Ogre knows repair bill.",
@@ -183,7 +200,6 @@ WINNER_LINES = {
     "Rebirthed by druids": "Ogre thanks druids for keeping this one operational.",
     "Summons accepted": "Ogre says legs are optional when warlock online.",
     "Times camped": "Ogre impressed. You even grind logging out.",
-    "Deaths from drowning": "Ogre says breathe air. Not water. Very simple.",
     "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
     "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
 }
@@ -291,7 +307,7 @@ def awards_pages(snapshot, *, guild=None):
 
 
 def metrics(snapshot):
-    reported = {m for row in snapshot.rows.values() for m in row}
+    reported = {m for name in snapshot.rows for m in snapshot.records(name)}
     curated = [m for _, m, _ in POSITIVE + special_awards(snapshot) if m in reported]
     return list(dict.fromkeys(curated + sorted(reported, key=str.casefold)))
 
@@ -370,7 +386,7 @@ async def fetch_portrait(snapshot, name):
 
 def personal(snapshot, name, *, guild=None, portrait=None):
     icons = guild_icons(guild)
-    data = snapshot.rows[name]
+    data = snapshot.records(name)
     # Rank by percentile, not raw rank alone; show every curated first place.
     candidates = []
     for title, metric, unit in POSITIVE + special_awards(snapshot):
@@ -415,7 +431,7 @@ def personal(snapshot, name, *, guild=None, portrait=None):
 
 def breakdown(snapshot, name, page, *, guild=None):
     icons = guild_icons(guild)
-    data = snapshot.rows[name]
+    data = snapshot.records(name)
     keys = sorted(data, key=str.casefold)
     lines = []
     for metric in keys[page * 15:(page + 1) * 15]:
@@ -426,7 +442,9 @@ def breakdown(snapshot, name, page, *, guild=None):
     return embed(f"{name} | Full statistics",
                  "\n".join(lines)
                  + f"\n\nPage {page+1}/{max(1, (len(keys)+14)//15)}"
-                 + "\n*Lifetime character records, including activity before joining Hyped.*")
+                 + "\n*Blizzard: Lifetime character records, including activity before joining Hyped.*"
+                 + ("\n*Warcraft Logs: public Hyped raid reports in 2026; recorded boss encounters only.*"
+                    if snapshot.raid_rows else ""))
 
 
 class PrivateView(discord.ui.View):
@@ -494,7 +512,7 @@ class PersonalView(PrivateView):
         if page is not None:
             for step, label in ((-1, "Previous"), (1, "Next")):
                 button = discord.ui.Button(label=label, row=1, disabled=not
-                    (0 <= page+step and (page+step)*15 < len(snapshot.rows[name])))
+                    (0 <= page+step and (page+step)*15 < len(snapshot.records(name))))
                 async def navigate(it, step=step):
                     await it.response.edit_message(embed=breakdown(snapshot, name, page+step, guild=it.guild),
                         view=self.with_page(it, page+step))

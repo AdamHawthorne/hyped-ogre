@@ -70,3 +70,28 @@ zero. Confirm applicable Blizzard retention terms before production rollout.
 
 
 
+
+### Additional awards (private test)
+
+Always Prepared and Swimming Lessons are no longer curated awards or personal
+highlights; their original Blizzard counters remain available in Full Statistics.
+The Wayfarer and Home Sweet Home use Blizzard's existing flight and hearth counters.
+
+The owner preview optionally reads public 2026 Hyped Warcraft Logs guild reports
+using the existing WCL credentials and guild ID. Raid Veteran, Iron Gamer and
+Progression Gamer count raid-sized completed boss encounters (kills, hours of
+boss-pull duration, and all attempts including wipes) for current roster names
+matched exactly by character slug. They are participation counters, not actual
+/played, active DPS time or all raid time. The per-character overlapping same-boss
+pull deduplication prevents ordinary duplicate uploads; separate raid groups
+remain independent. Only public guild reports are discoverable, so unlogged,
+private or unrelated reports cannot count. Discovery is paginated and bounded;
+a failed or incomplete retrieval omits all three raid awards and reports status
+only to the invoking owner. The matched aggregates are stored per preview,
+separate from the lifetime snapshots and weekly baseline. Existing previews
+remain usable and preserve their original aggregate data. No new weekly or
+public board is published. Live WCL schema/identity coverage must be verified
+using an owner test command.
+
+Actual /played and guild chat message counts are not assumed from the API; a
+local, consented addon/chat export would be needed where they are unavailable.
