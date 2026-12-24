@@ -76,6 +76,8 @@ def maintain(path, house):
         create index if not exists quotes on live(item,p);
         create table if not exists history(item int,t int,f text,p real,q int,added int,removed int,primary key(item,t,f)) without rowid;
         create index if not exists expiry on history(t);
+        create table if not exists price_originals(
+            message integer primary key,expires integer not null,retry integer not null default 0);
         create table if not exists price_replies(
             message integer primary key,item integer,expires integer not null,
             revision text,retry integer not null default 0);
@@ -611,7 +613,7 @@ def reply_revision(c):
     return ":".join(str(t) for (t,) in c.execute("select stamp from feed order by f"))
 
 
-def track_reply(path, message, item):
+def track_reply(path, message, item, original=None):
     now = int(time.time())
     with db(path) as c:
         c.execute("begin immediate")
@@ -628,6 +630,13 @@ def track_reply(path, message, item):
         )
         if item is not None:
             record_request(c, item)
+            if original is not None:
+                # Separate expiry lets either message disappear without losing the other.
+                c.execute(
+                    """insert or ignore into price_originals(message,expires)
+                    select ?,expires from price_replies where message=?""",
+                    (original, message),
+                )
 
 
 def due_replies(path, active):
@@ -657,3 +666,23 @@ def finish_reply(path, message, revision=None, *, retry=False):
                 "update price_replies set revision=?,retry=0 where message=?",
                 (revision, message),
             )
+
+
+def expired_originals(path):
+    now = int(time.time())
+    with db(path) as c:
+        return c.execute(
+            "select message from price_originals where expires<=? and retry<=? order by expires limit 25",
+            (now, now),
+        ).fetchall()
+
+
+def finish_original(path, message, *, retry=False):
+    with db(path) as c:
+        if retry:
+            c.execute(
+                "update price_originals set retry=? where message=?",
+                (int(time.time()) + 300, message),
+            )
+        else:
+            c.execute("delete from price_originals where message=?", (message,))

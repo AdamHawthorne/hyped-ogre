@@ -1045,6 +1045,7 @@ def wowhead_name(data, item):
 class ItemChoice(discord.ui.View):
     def __init__(self, cog, author, matches, qty, days, private):
         super().__init__(timeout=120)
+        self.original_id = None
         select = discord.ui.Select(
             placeholder="Choose an item",
             options=[
@@ -1078,7 +1079,9 @@ class ItemChoice(discord.ui.View):
                 **result,
             )
             if not private and interaction.channel_id == ROOM and "embed" in result:
-                await asyncio.to_thread(store.track_reply, cog.path, sent.id, item)
+                await asyncio.to_thread(
+                    store.track_reply, cog.path, sent.id, item, self.original_id
+                )
 
         select.callback = pick
         self.add_item(select)
@@ -1550,10 +1553,44 @@ class Market(commands.Cog):
                 await asyncio.to_thread(
                     store.finish_reply, self.path, message, revision
                 )
+            await self.expire_originals(channel)
         except (sqlite3.Error, OSError):
             logging.getLogger(__name__).exception(
                 "Auction price reply maintenance unavailable"
             )
+
+    async def expire_originals(self, channel):
+        # Only successful public checks are queued. Never scan channel history.
+        if channel.guild.me is None:
+            return
+        permissions = channel.permissions_for(channel.guild.me)
+        if not (permissions.manage_messages and permissions.read_message_history):
+            return
+        for (message,) in await asyncio.to_thread(store.expired_originals, self.path):
+            try:
+                original = await channel.fetch_message(message)
+                if (
+                    not original.pinned
+                    and original.edited_at is None
+                    and not original.author.bot
+                ):
+                    await original.delete()
+            except discord.NotFound:
+                pass
+            except (
+                discord.HTTPException,
+                OSError,
+                aiohttp.ClientError,
+                discord.RateLimited,
+            ):
+                await asyncio.to_thread(
+                    store.finish_original, self.path, message, retry=True
+                )
+                logging.getLogger(__name__).warning(
+                    "Cannot clean up price request %s", message
+                )
+                continue
+            await asyncio.to_thread(store.finish_original, self.path, message)
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -1578,6 +1615,10 @@ class Market(commands.Cog):
             }
         if result and message.channel.id == self.room:
             item = result.pop("requested_item", None)
+            if message.channel.id == ROOM and isinstance(
+                result.get("view"), ItemChoice
+            ):
+                result["view"].original_id = message.id
             sent = await message.reply(
                 **result,
                 mention_author=False,
@@ -1585,7 +1626,9 @@ class Market(commands.Cog):
             )
 
             if message.channel.id == ROOM:
-                await asyncio.to_thread(store.track_reply, self.path, sent.id, item)
+                await asyncio.to_thread(
+                    store.track_reply, self.path, sent.id, item, message.id
+                )
 
     @price.autocomplete("item")
     async def suggest(self, interaction: discord.Interaction, current: str):
