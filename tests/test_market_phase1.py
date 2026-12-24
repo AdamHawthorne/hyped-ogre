@@ -331,7 +331,6 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         now = self.t + 12 * 3600
         card = market.brief(self.path, now)
         for label in (
-            "## BoE watch",
             "## 🛒 Potential buys",
             "## Watchlist",
             "**[Black Lotus]",
@@ -395,7 +394,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Alchemy  ↗ 10.0%", card.description)
         self.assertNotIn("Raid consumables", card.description)
         self.assertIn("forever/item=13512", card.description)
-        self.assertIn("forever/item=647", card.description)
+        self.assertNotIn("forever/item=647", card.description)
+        self.assertNotIn("BoE watch", str(card.to_dict()))
 
     async def test_class_menu(self):
         view = market.Supplies(self.path)
@@ -460,7 +460,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(row.startswith("**[") and row.endswith("**"))
         self.assertIn("<:alchemy:111>", card.description)
         self.assertEqual(
-            card.description.split("## BoE watch")[0].count("forever/item="), 27
+            card.description.split("## Watchlist")[0].count("forever/item="), 27
         )
         self.assertFalse(card.footer.text)
         self.assertLessEqual(len(card), 6000)
@@ -470,7 +470,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(old, str(card.to_dict()))
 
         self.assertNotIn("Raid consumables", str(card.to_dict()))
-        self.assertEqual(card.description.split("## BoE watch")[0].count("**["), 27)
+        self.assertEqual(card.description.split("## Watchlist")[0].count("**["), 27)
 
     def test_high_price_and_mooncloth(self):
         self.add(
@@ -533,7 +533,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 line,
                 f"**[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) 20c**",
             )
-        watch = card.description.split("## Watchlist · 7d checks · 24h prices\n")[1]
+        watch = card.description.split("## Watchlist\n")[1]
         self.assertEqual(len(watch.splitlines()), 10)
         self.assertEqual(watch.count("Only snapshot"), 5)
         self.assertIn("6 checks", watch.splitlines()[0])
@@ -573,6 +573,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 guild=channel.guild,
             )
             msg.author.bot = False
+            msg.id = 123455
+            msg.reply.return_value.id = 123456
             await cog.on_message(msg)
             msg.reply.assert_awaited_once()
             self.assertNotIn("requested_item", msg.reply.await_args.kwargs)
@@ -745,7 +747,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         cog.name_lock = asyncio.Lock()
         cog.next_lookup = cog.next_wowhead = cog.retry = 0
         s.save_name(self.path, 123, None)
-        s.record_request(self.path, 123)
+        with s.db(self.path) as c:
+            s.record_request(c, 123)
         self.assertEqual(s.fallback_ids(self.path), [(123,)])
         with patch.object(market, "slot", return_value=None):
             await market.Market.schedule.callback(cog, x, True)
@@ -818,7 +821,8 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([listing(), listing(2) | {"item": {"id": 456}}])
         for item in (123, 456):
             s.save_name(self.path, item, None)
-        s.record_request(self.path, 456)
+        with s.db(self.path) as c:
+            s.record_request(c, 456)
         self.assertEqual(s.fallback_ids(self.path), [(456,), (123,)])
         self.assertTrue(s.claim_fallback(self.path, 456))
         self.assertEqual(s.fallback_ids(self.path), [(123,)])
@@ -880,7 +884,11 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(card), 6000)
         self.assertLessEqual(len(card.description), 4096)
         self.assertTrue(all(len(f.value) <= 1024 for f in card.fields))
-        self.assertEqual(sum(f.value.count("Low ") for f in card.fields), 5)
+        self.assertEqual(
+            card.description.count("Low ")
+            + sum(f.value.count("Low ") for f in card.fields),
+            5,
+        )
         for field in card.fields:
             if field.name.startswith("Watchlist"):
                 self.assertEqual(
@@ -932,3 +940,147 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 market.report(self.path, 123, 1, 7)["embed"].fields[2].value,
                 "No buyout seen in 24h",
             )
+
+    async def test_price_reply_updates_then_expires_after_restart(self):
+        self.add([listing(p=100)])
+        cog, x = self.schedule_context()
+        channel = x.channel
+        msg = MagicMock(
+            id=788,
+            content="123",
+            webhook_id=None,
+            reply=AsyncMock(return_value=MagicMock(id=789)),
+            channel=channel,
+            guild=channel.guild,
+        )
+        msg.author.bot = False
+        cog.resolve_id = AsyncMock()
+        cog.wowhead_lookup = AsyncMock()
+        start = self.t + 7200
+        with patch.object(time, "time", return_value=start):
+            await cog.on_message(msg)
+        s.maintain(self.path, 113)
+        cog, x = self.schedule_context()
+        target = x.channel.get_partial_message.return_value
+        target.delete = AsyncMock()
+        tick = market.Market.refresh_replies.coro
+        await tick(cog)
+        target.edit.assert_not_awaited()
+        self.add([listing(p=500)], 3600)
+        await tick(cog)
+        x.channel.get_partial_message.assert_called_once_with(789)
+        target.edit.assert_awaited_once()
+        args = target.edit.await_args.kwargs
+        self.assertIn("5s", args["embed"].fields[0].value)
+        self.assertEqual(args["attachments"][0].filename, "market.png")
+        await tick(cog)
+        target.edit.assert_awaited_once()
+        s.save_name(self.path, 123, "Updated name")
+        await tick(cog)
+        self.assertEqual(target.edit.await_args.kwargs["embed"].title, "Updated name")
+        with patch.object(time, "time", return_value=start + 2 * s.DAY - 1):
+            await tick(cog)
+            target.delete.assert_not_awaited()
+        cog.room = 0
+        x.channel.fetch_message = AsyncMock(return_value=msg)
+        msg.pinned = False
+        msg.edited_at = None
+        msg.delete = AsyncMock()
+        with patch.object(time, "time", return_value=start + 2 * s.DAY):
+            await tick(cog)
+            await tick(cog)
+            target.delete.assert_awaited_once()
+            self.assertEqual(s.due_replies(self.path, True), [])
+            with s.db(self.path) as c:
+                self.assertEqual(s.most_requested(c, time.time())[0][:2], (123, 1))
+        x.channel.fetch_message.assert_awaited_once_with(788)
+        msg.delete.assert_awaited_once()
+
+    async def test_picked_reply_only_counts_once_and_keeps_deadline(self):
+        self.add([listing()])
+        cog, x = self.schedule_context()
+        s.track_reply(self.path, 998, None)
+        with s.db(self.path) as c:
+            expiry = c.execute("select expires from price_replies").fetchone()[0]
+        x.user.id = 321
+        x.edit_original_response = AsyncMock(return_value=MagicMock(id=998))
+        for private in (False, True):
+            view = market.ItemChoice(cog, 321, [(123, "A"), (456, "B")], 1, 7, private)
+            view.original_id = 996 if private else 997
+            select = view.children[0]
+            with patch.object(
+                type(select),
+                "values",
+                new_callable=unittest.mock.PropertyMock,
+                return_value=["123"],
+            ):
+                if private:
+                    x.edit_original_response.return_value.id = 999
+                await select.callback(x)
+        s.track_reply(self.path, 998, 123)
+        with s.db(self.path) as c:
+            self.assertEqual(
+                c.execute("select message,item,expires from price_replies").fetchall(),
+                [(998, 123, expiry)],
+            )
+            self.assertEqual(s.most_requested(c, time.time())[0][:2], (123, 1))
+            self.assertEqual(
+                c.execute("select message,expires from price_originals").fetchall(),
+                [(997, expiry)],
+            )
+
+    async def test_reply_cleanup_missing_and_retry(self):
+        cog, x = self.schedule_context()
+        tick = market.Market.refresh_replies.coro
+        now = int(time.time())
+        with patch.object(time, "time", return_value=now - 2 * s.DAY):
+            s.track_reply(self.path, 246, None)
+        target = x.channel.get_partial_message.return_value
+        target.delete = AsyncMock(side_effect=OSError("offline"))
+        with self.assertLogs(market.__name__, level="WARNING"):
+            await tick(cog)
+        await tick(cog)
+        target.delete.assert_awaited_once()
+        target.delete.side_effect = market.discord.NotFound(
+            MagicMock(status=404, reason="Not Found"), "Gone"
+        )
+        with patch.object(time, "time", return_value=now + 301):
+            await tick(cog)
+            self.assertEqual(s.due_replies(self.path, True), [])
+        with s.db(self.path) as c:
+            self.assertEqual(
+                c.execute("select count(*) from price_replies").fetchone()[0], 0
+            )
+
+    async def test_original_cleanup_preserves_edits_pins_and_unresolved_queries(self):
+        cog, x = self.schedule_context()
+        with patch.object(time, "time", return_value=time.time() - 2 * s.DAY):
+            s.track_reply(self.path, 100, None, 10)
+            s.track_reply(self.path, 101, 123, 11)
+            s.track_reply(self.path, 102, 123, 12)
+        pinned = MagicMock(pinned=True, edited_at=None, delete=AsyncMock())
+        edited = MagicMock(pinned=False, edited_at=123, delete=AsyncMock())
+        x.channel.fetch_message = AsyncMock(side_effect=[pinned, edited])
+        await cog.expire_originals(x.channel)
+        self.assertEqual(x.channel.fetch_message.await_count, 2)
+        pinned.delete.assert_not_awaited()
+        edited.delete.assert_not_awaited()
+        self.assertEqual(s.expired_originals(self.path), [])
+
+    async def test_request_permission_failure_does_not_block_reply(self):
+        cog, x = self.schedule_context()
+        with patch.object(time, "time", return_value=time.time() - 2 * s.DAY):
+            s.track_reply(self.path, 100, 123, 10)
+        target = x.channel.get_partial_message.return_value
+        target.delete = AsyncMock()
+        x.channel.fetch_message = AsyncMock(
+            side_effect=market.discord.Forbidden(
+                MagicMock(status=403, reason="Forbidden"), "missing permissions"
+            )
+        )
+        with self.assertLogs(market.__name__, level="WARNING"):
+            await market.Market.refresh_replies.coro(cog)
+        target.delete.assert_awaited_once()
+        self.assertFalse(s.due_replies(self.path, True))
+        with patch.object(time, "time", return_value=time.time() + 301):
+            self.assertEqual(s.expired_originals(self.path), [(10,)])
