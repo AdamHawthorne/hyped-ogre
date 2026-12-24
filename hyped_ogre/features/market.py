@@ -831,9 +831,13 @@ def raid_trend(c, item, price):
     return f" {direction(price / row[0] - 1)}" if row else ""
 
 
+def watch_title(icons):
+    return f"{icons.get('telescope', '🔭')} Watchlist - Message chat for a price check."
+
+
 def watch_lines(c, now, *, raid=False):
     entries = []
-    for rank, (item, count, name, price) in enumerate(store.most_requested(c, now), 1):
+    for rank, (item, _, name, price) in enumerate(store.most_requested(c, now), 1):
         label = discord.utils.escape_markdown(
             (name or BASKET_NAMES.get(item) or f"Item {item}")[:48]
         )
@@ -841,7 +845,7 @@ def watch_lines(c, now, *, raid=False):
         if raid and price:
             cost += raid_trend(c, item, price)
         entries.append(
-            f"{rank}. [{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}\n   "
+            f"{rank}. [{label}](https://www.wowhead.com/forever/item={item}){cost}\n   "
             + watch_range(c, item, now)
         )
     return entries
@@ -952,10 +956,8 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         return None
     if labels:
         card.description += "\n**Profession trends**" + "".join(labels)
-    watch = f"{icons.get('telescope', '🔭')} Watchlist"
-    entries = requests or [
-        "Type an item name in #auction-house to start the watchlist."
-    ]
+    watch = watch_title(icons)
+    entries = requests or ["No items yet."]
     # Keep the relative timestamp in Markdown even when the list spans fields.
     entries.append(f"\nLast updated: <t:{end}:R>")
     tail = f"\n**{watch}**\n" + "\n".join(entries)
@@ -1020,7 +1022,7 @@ def raid_brief(path, now, icons=None):
     # together share a single text limit. Keep whole rows and all ten checks.
     heading = "## Ogre AH Trends and Checker\n-# UK time · 24h lows/highs"
     footer = f"-# Last updated: <t:{end}:R>"
-    watch = f"### {icons.get('telescope', '🔭')} Watchlist"
+    watch = f"### {watch_title(icons)}"
 
     def local_time(match):
         dt = datetime.fromtimestamp(int(match[1]), UK)
@@ -1037,10 +1039,7 @@ def raid_brief(path, now, icons=None):
         watch_rows.append(f"-# {first}\n-# {last}")
     tail = [
         watch,
-        *(
-            watch_rows
-            or ["-# Type an item name in #auction-house to start the watchlist."]
-        ),
+        *(watch_rows or ["-# No items yet."]),
         footer,
     ]
     groups = {}

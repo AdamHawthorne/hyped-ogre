@@ -333,7 +333,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(self.path, now)
         for label in (
             f"**{market.markup('MoveTo')} Big movers**",
-            "**🔭 Watchlist**",
+            "**🔭 Watchlist - Message chat for a price check.**",
             "• [Black Lotus]",
         ):
             self.assertIn(label, card.description)
@@ -468,7 +468,10 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(row.startswith("• [") and "**" not in row)
         self.assertIn("<:alchemy:111>", card.description)
         self.assertEqual(
-            card.description.split("**🔭 Watchlist**")[0].count("forever/item="), 27
+            card.description.split(
+                "**🔭 Watchlist - Message chat for a price check.**"
+            )[0].count("forever/item="),
+            27,
         )
         self.assertFalse(card.footer.text)
         self.assertLessEqual(len(card), 6000)
@@ -478,7 +481,12 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(old, str(card.to_dict()))
 
         self.assertNotIn("Raid consumables", str(card.to_dict()))
-        self.assertEqual(card.description.split("**🔭 Watchlist**")[0].count("• ["), 27)
+        self.assertEqual(
+            card.description.split(
+                "**🔭 Watchlist - Message chat for a price check.**"
+            )[0].count("• ["),
+            27,
+        )
 
     def test_high_price_and_mooncloth(self):
         self.add(
@@ -532,7 +540,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         card = market.brief(self.path, now)
         lines = (
             card.description.split("Tailoring**\n")[1]
-            .split("\n**🔭 Watchlist**")[0]
+            .split("\n**🔭 Watchlist - Message chat for a price check.**")[0]
             .splitlines()
         )
         self.assertEqual(len(lines), 3)
@@ -541,10 +549,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 line,
                 f"• [{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) · 20c",
             )
-        watch = card.description.split("**🔭 Watchlist**\n")[1]
+        watch = card.description.split(
+            "**🔭 Watchlist - Message chat for a price check.**\n"
+        )[1]
         self.assertEqual(len(watch.splitlines()), 14)
         self.assertEqual(watch.count("Only snapshot"), 6)
-        self.assertIn("6 checks", watch.splitlines()[0])
+        self.assertIn("1. [Bolt of Mageweave]", watch.splitlines()[0])
+        self.assertNotRegex(watch, r"\d+ checks?\b")
         self.assertIn("6. [Bolt of Runecloth]", watch)
         self.assertIn("20c", watch)
         self.assertLessEqual(len(watch), 1024)
@@ -589,7 +600,9 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             await tick(cog)
             channel.get_partial_message.assert_called_once_with(12345)
             edit.assert_awaited_once()
-            self.assertIn("1 check", edit.await_args.kwargs["embed"].description)
+            updated = edit.await_args.kwargs["embed"].description
+            self.assertIn("1. [Black Lotus]", updated)
+            self.assertNotIn("1 check", updated)
             await tick(cog)
             channel.send.assert_awaited_once()
             edit.assert_awaited_once()
@@ -909,14 +922,18 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body.count("vs median"), 3)
         self.assertEqual(str(card.to_dict()).count("Watchlist"), 1)
         self.assertNotIn("**[", body)
-        self.assertIn("<:telescope:123> Watchlist", [f.name for f in card.fields])
+        self.assertIn(
+            "<:telescope:123> Watchlist - Message chat for a price check.",
+            [f.name for f in card.fields],
+        )
         self.assertIn("<a:MoveTo:456> Big movers", [f.name for f in card.fields])
         self.assertEqual(body.count("Last updated:"), 1)
         self.assertTrue(body.endswith(f"Last updated: <t:{now}:R>"))
         for field in card.fields:
-            if "checks" in field.value:
+            if "Long auction" in field.value:
                 self.assertEqual(
-                    field.value.count("100 checks"), field.value.count("High ")
+                    field.value.count("Long auction item name Long"),
+                    field.value.count("High "),
                 )
 
     def test_compact_price_range_independent_of_chart_period(self):
@@ -1305,8 +1322,11 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             "Enchant materials",
         ):
             self.assertIn("### " + label + " · ", body)
-        self.assertIn("### <:telescope:123> Watchlist", body)
-        self.assertEqual(body.count("100 checks"), 10)
+        self.assertIn(
+            "### <:telescope:123> Watchlist - Message chat for a price check.", body
+        )
+        self.assertNotRegex(body, r"\d+ checks?\b")
+        self.assertIn("10. [Long auction", body)
         for old in (
             "Big movers",
             "### Food",
