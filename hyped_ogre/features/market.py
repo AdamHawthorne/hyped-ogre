@@ -178,7 +178,7 @@ def report(path, item, qty, days):
     embed = discord.Embed(
         title=title,
         colour=0x46EFC1,
-        description=f"Forever EU PvP Horde · {days}d · all variants\n{status}",
+        description=status,
     )
     embed.add_field(
         name="Lowest / unit", value=f"{money(last[1])} ({change(first[1], last[1])})"
@@ -186,13 +186,17 @@ def report(path, item, qty, days):
     embed.add_field(
         name="Listed units", value=f"{last[2]:,} ({change(first[2], last[2])})"
     )
-    embed.add_field(
-        name="Estimated cost", value=f"{filled:,}/{qty:,} units · {money(cost)}"
-    )
+    with store.db(path) as c:
+        daily = watch_range(c, item, time.time(), separator="\n")
+    embed.add_field(name="24h unit buyout", value=daily)
+    if qty > 1:
+        # Preserve the bulk quote only when /price explicitly requests it.
+        embed.add_field(
+            name=f"Buying {qty:,} units",
+            value=f"{filled:,}/{qty:,} units · {money(cost)}",
+            inline=False,
+        )
     embed.add_field(name="Observed volume", value=volume, inline=False)
-    embed.set_footer(
-        text="Removed units include cancellations and expiries. Gaps over 90 min excluded."
-    )
     embed.set_image(url="attachment://market.png")
     return {
         "embed": embed,
@@ -791,7 +795,7 @@ BASKET_NAMES = {
 }
 
 
-def watch_range(c, item, now):
+def watch_range(c, item, now, *, separator=" · "):
     # Compare the cheapest unit buyout at each snapshot. Latest wins ties.
     points = c.execute(
         """
@@ -808,7 +812,7 @@ def watch_range(c, item, now):
     if low == high:
         label = "Only snapshot" if len(points) == 1 else "Unchanged · last seen"
         return f"{label} {compact(low)} at <t:{low_at}:t>"
-    return f"Low {compact(low)} at <t:{low_at}:t> · High {compact(high)} at <t:{high_at}:t>"
+    return f"Low {compact(low)} at <t:{low_at}:t>{separator}High {compact(high)} at <t:{high_at}:t>"
 
 
 def watch_lines(c, now):

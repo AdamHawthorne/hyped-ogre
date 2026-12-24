@@ -886,3 +886,49 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     field.value.count("100 checks"), field.value.count("High ")
                 )
+
+    def test_compact_price_range_independent_of_chart_period(self):
+        self.t -= s.DAY
+        self.add([listing(p=1)])
+        self.add([listing(p=300)], s.DAY)
+        self.add([listing(p=800)], s.DAY + 3600)
+        self.add([listing(p=400)], s.DAY + 7200)
+        self.add([], s.DAY + 7200, "commodities")
+        now = self.t + s.DAY + 7200
+        with patch.object(time, "time", return_value=now):
+            for days in (1, 7, 14, 30):
+                card = market.report(self.path, 123, 1, days)["embed"]
+                self.assertEqual(card.description, f"Last update <t:{now}:R>")
+                self.assertFalse(card.footer.text)
+                self.assertEqual(
+                    [field.name for field in card.fields],
+                    [
+                        "Lowest / unit",
+                        "Listed units",
+                        "24h unit buyout",
+                        "Observed volume",
+                    ],
+                )
+                self.assertEqual(
+                    card.fields[2].value,
+                    f"Low 3s at <t:{now - 7200}:t>\nHigh 8s at <t:{now - 3600}:t>",
+                )
+            bulk = market.report(self.path, 123, 5, 7)["embed"]
+            self.assertIn("5/5 units", bulk.fields[3].value)
+            self.assertNotIn("Estimated cost", str(bulk.to_dict()))
+
+    def test_price_range_little_history(self):
+        self.add([listing()])
+        self.assertIn(
+            "Only snapshot",
+            market.report(self.path, 123, 1, 7)["embed"].fields[2].value,
+        )
+        self.add([listing()], 3600)
+        self.assertIn(
+            "Unchanged", market.report(self.path, 123, 1, 7)["embed"].fields[2].value
+        )
+        with patch.object(time, "time", return_value=self.t + 2 * s.DAY):
+            self.assertEqual(
+                market.report(self.path, 123, 1, 7)["embed"].fields[2].value,
+                "No buyout seen in 24h",
+            )
