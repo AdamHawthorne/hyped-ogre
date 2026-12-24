@@ -533,8 +533,9 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                 line,
                 f"**[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) 20c**",
             )
-        watch = card.description.split("## Watchlist · Most checked · 7d\n")[1]
-        self.assertEqual(len(watch.splitlines()), 5)
+        watch = card.description.split("## Watchlist · 7d checks · 24h prices\n")[1]
+        self.assertEqual(len(watch.splitlines()), 10)
+        self.assertEqual(watch.count("Only snapshot"), 5)
         self.assertIn("6 checks", watch.splitlines()[0])
         self.assertNotIn("14048", watch)
         self.assertIn("20c", watch)
@@ -823,3 +824,65 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.fallback_ids(self.path), [(123,)])
         with patch.object(time, "time", return_value=time.time() + s.DAY + 1):
             self.assertTrue(s.claim_fallback(self.path, 456))
+
+    def test_watchlist_daily_range(self):
+        now = self.t + 7200
+        with s.db(self.path) as c:
+            self.assertEqual(market.watch_range(c, 123, now), "No buyout seen in 24h")
+            c.executemany(
+                "insert into history values(?, ?, ?, ?, ?, null, null)",
+                [
+                    (123, now - s.DAY - 1, "items", 1, 1),
+                    (123, now - s.DAY, "items", 500, 2),
+                    (123, now - 7200, "items", 200, 1),
+                    (123, now - 3600, "items", 200, 1),
+                    (123, now - 3600, "commodities", 900, 1),
+                    (123, now, "items", None, 0),
+                    (123, now + 1, "items", 800, 1),
+                ],
+            )
+            self.assertEqual(
+                market.watch_range(c, 123, now),
+                f"Low 2s at <t:{now - 3600}:t> · High 5s at <t:{now - s.DAY}:t>",
+            )
+            self.assertEqual(
+                market.watch_range(c, 123, now + 1),
+                f"Low 2s at <t:{now - 3600}:t> · High 8s at <t:{now + 1}:t>",
+            )
+            c.execute("delete from history where p!=200")
+            self.assertIn(
+                f"Unchanged · last seen 2s at <t:{now - 3600}:t>",
+                market.watch_range(c, 123, now),
+            )
+
+    def test_full_watchlist_with_ranges(self):
+        now = self.t + 7200
+        ids = set(market.WATCH).union(*market.BASKETS.values())
+        rows = [listing(i, p=12345678) | {"item": {"id": i}} for i in ids]
+        self.add(rows, 3600)
+        self.add([row | {"unit_price": 22345678} for row in rows], 7200)
+        self.add([], 7200, "commodities")
+        with s.db(self.path) as c:
+            for i in sorted(ids)[:5]:
+                c.execute(
+                    "insert into names values(?,?,?)",
+                    (i, "Long auction item name " * 2, now),
+                )
+                c.execute("insert into price_requests values(?,?,?)", (now, i, 100))
+        card = market.brief(
+            self.path,
+            now,
+            {
+                k.split()[1].lower(): f"<:{k.split()[1]}:1234567890123456789>"
+                for k in market.BASKETS
+            },
+        )
+        self.assertLessEqual(len(card), 6000)
+        self.assertLessEqual(len(card.description), 4096)
+        self.assertTrue(all(len(f.value) <= 1024 for f in card.fields))
+        self.assertEqual(sum(f.value.count("Low ") for f in card.fields), 5)
+        for field in card.fields:
+            if field.name.startswith("Watchlist"):
+                self.assertEqual(
+                    field.value.count("100 checks"), field.value.count("High ")
+                )
