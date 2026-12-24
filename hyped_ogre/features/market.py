@@ -848,7 +848,7 @@ def listing_rows(rows):
 
 
 def heading_list(title, rows):
-    return f"\n## {title}\n{listing_rows(rows)}"
+    return f"\n**{title}**\n{listing_rows(rows)}"
 
 
 def brief(path, now, icons=None) -> discord.Embed | None:
@@ -858,7 +858,8 @@ def brief(path, now, icons=None) -> discord.Embed | None:
     if any(f not in state or now - state[f][1] > store.MAX_INTERVAL for f in FEEDS):
         return None
     end = min(v[1] for v in state.values())
-    card.description = f"## Ogre AH Trends and Checker\nLast updated: <t:{end}:R>"
+    card.description = "## Ogre AH Trends and Checker"
+    icons = icons or {}
     big_moves = []
     changes = {}
     prices = {}
@@ -922,7 +923,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
             continue
         moves = [changes[i] for i in ids if i in changes]
         fallback, profession = name.split(" ", 1)
-        icon = (icons or {}).get(profession.casefold(), fallback)
+        icon = icons.get(profession.casefold(), fallback)
         trend = f"  {direction(median(moves))}" if len(moves) >= 3 else ""
         labels.append(
             heading_list(
@@ -933,16 +934,18 @@ def brief(path, now, icons=None) -> discord.Embed | None:
     if not labels and not big_moves and not requests:
         return None
     if labels:
-        card.description += "\n## Profession trends" + "".join(labels)
-    watch = "Watchlist"
+        card.description += "\n**Profession trends**" + "".join(labels)
+    watch = f"{icons.get('telescope', '🔭')} Watchlist"
     entries = requests or [
         "Type an item name in #auction-house to start the watchlist."
     ]
-    tail = f"\n## {watch}\n" + "\n".join(entries)
+    # Keep the relative timestamp in Markdown even when the list spans fields.
+    entries.append(f"\nLast updated: <t:{end}:R>")
+    tail = f"\n**{watch}**\n" + "\n".join(entries)
     # Reserve room for the complete Watchlist before optional moves.
     fields = watch_fields(watch, entries)
     budget = sum(len(title) + len(value) for title, value in fields)
-    name = "Big moves"
+    name = f"{icons.get('moveto', markup('MoveTo'))} Big movers"
     rows = [line for _, line in sorted(big_moves, reverse=True)[:3]]
     while rows:
         section = heading_list(name, rows)
