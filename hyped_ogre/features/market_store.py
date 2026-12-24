@@ -520,7 +520,7 @@ def fallback_ids(path):
         left join (select item,max(t) as last from price_requests group by item) r using(item)
         where n.name is null and (w.attempted is null or w.attempted<=?)
         and (r.last is not null or exists(select 1 from live where item=n.item))
-        order by r.last desc,n.updated,n.item limit 8""",
+        order by r.last desc,n.updated,n.item limit 32""",
             (time.time() - DAY,),
         ).fetchall()
 
@@ -655,8 +655,11 @@ def needs_name(path, item):
 def missing(path):
     with db(path) as c:
         return c.execute(
-            """select distinct l.item from live l left join names n using(item)
-          where n.item is null or (n.name is null and n.updated<?) order by n.item is null desc limit 120""",
+            """select l.item from (select distinct item from live) l
+          left join names n using(item)
+          left join (select item,max(t) as last from price_requests group by item) r using(item)
+          where n.item is null or (n.name is null and n.updated<?)
+          order by r.last desc,n.item is null desc,n.updated,l.item limit 300""",
             (time.time() - DAY,),
         ).fetchall()
 
@@ -865,7 +868,10 @@ def most_requested(c, now):
 # Only public Ogre price responses in #auction-house enter this table.
 # Keep message expiry independent of the seven-day aggregate request counts.
 def reply_revision(c):
-    return ":".join(str(t) for (t,) in c.execute("select stamp from feed order by f"))
+    # Re-render tracked replies once when the chart and volume labels change.
+    return "v2:" + ":".join(
+        str(t) for (t,) in c.execute("select stamp from feed order by f")
+    )
 
 
 def track_reply(path, message, item, original=None):
