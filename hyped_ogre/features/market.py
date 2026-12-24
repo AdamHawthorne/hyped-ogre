@@ -109,8 +109,8 @@ def chart(points, days):
         label(192, 124, "No buyouts observed")
     hours = hourly_volume(points)
     peak = max((max(pair) for pair in hours.values()), default=0)
-    label(20, 253, "In · New listings (units)", blue)
-    label(280, 253, "Out · Removed units", pink)
+    label(20, 253, "In", blue)
+    label(76, 253, "Out", pink)
     value = f"{peak:,}" if hours else "pending"
     label(1050, 253, f"Peak hourly volume {value}", anchor="rt")
     for n in sorted({0, peak // 2, peak}):
@@ -172,7 +172,7 @@ def report(path, item, qty, days):
     first, last = points[0], points[-1]
     volume = "No comparable snapshots yet"
     if any(p[3] is not None for p in points):
-        volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out (Cancelled, expired, purchased)"
+        volume = f"+{sum(p[3] or 0 for p in points):,} in · {sum(p[4] or 0 for p in points):,} out"
     sold = sum(parts[0] for parts in flows.values())
     if sold:
         volume += f" · Est. sales **{sold:,}**"
@@ -188,7 +188,16 @@ def report(path, item, qty, days):
         name="Listed units", value=f"{last[2]:,} ({change(first[2], last[2])})"
     )
     with store.db(path) as c:
-        daily = watch_range(c, item, time.time(), separator="\n")
+        now = time.time()
+        daily = watch_range(c, item, now, separator="\n")
+        # The same seven-day window for every chart length, including one day.
+        prices = c.execute(
+            """select t,min(p) from history where item=? and t>? and t<=?
+            and p>0 and q>0 group by t order by t""",
+            (item, now - 7 * store.DAY, now),
+        )
+        buy_time = raid_market.best_buy(prices, now)
+    volume += f"\n**Best time to buy:** {buy_time}"
     embed.add_field(name="24h unit buyout", value=daily)
     if qty > 1:
         # Preserve the bulk quote only when /price explicitly requests it.

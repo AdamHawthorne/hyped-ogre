@@ -311,7 +311,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([], 3600)
         card = market.report(self.path, 123, 1, 1)["embed"]
         self.assertEqual(
-            card.fields[-1].value, "+0 in · 10 out (Cancelled, expired, purchased)"
+            card.fields[-1].value, "+0 in · 10 out\n**Best time to buy:** Pending"
         )
         for word in (
             "Est. sales",
@@ -1448,3 +1448,43 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message, 999)
         s.finish_reply(self.path, message, revision)
         self.assertEqual(s.due_replies(self.path, True), [])
+
+    def test_best_buy_per_item_independent_of_chart_length(self):
+        from datetime import datetime
+
+        start = int(datetime(2026, 7, 1, tzinfo=UTC).timestamp())
+        now = start + 71 * 3600
+        self.t = now
+        with patch.object(time, "time", return_value=now):
+            self.add([listing(p=100)])
+            with s.db(self.path) as c:
+                c.executemany(
+                    "insert into history values(?,?,?,?,?,?,?)",
+                    [
+                        (
+                            123,
+                            start + h * 3600,
+                            "items",
+                            50 if h % 24 == 1 else 100,
+                            10,
+                            0,
+                            0,
+                        )
+                        for h in range(71)
+                    ],
+                )
+                c.execute("update history set p=1 where t=?", (now - 3600,))
+            for days in (1, 7, 30):
+                value = market.report(self.path, 123, 1, days)["embed"].fields[-1].value
+                self.assertIn("**Best time to buy:** 2am UK", value)
+                self.assertNotIn("24h low", value)
+            with s.db(self.path) as c:
+                c.execute("delete from history where t<=?", (now - s.DAY,))
+            value = market.report(self.path, 123, 1, 7)["embed"].fields[-1].value
+            self.assertIn("11pm UK (24h low)", value)
+            with s.db(self.path) as c:
+                c.execute("update history set p=100")
+            self.assertIn(
+                "No clear pattern",
+                market.report(self.path, 123, 1, 7)["embed"].fields[-1].value,
+            )

@@ -869,7 +869,7 @@ def most_requested(c, now):
 # Keep message expiry independent of the seven-day aggregate request counts.
 def reply_revision(c):
     # Re-render tracked replies once when the chart and volume labels change.
-    return "v2:" + ":".join(
+    return "v3:" + ":".join(
         str(t) for (t,) in c.execute("select stamp from feed order by f")
     )
 

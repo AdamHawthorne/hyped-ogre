@@ -64,7 +64,7 @@ def clock(hour, minute=0):
     return f"{hour % 12 or 12}{minutes}{'am' if hour < 12 else 'pm'}"
 
 
-def timing(series, end):
+def _windows(series, end):
     """Compare a fixed basket of displayed items, each relative to its own median.
 
     Require three distinct dates at every hour for recurring windows. Otherwise
@@ -100,11 +100,31 @@ def timing(series, end):
         low = min(index, key=index.get)
         high = max(index, key=index.get)
         if index[high] / index[low] < 1.01:
-            return "Prices steady"
-        if recurring:
-            return f"Buy: {clock(low)} · Sell: {clock(high)}"
-        return f"Low: {clock(low)} · High: {clock(high)}"
-    return "Timing pending"
+            return None, None, recurring
+        return low, high, recurring
+    return None
+
+
+def best_buy(points, end):
+    result = _windows([points], end)
+    if result is None:
+        return "Pending"
+    low, _, recurring = result
+    if low is None:
+        return "No clear pattern"
+    return f"{clock(low)} UK" + ("" if recurring else " (24h low)")
+
+
+def timing(series, end):
+    result = _windows(series, end)
+    if result is None:
+        return "Timing pending"
+    low, high, recurring = result
+    if low is None:
+        return "Prices steady"
+    if recurring:
+        return f"Buy: {clock(low)} · Sell: {clock(high)}"
+    return f"Low: {clock(low)} · High: {clock(high)}"
 
 
 def rank(ids, available, coverage, sales):
