@@ -3650,6 +3650,7 @@ async def load_hyped_extensions():
     await bot.load_extension("hyped_ogre.features.guild_member_sync")
     await bot.load_extension("hyped_ogre.features.guild_rank_sync")
     await bot.load_extension("hyped_ogre.features.polls.extension")
+    await bot.load_extension("hyped_ogre.features.plays.extension")
 
 bot.setup_hook = load_hyped_extensions
 
