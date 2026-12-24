@@ -851,7 +851,7 @@ def most_requested(c, now):
             (select min(p) from live where live.item=r.item)
         from price_requests r left join names using(item)
         where r.t>? and r.t<=?
-        group by r.item order by total desc,max(r.t) desc,r.item limit 5
+        group by r.item order by total desc,max(r.t) desc,r.item limit 10
         """,
         (now - 7 * DAY, now),
     ).fetchall()

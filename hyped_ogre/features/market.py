@@ -612,7 +612,7 @@ def profession_icons(guild):
 
 
 def link(item):
-    return f"**[{BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})**"
+    return f"[{BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item})"
 
 
 def compact(price):
@@ -670,7 +670,7 @@ def class_pages(path, cls, selected="all"):
     for title, choices in ranked(prices, sales, observed):
         lines = []
         for i in choices:
-            line = f"{link(i)}  **{compact(prices[i])}**"
+            line = f"**{link(i)}**  **{compact(prices[i])}**"
             if len("\n".join([*lines, line])) > 1024:
                 sections.append((title, "\n".join(lines)))
                 lines = []
@@ -817,13 +817,13 @@ def watch_range(c, item, now, *, separator=" · "):
 
 def watch_lines(c, now):
     entries = []
-    for item, count, name, price in store.most_requested(c, now):
+    for rank, (item, count, name, price) in enumerate(store.most_requested(c, now), 1):
         label = discord.utils.escape_markdown(
             (name or BASKET_NAMES.get(item) or f"Item {item}")[:48]
         )
-        cost = f" {compact(price)}" if price else ""
+        cost = f" · {compact(price)}" if price else ""
         entries.append(
-            f"**[{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}**\n"
+            f"{rank}. [{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}\n   "
             + watch_range(c, item, now)
         )
     return entries
@@ -835,18 +835,15 @@ def watch_fields(title, entries):
     value = ""
     for entry in entries:
         if len(value) + 1 + len(entry) > 1024:
-            fields.append((title, value))
+            fields.append((title if not fields else "\u200b", value))
             value = ""
         value = (value + "\n" + entry).lstrip()
-    fields.append((title, value))
+    fields.append((title if not fields else "\u200b", value))
     return fields
 
 
 def listing_rows(rows):
-    # One bold span per line keeps links, prices and movement at body size.
-    return "\n".join(
-        "**" + row.replace("**", "").replace("  ", " ") + "**" for row in rows
-    )
+    return "\n".join(f"• {row}" for row in rows)
 
 
 def heading_list(title, rows):
@@ -861,10 +858,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         return None
     end = min(v[1] for v in state.values())
     card.description = f"## Ogre AH Trends and Checker\nLast updated: <t:{end}:R>"
-    groups = {
-        "🛒 Potential buys": [],
-        "📈 Big moves": [],
-    }
+    big_moves = []
     changes = {}
     prices = {}
     listed = {}
@@ -901,9 +895,9 @@ def brief(path, now, icons=None) -> discord.Embed | None:
             )
             if old and end - start >= 3000:
                 changes[item] = p / old - 1
-            line = f"{link(item)}  **{compact(p)}**"
+            line = f"{link(item)} · {compact(p)}"
             if item in changes:
-                line += f"  {direction(changes[item])}"
+                line += f" {direction(changes[item])}"
             prices[item] = line
             if item not in WATCH:
                 continue
@@ -911,20 +905,8 @@ def brief(path, now, icons=None) -> discord.Embed | None:
             baseline = median(prior) if len(prior) >= 12 else None
             delta = (p - baseline) / baseline if baseline else None
             if delta is not None and abs(delta) >= 0.10:
-                depth = (
-                    c.execute(
-                        "select sum(q) from live where item=? and p<=?",
-                        (item, p * 1.05),
-                    ).fetchone()[0]
-                    or 0
-                )
-                buy = delta < 0 and depth >= 5
-                signal = f"{link(item)}  **{compact(p)}** · {delta:+.0%} vs median"
-                if buy:
-                    signal += f" · {depth:,} near low"
-                groups["🛒 Potential buys" if buy else "📈 Big moves"].append(
-                    (abs(delta), 0, signal)
-                )
+                signal = f"{link(item)} · {compact(p)} · {delta:+.0%} vs median"
+                big_moves.append((abs(delta), signal))
     labels = []
     for name, ids in BASKETS.items():
         available = sorted(
@@ -947,7 +929,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
                 [prices[i] for i in top],
             )
         )
-    if not labels and not any(groups.values()) and not requests:
+    if not labels and not big_moves and not requests:
         return None
     if labels:
         card.description += "\n## Profession trends" + "".join(labels)
@@ -956,24 +938,21 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         "Type an item name in #auction-house to start the watchlist."
     ]
     tail = f"\n## {watch}\n" + "\n".join(entries)
-    # Reserve room for every watchlist entry before optional deal sections.
+    # Reserve room for the complete Watchlist before optional moves.
     fields = watch_fields(watch, entries)
     budget = sum(len(title) + len(value) for title, value in fields)
-    for name in ("🛒 Potential buys", "📈 Big moves"):
-        rows = [row[-1] for row in sorted(groups[name], reverse=True)[:3]]
-        while rows:
-            section = heading_list(name, rows)
-            if (
-                not card.fields
-                and len(card.description) + len(section) + len(tail) <= 4096
-            ):
-                card.description += section
-                break
-            value = listing_rows(rows)
-            if len(card) + len(name) + len(value) + budget <= 6000:
-                card.add_field(name=name, value=value, inline=False)
-                break
-            rows.pop()
+    name = "Big moves"
+    rows = [line for _, line in sorted(big_moves, reverse=True)[:3]]
+    while rows:
+        section = heading_list(name, rows)
+        if len(card.description) + len(section) + len(tail) <= 4096:
+            card.description += section
+            break
+        value = listing_rows(rows)
+        if len(card) + len(name) + len(value) + budget <= 6000:
+            card.add_field(name=name, value=value, inline=False)
+            break
+        rows.pop()
     if not card.fields and len(card.description) + len(tail) <= 4096:
         card.description += tail
     else:
