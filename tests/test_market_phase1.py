@@ -331,14 +331,16 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         now = self.t + 12 * 3600
         card = market.brief(self.path, now)
         for label in (
-            "## 🛒 Potential buys",
+            "## Big moves",
             "## Watchlist",
-            "**[Black Lotus]",
+            "• [Black Lotus]",
         ):
             self.assertIn(label, card.description)
         with s.db(self.path) as c:
             c.execute("update live set q=1")
-        self.assertIn("📈 Big moves", market.brief(self.path, now).description)
+        self.assertIn("## Big moves", market.brief(self.path, now).description)
+        for old in ("Potential buys", "📈", "near low", "**"):
+            self.assertNotIn(old, str(card.to_dict()))
         self.assertIsNone(market.brief(self.path, now + 6000))
 
     def test_slots(self):
@@ -457,7 +459,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("### ", card.description)
         for row in card.description.splitlines():
             if "forever/item=" in row:
-                self.assertTrue(row.startswith("**[") and row.endswith("**"))
+                self.assertTrue(row.startswith("• [") and "**" not in row)
         self.assertIn("<:alchemy:111>", card.description)
         self.assertEqual(
             card.description.split("## Watchlist")[0].count("forever/item="), 27
@@ -470,7 +472,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(old, str(card.to_dict()))
 
         self.assertNotIn("Raid consumables", str(card.to_dict()))
-        self.assertEqual(card.description.split("## Watchlist")[0].count("**["), 27)
+        self.assertEqual(card.description.split("## Watchlist")[0].count("• ["), 27)
 
     def test_high_price_and_mooncloth(self):
         self.add(
@@ -488,7 +490,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([], 7200, "commodities")
         desc = market.brief(self.path, self.t + 7200).description
         for name in ("Mooncloth", "Felcloth", "Runecloth"):
-            self.assertIn(f"**[{name}]", desc)
+            self.assertIn(f"• [{name}]", desc)
         self.assertNotIn("Bolt of Runecloth", desc)
 
     def test_no_budget_or_unpriced_supplies(self):
@@ -531,13 +533,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         for line, item in zip(lines, [14342, 4339, 14341]):
             self.assertEqual(
                 line,
-                f"**[{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) 20c**",
+                f"• [{market.BASKET_NAMES[item]}](https://www.wowhead.com/forever/item={item}) · 20c",
             )
         watch = card.description.split("## Watchlist\n")[1]
-        self.assertEqual(len(watch.splitlines()), 10)
-        self.assertEqual(watch.count("Only snapshot"), 5)
+        self.assertEqual(len(watch.splitlines()), 12)
+        self.assertEqual(watch.count("Only snapshot"), 6)
         self.assertIn("6 checks", watch.splitlines()[0])
-        self.assertNotIn("14048", watch)
+        self.assertIn("6. [Bolt of Runecloth]", watch)
         self.assertIn("20c", watch)
         self.assertLessEqual(len(watch), 1024)
 
@@ -863,11 +865,12 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         now = self.t + 7200
         ids = set(market.WATCH).union(*market.BASKETS.values())
         rows = [listing(i, p=12345678) | {"item": {"id": i}} for i in ids]
-        self.add(rows, 3600)
+        for hour in range(12, 0, -1):
+            self.add(rows, 7200 - hour * 3600)
         self.add([row | {"unit_price": 22345678} for row in rows], 7200)
         self.add([], 7200, "commodities")
         with s.db(self.path) as c:
-            for i in sorted(ids)[:5]:
+            for i in sorted(ids)[:11]:
                 c.execute(
                     "insert into names values(?,?,?)",
                     (i, "Long auction item name " * 2, now),
@@ -887,10 +890,17 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             card.description.count("Low ")
             + sum(f.value.count("Low ") for f in card.fields),
-            5,
+            10,
         )
+        body = card.description + "\n" + "\n".join(f.value for f in card.fields)
+        for rank in range(1, 11):
+            self.assertIn(f"\n{rank}. [Long auction", body)
+        self.assertNotIn("11. [", body)
+        self.assertEqual(body.count("vs median"), 3)
+        self.assertEqual(str(card.to_dict()).count("Watchlist"), 1)
+        self.assertNotIn("**", body)
         for field in card.fields:
-            if field.name.startswith("Watchlist"):
+            if "checks" in field.value:
                 self.assertEqual(
                     field.value.count("100 checks"), field.value.count("High ")
                 )
