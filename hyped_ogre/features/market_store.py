@@ -1,11 +1,15 @@
 """EU Forever PvP Horde. Each feed advances independently, atomically."""
 
 import itertools
+import json
+import os
 import re
 import sqlite3
 import time
+import zlib
 from contextlib import closing, contextmanager
 from email.utils import parsedate_to_datetime
+from statistics import median
 
 import ijson
 
@@ -62,9 +66,230 @@ def db(path):
             yield con
 
 
-def maintain(path, house):
+# UTC-day blocks keep reads for one item bounded. All timestamps are UTC seconds.
+# v1: keys are decimal item IDs, values are per-feed maps. Daily summaries
+# persist; prices hold [second of day, unit buyout], details hold corresponding
+# [listed, added, removed, estimated sales, cancellations, expiries] rows.
+BLOCK_SIZE = 256
+PRICE_DAYS = 365
+CHART_DAYS = 30
+
+
+def detail_days():
+    return 14 if os.getenv("OGRE_MARKET_DETAIL_DAYS") == "14" else CHART_DAYS
+
+
+def pack(data, kind):
+    # Column order lets repeated timestamps and runs of nulls compress together.
+    if kind != "daily":
+        data = {
+            item: {
+                feed: list(zip(*values, strict=True)) for feed, values in feeds.items()
+            }
+            for item, feeds in data.items()
+        }
+    return zlib.compress(
+        json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+    )
+
+
+def unpack(data, kind):
+    decoded = json.loads(zlib.decompress(data))
+    if kind == "daily":
+        return decoded
+    return {
+        item: {
+            feed: [list(row) for row in zip(*columns, strict=True)]
+            for feed, columns in feeds.items()
+        }
+        for item, feeds in decoded.items()
+    }
+
+
+def daily_summary(rows):
+    priced = [(p, t) for t, p, *_ in rows if p is not None]
+    result = {
+        "samples": len(rows),
+        "priced": len(priced),
+        "compared": sum(r[2][1] is not None for r in rows),
+        "listed_sum": sum(r[2][0] for r in rows),
+    }
+    if priced:
+        result.update(
+            open=priced[0][0],
+            close=priced[-1][0],
+            low=list(min(priced)),
+            high=list(max(priced)),
+            median=median(p for p, _ in priced),
+        )
+    for i, key in enumerate(("added", "removed", "sales", "cancel", "expiry"), 1):
+        values = [r[2][i] for r in rows if r[2][i] is not None]
+        result[key] = sum(values) if values else None
+    return result
+
+
+def archive_day(c, day):
+    end = day + DAY
+    source = c.execute(
+        """
+        select h.item,h.f,h.t,h.p,h.q,h.added,h.removed,f.sales,f.cancel,f.expiry
+        from history h indexed by expiry left join flows f using(t,item,f)
+        where h.t>=? and h.t<? order by h.item,h.f,h.t""",
+        (day, end),
+    )
+    count = blocks = 0
+    for bucket, group in itertools.groupby(source, lambda r: r[0] // BLOCK_SIZE):
+        daily, prices, detail = {}, {}, {}
+        for (item, feed), observations in itertools.groupby(group, lambda r: r[:2]):
+            rows = [(t, p, metrics) for _, _, t, p, *metrics in observations]
+            count += len(rows)
+            key = str(item)
+            daily.setdefault(key, {})[feed] = daily_summary(rows)
+            prices.setdefault(key, {})[feed] = [[t - day, p] for t, p, _ in rows]
+            detail.setdefault(key, {})[feed] = [metrics for _, _, metrics in rows]
+        for kind, data in (("daily", daily), ("prices", prices), ("detail", detail)):
+            blob = pack(data, kind)
+            if unpack(blob, kind) != data:
+                raise ValueError("Auction archive verification failed")
+            c.execute(
+                "insert into market_blocks values(?,?,?,?)", (kind, day, bucket, blob)
+            )
+        blocks += 1
+    if (
+        count
+        != c.execute(
+            "select count(*) from history where t>=? and t<?", (day, end)
+        ).fetchone()[0]
+    ):
+        raise ValueError("Incomplete auction archive")
+    c.execute("insert into market_days values(?,?,?,0)", (day, count, blocks))
+
+
+def verify_day(c, day):
+    count, blocks = c.execute(
+        "select observations,blocks from market_days where day=?", (day,)
+    ).fetchone()
+    if (
+        count
+        != c.execute(
+            "select count(*) from history where t>=? and t<?", (day, day + DAY)
+        ).fetchone()[0]
+    ):
+        raise ValueError("Auction archive does not match history")
+    for kind in ("daily", "prices", "detail"):
+        seen = total = 0
+        for (blob,) in c.execute(
+            "select data from market_blocks where kind=? and day=?", (kind, day)
+        ):
+            seen += 1
+            for feeds in unpack(blob, kind).values():
+                total += sum(
+                    row["samples"] if kind == "daily" else len(row)
+                    for row in feeds.values()
+                )
+        if seen != blocks or total != count:
+            raise ValueError("Incomplete auction archive")
+
+
+def archive_maintenance(c, now):
+    today = now // DAY * DAY
+    cutoff = today - detail_days() * DAY
+    # Process small partial days together, or one busy day per poll. Probe
+    # the timestamp index instead of scanning weeks of rows every five minutes.
+    start = 0
+    work = 0
+    while start < today:
+        t = c.execute(
+            "select min(t) from history where t>=? and t<?", (start, today)
+        ).fetchone()[0]
+        if t is None:
+            break
+        day = t // DAY * DAY
+        manifest = c.execute(
+            "select observations,pruned from market_days where day=?", (day,)
+        ).fetchone()
+        if manifest and manifest[1]:
+            raise ValueError("Raw rows overlap retired archive")
+        if not manifest:
+            archive_day(c, day)
+            work += c.execute(
+                "select observations from market_days where day=?", (day,)
+            ).fetchone()[0]
+        if day < cutoff:
+            verify_day(c, day)
+            c.execute("update market_days set pruned=1 where day=?", (day,))
+            if manifest:
+                work += manifest[0]
+        start = day + DAY
+        if work >= 10000:
+            cutoff = min(cutoff, start)
+            break
+    # A backlog may be older than either tier. Keep all blocks until pruning
+    # has verified the source day, even if the intended retention has passed.
+    for kind, days in (("detail", CHART_DAYS), ("prices", PRICE_DAYS)):
+        c.execute(
+            "delete from market_blocks where kind=? and day<?",
+            (kind, min(cutoff, today - days * DAY)),
+        )
+    return cutoff - 1
+
+
+def archived_rows(c, item, start, end):
+    rows = c.execute(
+        """
+        select d.day,p.data,v.data from market_days d
+        join market_blocks p on p.kind='prices' and p.day=d.day and p.bucket=?
+        join market_blocks v on v.kind='detail' and v.day=d.day and v.bucket=p.bucket
+        where d.pruned=1 and d.day between ? and ? order by d.day""",
+        (item // BLOCK_SIZE, int(start) // DAY * DAY, int(end) // DAY * DAY),
+    )
+    for day, prices, detail in rows:
+        series = unpack(prices, "prices").get(str(item))
+        if not series:
+            continue
+        metrics = unpack(detail, "detail")[str(item)]
+        points = []
+        for feed, values in series.items():
+            for (offset, p), parts in zip(values, metrics[feed], strict=True):
+                if start <= day + offset <= end:
+                    points.append((day + offset, feed, p, *parts))
+        yield from sorted(points)
+
+
+def archive_history(path, item, start, end, *, prices=False):
+    """Read archived UTC days for analysis. Missing periods stay missing."""
+    with db(path) as c:
+        for day, data in c.execute(
+            """select day,data from market_blocks
+            where kind=? and day between ? and ? and bucket=? order by day""",
+            (
+                "prices" if prices else "daily",
+                int(start) // DAY * DAY,
+                int(end) // DAY * DAY,
+                item // BLOCK_SIZE,
+            ),
+        ):
+            feeds = unpack(data, "prices" if prices else "daily").get(str(item))
+            if feeds:
+                yield day, feeds
+
+
+def archive_status(path):
+    with db(path) as c:
+        days, observations = c.execute(
+            "select count(*),coalesce(sum(observations),0) from market_days"
+        ).fetchone()
+        size = c.execute(
+            "select coalesce(sum(length(data)),0) from market_blocks"
+        ).fetchone()[0]
+        return days, observations, size
+
+
+def maintain(path, house, *, schema_only=False):
     with db(path) as c:
         c.executescript("""
+        create table if not exists market_days(day integer primary key, observations int, blocks int, pruned int);
+        create table if not exists market_blocks(kind text,day int,bucket int,data blob not null,primary key(kind,day,bucket)) without rowid;
         create table if not exists identity(h integer primary key);
         create table if not exists flows(t int,item int,f text,sales int,cancel int,expiry int,primary key(t,item,f)) without rowid;
         create index if not exists flow_item on flows(item,t);
@@ -90,12 +315,17 @@ def maintain(path, house):
         if c.execute("select h from identity").fetchone() not in (None, (house,)):
             raise ValueError("House changed")
         c.execute("insert or ignore into identity values(?)", (house,))
-        cutoff = int(time.time()) - 30 * DAY + 600
+        if schema_only:
+            return
+        now = int(time.time())
+        cutoff = archive_maintenance(c, now)
+        # Live listings and timer metadata retain their rolling expiry.
+        live_cutoff = now - detail_days() * DAY + 600
         c.execute(
             "delete from timers where f in(select f from feed where stamp<=?)",
-            (cutoff,),
+            (live_cutoff,),
         )
-        c.execute("delete from timer_counts where t<=?", (cutoff,))
+        c.execute("delete from timer_counts where t<=?", (live_cutoff,))
         c.execute("delete from flows where t<=?", (cutoff,))
         c.execute("delete from samples where t<=?", (cutoff,))
         c.execute("delete from history where t<=?", (cutoff,))
@@ -107,9 +337,10 @@ def maintain(path, house):
             "delete from wowhead_attempts where attempted<=?", (int(time.time()) - DAY,)
         )
         c.execute(
-            "delete from live where f in(select f from feed where stamp<=?)", (cutoff,)
+            "delete from live where f in(select f from feed where stamp<=?)",
+            (live_cutoff,),
         )
-        c.execute("delete from feed where stamp<=?", (cutoff,))
+        c.execute("delete from feed where stamp<=?", (live_cutoff,))
 
 
 def state(path):
@@ -133,7 +364,7 @@ def positive(x):
 def ingest(path, house, f, modified, file):
     now = int(time.time())
     stamp = int(parsedate_to_datetime(modified).timestamp())
-    if not now - 30 * DAY + 600 < stamp <= now + 300:
+    if not now - detail_days() * DAY + 600 < stamp <= now + 300:
         raise ValueError("Invalid date")
     # Inspect metadata without building a Python list of all auctions.
     meta = {}
@@ -195,6 +426,16 @@ def ingest(path, house, f, modified, file):
         c.executemany("insert into fresh values(?,?,?,?,?,?,?)", rows())
         # Comparing across missed hours misrepresents turnover.
         comparable = bool(old and stamp - old[0] <= MAX_INTERVAL)
+        # A delayed feed may complete a day already packed by the other feed.
+        day = stamp // DAY * DAY
+        archived = c.execute(
+            "select pruned from market_days where day=?", (day,)
+        ).fetchone()
+        if archived and archived[0]:
+            raise ValueError("Cannot replace retired archive")
+        if archived:
+            c.execute("delete from market_blocks where day=?", (day,))
+            c.execute("delete from market_days where day=?", (day,))
         c.execute("insert into samples values(?,?)", (f, stamp))
         c.execute(
             """
@@ -437,13 +678,16 @@ def quote(path, item, qty, days):
             left -= take
             if not left:
                 break
+        now = time.time()
+        start = now - days * DAY
+        archive = (row[:6] for row in archived_rows(c, item, start, now))
         history = c.execute(
             "select t,f,p,q,added,removed from history where item=? and t>=? order by t",
-            (item, time.time() - days * DAY),
+            (item, start),
         )
         points = []
         feeds = {}
-        for t, f, p, q, inc, out in history:
+        for t, f, p, q, inc, out in itertools.chain(archive, history):
             feeds[f] = (p, q)
             low = min((x for x, _ in feeds.values() if x is not None), default=None)
             if points and points[-1][0] == t:
@@ -469,8 +713,6 @@ def quote(path, item, qty, days):
 
 def cadence(path):
     """Summarise unique upstream timestamps, never poll or HTTP 304 times."""
-    from statistics import median
-
     result = {}
     with db(path) as c:
         for (feed,) in c.execute("select f from feed"):
@@ -542,12 +784,20 @@ def breakdown(path, item, points):
     if not points:
         return {}
     with db(path) as c:
+        c.execute("begin")
         rows = c.execute(
             """select t,sum(sales),sum(cancel),sum(expiry) from flows
         where item=? and t between ? and ? group by t""",
             (item, points[0][0], points[-1][0]),
         )
         by_time = {t: (sold, cancel, expired) for t, sold, cancel, expired in rows}
+        for stamp, _, _, _, _, _, sold, cancel, expired in archived_rows(
+            c, item, points[0][0], points[-1][0]
+        ):
+            previous = by_time.get(stamp, (0, 0, 0))
+            by_time[stamp] = tuple(
+                a + (b or 0) for a, b in zip(previous, (sold, cancel, expired))
+            )
     hours = {}
     for t, _, _, _, out in points:
         if out is None:

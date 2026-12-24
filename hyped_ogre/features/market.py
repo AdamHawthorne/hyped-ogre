@@ -1668,6 +1668,12 @@ class Market(commands.Cog):
             lines.append(f"{feed} time left · {known:,}/{total:,} listings")
         if self.retry > time.time():
             lines.append(f"Retry <t:{int(self.retry)}:R>")
+        days, observations, size = await asyncio.to_thread(
+            store.archive_status, self.path
+        )
+        lines.append(
+            f"Archive · {days:,} UTC days · {observations:,} observations · {size / 2**20:.2f} MiB · raw {store.detail_days()}d"
+        )
         lines.append(
             f"DB {self.path.stat().st_size / 2**20:.1f} MiB · free {shutil.disk_usage(self.path.parent).free // 2**20} MiB"
         )
@@ -1677,7 +1683,7 @@ class Market(commands.Cog):
 async def setup(bot):
     if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
-        await asyncio.to_thread(store.maintain, path, HOUSE)
+        await asyncio.to_thread(store.maintain, path, HOUSE, schema_only=True)
         await asyncio.to_thread(store.seed_names, path, BASKET_NAMES)
         room = await asyncio.to_thread(store.channel, path)
         cog = Market(bot)

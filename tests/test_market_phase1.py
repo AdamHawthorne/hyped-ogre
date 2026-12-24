@@ -1084,3 +1084,138 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s.due_replies(self.path, True))
         with patch.object(time, "time", return_value=time.time() + 301):
             self.assertEqual(s.expired_originals(self.path), [(10,)])
+
+    def test_archive_14_day_switch_preserves_30_day_chart(self):
+        self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
+        for f in ("items", "commodities"):
+            self.add([listing(q=8, p=150)], 0, f)
+            self.add([listing(q=6, p=125)], 3600, f)
+            self.add([listing(q=6, p=200)], 10800, f)
+            self.add([], 14400, f)
+        self.add([listing(q=2, p=90)], 19 * s.DAY)
+        with s.db(self.path) as c:
+            c.execute(
+                "insert or replace into flows values(?,?,?,?,?,?)",
+                (self.t + 3600, 123, "commodities", 2, 0, 0),
+            )
+        before = s.quote(self.path, 123, 1, 30)
+        flows = s.breakdown(self.path, 123, before[1])
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
+            s.maintain(self.path, 113)
+            with s.db(self.path) as c:
+                self.assertEqual(
+                    c.execute("select count(*) from history").fetchone()[0], 9
+                )
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="14"):
+            s.maintain(self.path, 113)
+            size = s.archive_status(self.path)
+            s.maintain(self.path, 113)
+            self.assertEqual(s.archive_status(self.path), size)
+            with s.db(self.path) as c:
+                self.assertEqual(
+                    c.execute("select count(*) from history").fetchone()[0], 1
+                )
+            self.assertEqual(s.quote(self.path, 123, 1, 30), before)
+            self.assertEqual(s.breakdown(self.path, 123, before[1]), flows)
+            self.assertEqual(len(s.quote(self.path, 123, 1, 14)[1]), 1)
+        day, feeds = next(s.archive_history(self.path, 123, self.t, self.t + s.DAY))
+        self.assertEqual(day, self.t - 10)
+        data = feeds["commodities"]
+        self.assertEqual((data["samples"], data["priced"], data["compared"]), (4, 3, 2))
+        self.assertEqual(data["median"], 150)
+        self.assertEqual(data["low"], [125, self.t + 3600])
+        self.assertEqual(data["high"], [200, self.t + 10800])
+        self.assertEqual(data["sales"], 2)
+        self.assertEqual(data["removed"], 8)
+        self.assertEqual(data["listed_sum"], 20)
+
+    def test_archive_damaged_block_prevents_deletion(self):
+        self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
+        self.add([listing()])
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="30"):
+            s.maintain(self.path, 113)
+        with s.db(self.path) as c:
+            c.execute("delete from market_blocks where kind='prices'")
+        with (
+            patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="14"),
+            self.assertRaisesRegex(ValueError, "Incomplete auction archive"),
+        ):
+            s.maintain(self.path, 113)
+        with s.db(self.path) as c:
+            self.assertEqual(c.execute("select count(*) from history").fetchone()[0], 1)
+            self.assertEqual(
+                c.execute("select pruned from market_days").fetchone()[0], 0
+            )
+
+    def test_archive_late_feed_rebuild_and_age_tiers(self):
+        self.t = (int(time.time()) // s.DAY - 2) * s.DAY + 10
+        self.add([listing()])
+        s.maintain(self.path, 113)
+        self.add([listing(p=45)], 0, "commodities")
+        s.maintain(self.path, 113)
+        self.assertEqual(s.archive_status(self.path)[:2], (1, 2))
+        with patch.object(time, "time", return_value=self.t + 32 * s.DAY):
+            s.maintain(self.path, 113)
+            with s.db(self.path) as c:
+                self.assertEqual(
+                    c.execute(
+                        "select count(*) from market_blocks where kind='detail'"
+                    ).fetchone()[0],
+                    0,
+                )
+            _, prices = next(
+                s.archive_history(self.path, 123, self.t, self.t, prices=True)
+            )
+            self.assertEqual(prices, {"items": [[10, 20]], "commodities": [[10, 45]]})
+        with patch.object(time, "time", return_value=self.t + 367 * s.DAY):
+            s.maintain(self.path, 113)
+            self.assertFalse(
+                list(s.archive_history(self.path, 123, self.t, self.t, prices=True))
+            )
+            self.assertEqual(
+                len(list(s.archive_history(self.path, 123, self.t, self.t))), 1
+            )
+
+    def test_archive_failed_write_rolls_back(self):
+        self.t = (int(time.time()) // s.DAY - 20) * s.DAY + 10
+        self.add([listing()])
+        with (
+            patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="14"),
+            patch.object(s, "pack", side_effect=OSError("full")),
+            self.assertRaises(OSError),
+        ):
+            s.maintain(self.path, 113)
+        self.assertEqual(s.archive_status(self.path), (0, 0, 0))
+        self.assertEqual(s.quote(self.path, 123, 1, 30)[1][0][1], 20)
+
+    def test_archive_backfill_cannot_prune_ahead_of_verified_days(self):
+        day = (int(time.time()) // s.DAY - 22) * s.DAY
+        with s.db(self.path) as c:
+            c.executemany(
+                "insert into history values(?,?,'items',?,1,null,null)",
+                ((i, day, 100 + i) for i in range(1, 10001)),
+            )
+            c.execute(
+                "insert into history values(123,?,'items',111,1,null,null)",
+                (day + s.DAY,),
+            )
+        with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS="14"):
+            s.maintain(self.path, 113)
+            with s.db(self.path) as c:
+                self.assertEqual(
+                    c.execute("select t from history").fetchall(), [(day + s.DAY,)]
+                )
+            self.assertEqual(s.archive_status(self.path)[:2], (1, 10000))
+            self.assertEqual(
+                [r[1] for r in s.quote(self.path, 123, 1, 30)[1]], [223, 111]
+            )
+            s.maintain(self.path, 113)
+            self.assertEqual(s.archive_status(self.path)[:2], (2, 10001))
+            self.assertEqual(
+                [r[1] for r in s.quote(self.path, 123, 1, 30)[1]], [223, 111]
+            )
+
+    def test_archive_default_and_invalid_setting(self):
+        for value in ("", "0", "1", "wrong", "30"):
+            with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS=value):
+                self.assertEqual(s.detail_days(), 30)
