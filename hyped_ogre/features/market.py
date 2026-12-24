@@ -791,17 +791,52 @@ BASKET_NAMES = {
 }
 
 
+def watch_range(c, item, now):
+    # Compare the cheapest unit buyout at each snapshot. Latest wins ties.
+    points = c.execute(
+        """
+        select t,min(p) from history
+        where item=? and t>=? and t<=? and p>0 and q>0
+        group by t order by t desc
+    """,
+        (item, now - store.DAY, now),
+    ).fetchall()
+    if not points:
+        return "No buyout seen in 24h"
+    low_at, low = min(points, key=lambda row: row[1])
+    high_at, high = max(points, key=lambda row: row[1])
+    if low == high:
+        label = "Only snapshot" if len(points) == 1 else "Unchanged · last seen"
+        return f"{label} {compact(low)} at <t:{low_at}:t>"
+    return f"Low {compact(low)} at <t:{low_at}:t> · High {compact(high)} at <t:{high_at}:t>"
+
+
 def watch_lines(c, now):
-    lines = []
+    entries = []
     for item, count, name, price in store.most_requested(c, now):
         label = discord.utils.escape_markdown(
             (name or BASKET_NAMES.get(item) or f"Item {item}")[:48]
         )
-        cost = f"  **{compact(price)}**" if price else ""
-        lines.append(
-            f"**[{label}](https://www.wowhead.com/forever/item={item})**{cost} · {count:,} {'check' if count == 1 else 'checks'}"
+        cost = f" {compact(price)}" if price else ""
+        entries.append(
+            f"**[{label}](https://www.wowhead.com/forever/item={item}){cost} · {count:,} {'check' if count == 1 else 'checks'}**\n"
+            + watch_range(c, item, now)
         )
-    return "\n".join(lines)
+    return entries
+
+
+def watch_fields(title, entries):
+    # Never split an item from its low/high times across Discord fields.
+    fields = []
+    value = ""
+    for entry in entries:
+        if len(value) + 1 + len(entry) > 1024:
+            fields.append((title, value))
+            title = "Watchlist · continued"
+            value = ""
+        value = (value + "\n" + entry).lstrip()
+    fields.append((title, value))
+    return fields
 
 
 def listing_rows(rows):
@@ -930,39 +965,34 @@ def brief(path, now, icons=None) -> discord.Embed | None:
     boes = [row[-1] for row in sorted(groups["BoE watch"], reverse=True)[:3]]
     if boes:
         card.description += heading_list("BoE watch", boes)
-    watch = "Watchlist · Most checked · 7d"
-    prompt = "Type an item name in #auction-house to start the watchlist."
-    tail = (
-        heading_list(watch, requests.splitlines())
-        if requests
-        else f"\n## {watch}\n{prompt}"
-    )
-    # Keep the core board in the description, where Discord supports headings.
-    # If unusually long names overflow, keep whole links intact in a field.
-    if len(card.description) + len(tail) > 4096 and boes:
-        card.description = card.description.removesuffix(
-            heading_list("BoE watch", boes)
-        )
-        card.add_field(name="BoE watch", value=listing_rows(boes), inline=False)
-    if len(card.description) + len(tail) > 4096:
-        tail = ""
+    watch = "Watchlist · 7d checks · 24h prices"
+    entries = requests or [
+        "Type an item name in #auction-house to start the watchlist."
+    ]
+    tail = f"\n## {watch}\n" + "\n".join(entries)
+    # Reserve room for every watchlist entry before optional deal sections.
+    fields = watch_fields(watch, entries)
+    budget = sum(len(title) + len(value) for title, value in fields)
     for name in ("🛒 Potential buys", "📈 Big moves"):
         rows = [row[-1] for row in sorted(groups[name], reverse=True)[:3]]
-        if not rows:
-            continue
-        section = heading_list(name, rows)
-        if len(card.description) + len(section) + len(tail) <= 4096:
-            card.description += section
-        else:
-            card.add_field(name=name, value=listing_rows(rows), inline=False)
-    if tail:
+        while rows:
+            section = heading_list(name, rows)
+            if (
+                not card.fields
+                and len(card.description) + len(section) + len(tail) <= 4096
+            ):
+                card.description += section
+                break
+            value = listing_rows(rows)
+            if len(card) + len(name) + len(value) + budget <= 6000:
+                card.add_field(name=name, value=value, inline=False)
+                break
+            rows.pop()
+    if not card.fields and len(card.description) + len(tail) <= 4096:
         card.description += tail
     else:
-        card.add_field(
-            name=watch,
-            value=listing_rows(requests.splitlines()) or prompt,
-            inline=False,
-        )
+        for title, value in fields:
+            card.add_field(name=title, value=value, inline=False)
     return card
 
 
