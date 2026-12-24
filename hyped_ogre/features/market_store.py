@@ -76,6 +76,9 @@ def maintain(path, house):
         create index if not exists quotes on live(item,p);
         create table if not exists history(item int,t int,f text,p real,q int,added int,removed int,primary key(item,t,f)) without rowid;
         create index if not exists expiry on history(t);
+        create table if not exists price_replies(
+            message integer primary key,item integer,expires integer not null,
+            revision text,retry integer not null default 0);
         create table if not exists price_requests(t integer,item integer,n integer,primary key(t,item)) without rowid;
         create table if not exists report_settings(k text primary key,v);
         create table if not exists price_channel(slot integer primary key,channel integer);
@@ -582,12 +585,11 @@ def claim(path, key):
         )
 
 
-def record_request(path, item):
-    with db(path) as c:
-        c.execute(
-            "insert into price_requests values(?,?,1) on conflict(t,item) do update set n=n+1",
-            (int(time.time()), item),
-        )
+def record_request(c, item):
+    c.execute(
+        "insert into price_requests values(?,?,1) on conflict(t,item) do update set n=n+1",
+        (int(time.time()), item),
+    )
 
 
 def most_requested(c, now):
@@ -601,3 +603,57 @@ def most_requested(c, now):
         """,
         (now - 7 * DAY, now),
     ).fetchall()
+
+
+# Only public Ogre price responses in #auction-house enter this table.
+# Keep message expiry independent of the seven-day aggregate request counts.
+def reply_revision(c):
+    return ":".join(str(t) for (t,) in c.execute("select stamp from feed order by f"))
+
+
+def track_reply(path, message, item):
+    now = int(time.time())
+    with db(path) as c:
+        c.execute("begin immediate")
+        previous = c.execute(
+            "select item from price_replies where message=?", (message,)
+        ).fetchone()
+        if previous and previous[0] is not None:
+            return
+        c.execute(
+            """insert into price_replies(message,item,expires,revision)
+            values(?,?,?,? || ':' || coalesce((select name from names where item=?),''))
+            on conflict(message) do update set item=excluded.item,revision=excluded.revision""",
+            (message, item, now + 2 * DAY, reply_revision(c), item),
+        )
+        if item is not None:
+            record_request(c, item)
+
+
+def due_replies(path, active):
+    now = int(time.time())
+    with db(path) as c:
+        c.execute("begin")
+        return c.execute(
+            """select r.message,r.item,r.expires,? || ':' || coalesce(n.name,'') as current_revision
+            from price_replies r left join names n using(item)
+            where r.retry<=? and (r.expires<=? or (? and r.item is not null and r.revision!=current_revision))
+            order by r.expires limit 25""",
+            (reply_revision(c), now, now, active),
+        ).fetchall()
+
+
+def finish_reply(path, message, revision=None, *, retry=False):
+    with db(path) as c:
+        if retry:
+            c.execute(
+                "update price_replies set retry=? where message=?",
+                (int(time.time()) + 300, message),
+            )
+        elif revision is None:
+            c.execute("delete from price_replies where message=?", (message,))
+        else:
+            c.execute(
+                "update price_replies set revision=?,retry=0 where message=?",
+                (revision, message),
+            )

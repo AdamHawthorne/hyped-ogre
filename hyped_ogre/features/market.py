@@ -257,7 +257,6 @@ BASKETS = {
 }
 WATCH = {
     **store.STAPLES,
-    **BOES,
     **ITEMS,
     12811: "Righteous Orb",
     12800: "Azerothian Diamond",
@@ -769,6 +768,7 @@ class Supplies(discord.ui.View):
 
 
 BASKET_NAMES = {
+    **BOES,
     **WATCH,
     **ITEMS,
     13928: "Grilled Squid",
@@ -836,7 +836,6 @@ def watch_fields(title, entries):
     for entry in entries:
         if len(value) + 1 + len(entry) > 1024:
             fields.append((title, value))
-            title = "Watchlist · continued"
             value = ""
         value = (value + "\n" + entry).lstrip()
     fields.append((title, value))
@@ -865,7 +864,6 @@ def brief(path, now, icons=None) -> discord.Embed | None:
     groups = {
         "🛒 Potential buys": [],
         "📈 Big moves": [],
-        "BoE watch": [],
     }
     changes = {}
     prices = {}
@@ -912,20 +910,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
             prior = [v for _, v, _ in rows[:-1] if v]
             baseline = median(prior) if len(prior) >= 12 else None
             delta = (p - baseline) / baseline if baseline else None
-            if item in BOES:
-                returned = any(r[2] == 0 for r in rows[:-1] if r[0] >= now - 43200)
-                new = (
-                    rows[0][0] >= now - 43200
-                    and c.execute(
-                        "select 1 from samples where f='items' and t<? limit 1",
-                        (rows[0][0],),
-                    ).fetchone()
-                )
-                note = (
-                    " · Back in stock" if returned else " · Newly seen" if new else ""
-                )
-                groups["BoE watch"].append((bool(note), abs(delta or 0), line + note))
-            elif delta is not None and abs(delta) >= 0.10:
+            if delta is not None and abs(delta) >= 0.10:
                 depth = (
                     c.execute(
                         "select sum(q) from live where item=? and p<=?",
@@ -966,10 +951,7 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         return None
     if labels:
         card.description += "\n## Profession trends" + "".join(labels)
-    boes = [row[-1] for row in sorted(groups["BoE watch"], reverse=True)[:3]]
-    if boes:
-        card.description += heading_list("BoE watch", boes)
-    watch = "Watchlist · 7d checks · 24h prices"
+    watch = "Watchlist"
     entries = requests or [
         "Type an item name in #auction-house to start the watchlist."
     ]
@@ -1089,14 +1071,14 @@ class ItemChoice(discord.ui.View):
             await interaction.response.defer()
             result = await asyncio.to_thread(report, cog.path, item, qty, days)
             file = result.pop("file", None)
-            await interaction.edit_original_response(
+            sent = await interaction.edit_original_response(
                 content=result.pop("content", None),
                 view=None,
                 attachments=[file] if file else [],
                 **result,
             )
             if not private and interaction.channel_id == ROOM and "embed" in result:
-                await asyncio.to_thread(store.record_request, cog.path, item)
+                await asyncio.to_thread(store.track_reply, cog.path, sent.id, item)
 
         select.callback = pick
         self.add_item(select)
@@ -1126,10 +1108,12 @@ class Market(commands.Cog):
         self.last_board = None
         self.poll.start()
         self.bulletin.start()
+        self.refresh_replies.start()
 
     def cog_unload(self):
         self.poll.cancel()
         self.bulletin.cancel()
+        self.refresh_replies.cancel()
 
     async def get_feed(self, session, f, suffix, state):
         headers = {}
@@ -1522,6 +1506,55 @@ class Market(commands.Cog):
         self.last_board = payload
         return "Board posted silently."
 
+    @tasks.loop(seconds=30)
+    async def refresh_replies(self):
+        channel = self.bot.get_channel(ROOM)
+        if not channel or channel.guild.id != GUILD_ID:
+            return
+        try:
+            work = await asyncio.to_thread(
+                store.due_replies, self.path, self.room == ROOM
+            )
+            for message, item, expires, revision in work:
+                target = channel.get_partial_message(message)
+                try:
+                    if time.time() >= expires:
+                        await target.delete()
+                        revision = None
+                    elif self.room == ROOM:
+                        # Public searches use the default one unit and seven-day chart.
+                        result = await asyncio.to_thread(report, self.path, item, 1, 7)
+                        if "embed" in result:
+                            await target.edit(
+                                embed=result["embed"],
+                                attachments=[result["file"]],
+                                allowed_mentions=discord.AllowedMentions.none(),
+                            )
+                    else:
+                        continue
+                except discord.NotFound:
+                    revision = None
+                except (
+                    discord.HTTPException,
+                    OSError,
+                    aiohttp.ClientError,
+                    discord.RateLimited,
+                ):
+                    await asyncio.to_thread(
+                        store.finish_reply, self.path, message, retry=True
+                    )
+                    logging.getLogger(__name__).warning(
+                        "Price reply unavailable: %s", message
+                    )
+                    continue
+                await asyncio.to_thread(
+                    store.finish_reply, self.path, message, revision
+                )
+        except (sqlite3.Error, OSError):
+            logging.getLogger(__name__).exception(
+                "Auction price reply maintenance unavailable"
+            )
+
     @commands.Cog.listener()
     async def on_message(self, message):
         if (
@@ -1545,14 +1578,14 @@ class Market(commands.Cog):
             }
         if result and message.channel.id == self.room:
             item = result.pop("requested_item", None)
-            await message.reply(
+            sent = await message.reply(
                 **result,
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
-            if item and message.channel.id == ROOM:
-                await asyncio.to_thread(store.record_request, self.path, item)
+            if message.channel.id == ROOM:
+                await asyncio.to_thread(store.track_reply, self.path, sent.id, item)
 
     @price.autocomplete("item")
     async def suggest(self, interaction: discord.Interaction, current: str):
