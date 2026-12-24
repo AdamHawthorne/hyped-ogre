@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from datetime import UTC
 from email.utils import formatdate
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1242,3 +1243,117 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         for value in ("", "0", "1", "wrong", "30"):
             with patch.dict("os.environ", OGRE_MARKET_DETAIL_DAYS=value):
                 self.assertEqual(s.detail_days(), 30)
+
+    def test_raid_category_times(self):
+        from datetime import datetime
+
+        start = int(datetime(2026, 12, 20, tzinfo=UTC).timestamp())
+        points = [
+            (start + h * 3600, 50 if h % 24 == 4 else 200 if h % 24 == 18 else 100)
+            for h in range(72)
+        ]
+        timing = market.raid_market.timing
+        self.assertEqual(timing([points[:4]], points[3][0]), "Timing pending")
+        self.assertEqual(timing([points[:24]], points[23][0]), "Low 04:00 · High 18:00")
+        self.assertEqual(
+            timing([points, [(t, p * 5000) for t, p in points]], points[-1][0]),
+            "Buy 04:00 · Sell 18:00",
+        )
+        self.assertEqual(timing([points, points[-2:]], points[-1][0]), "Timing pending")
+        self.assertEqual(
+            timing([[(t, 100) for t, p in points]], points[-1][0]), "Prices steady"
+        )
+
+    async def test_one_raid_page(self):
+        now = self.t + 7200
+        self.t = now - 12 * 3600
+        ids = sorted(set(market.COVERAGE).union(*market.raid_market.EXTRAS.values()))
+        for h in range(13):
+            self.add(
+                [
+                    listing(i, p=(100000 if h < 12 else 123456)) | {"item": {"id": i}}
+                    for i in ids
+                ],
+                3600 * h,
+            )
+        self.add([], 12 * 3600, "commodities")
+        with s.db(self.path) as c:
+            for i in ids[:10]:
+                c.execute("insert into price_requests values(?,?,?)", (now, i, 100))
+                c.execute(
+                    "insert into names values(?,?,?)",
+                    (i, "Long auction item name " * 2, now),
+                )
+        payload = market.raid_brief(
+            self.path, now, {"moveto": "<:MoveTo:456>", "telescope": "<:telescope:123>"}
+        )
+        header, body = payload
+        self.assertTrue(header.startswith("## Ogre AH Trends and Checker"))
+        self.assertLessEqual(len((header + body).encode("utf-16-le")) // 2, 3900)
+        for label in (
+            "Flasks",
+            "Food",
+            "Elixirs",
+            "Weapon imbues",
+            "Protection potions",
+            "Combat potions",
+            "Raid utility",
+            "Arcanum supplies",
+            "Enchant materials",
+            "BiS & pre-raid BoEs",
+        ):
+            self.assertIn("### " + label + " · ", body)
+        self.assertIn("### <:telescope:123> Watchlist", body)
+        self.assertEqual(body.count("100 checks"), 10)
+        self.assertIn("### <:MoveTo:456> Big movers", body)
+        self.assertIn("-# 1. [", body)
+        self.assertNotIn("Profession trends", body)
+        self.assertTrue(body.endswith(f"Last updated: <t:{now}:R>"))
+        self.assertTrue(
+            all(
+                any(f"item={i})" in body for i in market.guide_items(key))
+                for key in market.GUIDES
+            )
+        )
+        view = market.raid_view(payload)
+        self.assertEqual(len(view.to_components()), 1)
+        self.assertFalse(view.is_dispatchable())
+        self.assertIsNone(market.raid_brief(self.path, now + 6000))
+
+    async def test_raid_preview_is_private_until_explicit_switch(self):
+        self.add([listing() | {"item": {"id": 13512}}], 7200)
+        self.add([], 7200, "commodities")
+        cog, x = self.schedule_context()
+        cog.previewed = False
+        staff = MagicMock(spec=market.discord.TextChannel)
+        staff.permissions_for.return_value.view_channel = False
+        preview = MagicMock(channel=staff, channel_id=1)
+        preview.response.defer = AsyncMock()
+        preview.followup.send = AsyncMock()
+        s.setting(self.path, "board", 111)
+        s.setting(self.path, "enabled", 1)
+        await market.Market.preview.callback(cog, preview)
+        private = preview.followup.send.await_args.kwargs
+        self.assertTrue(private["ephemeral"])
+        self.assertIsInstance(private["view"], market.discord.ui.LayoutView)
+        self.assertIsNone(s.setting(self.path, "raid_board"))
+        edit = x.channel.get_partial_message.return_value.edit
+        edit.assert_not_awaited()
+        with patch.object(market, "slot", return_value=None):
+            await market.Market.schedule.callback(cog, x, True, raid_board=True)
+            self.assertIsNone(edit.await_args.kwargs["embed"])
+            self.assertIsInstance(
+                edit.await_args.kwargs["view"], market.discord.ui.LayoutView
+            )
+            await market.Market.bulletin.coro(cog)
+            edit.assert_awaited_once()
+            self.add([listing(p=333) | {"item": {"id": 13512}}], 7260)
+            await market.Market.bulletin.coro(cog)
+            self.assertEqual(edit.await_count, 2)
+            x.channel.send.assert_not_awaited()
+        with patch.object(market, "slot", return_value="2026-12-24-21"):
+            await market.Market.bulletin.coro(cog)
+            sent = x.channel.send.await_args.kwargs
+            self.assertTrue(sent["silent"])
+            self.assertNotIn("embed", sent)
+            self.assertIsInstance(sent["view"], market.discord.ui.LayoutView)

@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.emojis import markup
-from . import market_lab
+from . import market_lab, raid_market
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
@@ -769,6 +769,7 @@ class Supplies(discord.ui.View):
 
 
 BASKET_NAMES = {
+    **raid_market.NAMES,
     **BOES,
     **WATCH,
     **ITEMS,
@@ -963,6 +964,135 @@ def brief(path, now, icons=None) -> discord.Embed | None:
         for title, value in fields:
             card.add_field(name=title, value=value, inline=False)
     return card
+
+
+def raid_brief(path, now, icons=None):
+    """One raid board. Reserve the entire Watchlist before allocating rows."""
+    icons = icons or {}
+    categories = {**ESSENTIALS, **raid_market.EXTRAS}
+    coverage = {i: {key for key in GUIDES if i in guide_items(key)} for i in COVERAGE}
+    ids = set().union(*categories.values())
+    with store.db(path) as c:
+        c.execute("begin")
+        stamps = dict(c.execute("select f,stamp from feed"))
+        if any(f not in stamps or now - stamps[f] > store.MAX_INTERVAL for f in FEEDS):
+            return None
+        end = min(stamps[f] for f in FEEDS)
+        requests = watch_lines(c, now)
+        sales = popularity(c, now, ids)
+        prices = {}
+        history = {}
+        movers = []
+        for item in sorted(ids):
+            p = c.execute(
+                "select min(p) from live where item=? and p>0 and q>0", (item,)
+            ).fetchone()[0]
+            if not p:
+                continue
+            prices[item] = p
+            points = c.execute(
+                """select t,min(p) from history where item=? and t>? and t<=?
+                and p>0 and q>0 group by t order by t""",
+                (item, end - 7 * store.DAY, end),
+            ).fetchall()
+            history[item] = points
+            prior = [v for t, v in points if t < end]
+            if len(prior) >= 12:
+                delta = p / median(prior) - 1
+                if abs(delta) >= 0.10:
+                    movers.append((abs(delta), item, delta))
+    if not prices and not requests:
+        return None
+    # Match the requested recipes board (Components V2). All TextDisplays
+    # together share a single text limit. Keep whole rows and all ten checks.
+    heading = "## Ogre AH Trends and Checker\n-# UK time · 24h lows/highs · Buy/sell based on up to 7 days"
+    footer = f"-# Last updated: <t:{end}:R>"
+    watch = f"### {icons.get('telescope', '🔭')} Watchlist"
+    watch_rows = []
+    for entry in requests:
+        first, _, last = entry.partition("\n")
+        last = re.sub(
+            r"<t:(\d+):t>",
+            lambda m: datetime.fromtimestamp(int(m[1]), UK).strftime("%H:%M"),
+            last.strip(),
+        )
+        watch_rows.append(f"-# {first}\n-# {last}")
+    tail = [
+        watch,
+        *(
+            watch_rows
+            or ["-# Type an item name in #auction-house to start the watchlist."]
+        ),
+        footer,
+    ]
+    groups = {}
+    for title, items in categories.items():
+        ranked_ids = list(raid_market.rank(items, prices, coverage, sales))
+        if ranked_ids:
+            groups["Weapon imbues" if title == "Weapon buffs" else title] = ranked_ids
+
+    def line(i, rank):
+        spec = raid_market.SPECS.get(i)
+        return f"-# {rank}. {link(i)} · {compact(prices[i])}" + (
+            f" · {spec}" if spec else ""
+        )
+
+    # Reserve the longest timing label up front. Use UTF-16 units to
+    # leave enough room for supplementary characters in names and emoji.
+    def size(s):
+        return len(s.encode("utf-16-le")) // 2 + 1
+
+    budget = 3900 - size(heading) - sum(map(size, tail))
+    budget -= sum(size(f"### {k} · Buy 00:00 · Sell 00:00") for k in groups)
+    chosen = {k: [] for k in groups}
+
+    def add_round(idx):
+        nonlocal budget
+        for title, items in groups.items():
+            if idx >= len(items):
+                continue
+            item = items[idx]
+            n = size(line(item, len(chosen[title]) + 1))
+            if n <= budget:
+                chosen[title].append(item)
+                budget -= n
+
+    add_round(0)
+    if movers:
+        name = f"### {icons.get('moveto', markup('MoveTo'))} Big movers"
+        changes = []
+        for _, i, d in sorted(movers, reverse=True)[:3]:
+            change = f"-# {len(changes) + 1}. {link(i)} · {compact(prices[i])} · {d:+.0%} vs median"
+            need = size(change) + (0 if changes else size(name))
+            if need <= budget:
+                changes.append(change)
+                budget -= need
+        if changes:
+            tail = [name, *changes, *tail]
+    for idx in range(1, max(map(len, groups.values()), default=0)):
+        add_round(idx)
+    lines = []
+    for title, items in chosen.items():
+        if items:
+            timing = raid_market.timing([history[i] for i in items], end)
+            lines.append(f"### {title} · {timing}")
+            lines.extend(line(i, n) for n, i in enumerate(items, 1))
+    return heading, "\n".join(lines + tail)
+
+
+def raid_view(payload):
+    heading, body = payload
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(
+        discord.ui.Container(
+            discord.ui.Section(
+                discord.ui.TextDisplay(heading), accessory=discord.ui.Thumbnail(THUMB)
+            ),
+            discord.ui.TextDisplay(body),
+            accent_color=0xE9B95C,
+        )
+    )
+    return view
 
 
 def query_text(raw):
@@ -1382,16 +1512,14 @@ class Market(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         card = await asyncio.to_thread(
-            brief, self.path, time.time(), profession_icons(interaction.guild)
+            raid_brief, self.path, time.time(), profession_icons(interaction.guild)
         )
         if card is None:
             await interaction.followup.send(
                 "Waiting for fresh auction and commodity prices.", ephemeral=True
             )
             return
-        await interaction.followup.send(
-            embed=card, view=Supplies(self.path), ephemeral=True
-        )
+        await interaction.followup.send(view=raid_view(card), ephemeral=True)
         self.previewed = True
 
     @market.command(
@@ -1399,7 +1527,15 @@ class Market(commands.Cog):
         description="Post the first board now and schedule 09:00 and 21:00 UK reports, or disable them",
     )
     @app_commands.checks.has_permissions(administrator=True)
-    async def schedule(self, interaction: discord.Interaction, enabled: bool):
+    @app_commands.describe(
+        raid_board="Use the raid preview on the public board. Leave blank to keep the current layout."
+    )
+    async def schedule(
+        self,
+        interaction: discord.Interaction,
+        enabled: bool,
+        raid_board: bool | None = None,
+    ):
         if enabled and (
             not self.previewed or self.room != ROOM or interaction.channel_id != ROOM
         ):
@@ -1416,6 +1552,10 @@ class Market(commands.Cog):
             elif self.room != ROOM or interaction.guild_id != GUILD_ID:
                 message = "Enable /market channel in #auction-house first."
             else:
+                if raid_board is not None:
+                    await asyncio.to_thread(
+                        store.setting, self.path, "raid_board", int(raid_board)
+                    )
                 await asyncio.to_thread(store.setting, self.path, "enabled", 1)
                 try:
                     result = await self.publish_board(interaction.channel, initial=True)
@@ -1455,8 +1595,12 @@ class Market(commands.Cog):
             and not await asyncio.to_thread(store.setting, self.path, "first_pending")
         ):
             return
+        raid = await asyncio.to_thread(store.setting, self.path, "raid_board")
         card = await asyncio.to_thread(
-            brief, self.path, time.time(), profession_icons(channel.guild)
+            raid_brief if raid else brief,
+            self.path,
+            time.time(),
+            profession_icons(channel.guild),
         )
         if card is None:
             if initial and not board:
@@ -1464,11 +1608,29 @@ class Market(commands.Cog):
             return "Waiting for fresh prices. I'll check again in a minute."
         if self.room != ROOM:
             return "Channel changed. No board posted."
-        payload = card.to_dict()
+        payload = card if raid else card.to_dict()
+        # A message converted to Components V2 cannot be changed back to an
+        # embed. Use a fresh silent post on an explicit switch back.
+        if (
+            board
+            and not raid
+            and await asyncio.to_thread(store.setting, self.path, "board_v2")
+        ):
+            board = None
         if board and not due:
             if initial or payload != self.last_board:
                 try:
-                    await channel.get_partial_message(board).edit(embed=card)
+                    message = channel.get_partial_message(board)
+                    if raid:
+                        await message.edit(
+                            content=None,
+                            embed=None,
+                            view=raid_view(card),
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                        await asyncio.to_thread(store.setting, self.path, "board_v2", 1)
+                    else:
+                        await message.edit(embed=card)
                 except discord.NotFound:
                     await asyncio.to_thread(store.setting, self.path, "board", 0)
                     if not initial:
@@ -1485,11 +1647,15 @@ class Market(commands.Cog):
         await asyncio.to_thread(store.setting, self.path, "first_pending", 0)
         sent = await channel.send(
             silent=True,
-            embed=card,
-            view=Supplies(self.path),
             allowed_mentions=discord.AllowedMentions.none(),
+            **(
+                {"view": raid_view(card)}
+                if raid
+                else {"embed": card, "view": Supplies(self.path)}
+            ),
         )
         await asyncio.to_thread(store.setting, self.path, "board", sent.id)
+        await asyncio.to_thread(store.setting, self.path, "board_v2", int(bool(raid)))
         self.last_board = payload
         return "Board posted silently."
 
