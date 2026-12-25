@@ -1302,7 +1302,9 @@ class Market(commands.Cog):
                 for stage, suffix in FEEDS.items():
                     await self.get_feed(session, stage, suffix, state)
                 stage = "item names"
-                await asyncio.to_thread(store.seed_names, self.path, BASKET_NAMES)
+                await asyncio.to_thread(
+                    store.seed_market_names, self.path, BASKET_NAMES
+                )
                 await self.index_names(session, index_until)
             for (item,) in await asyncio.to_thread(store.fallback_ids, self.path):
                 if not self.next_wowhead <= time.monotonic() < index_until:
@@ -1436,7 +1438,7 @@ class Market(commands.Cog):
                         await asyncio.to_thread(store.retry_fallback, self.path, item)
                     delay = r.headers.get("Retry-After", "600")
                     self.next_wowhead = time.monotonic() + max(
-                        600,
+                        store.DAY if r.status == 403 else 600,
                         int(delay) if delay.isdecimal() and len(delay) < 9 else 600,
                     )
                     return
@@ -1924,7 +1926,7 @@ async def setup(bot):
     if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
         await asyncio.to_thread(store.maintain, path, HOUSE, schema_only=True)
-        await asyncio.to_thread(store.seed_names, path, BASKET_NAMES)
+        await asyncio.to_thread(store.seed_market_names, path, BASKET_NAMES)
         room = await asyncio.to_thread(store.channel, path)
         cog = Market(bot)
         cog.room = room
