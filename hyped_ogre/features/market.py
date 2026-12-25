@@ -1234,6 +1234,14 @@ def lab_report(c, now, item_id=None):
         card.url = f"https://www.wowhead.com/forever/item={item_id}"
         for row in rows:
             section(row.feed.capitalize(), market_insights.item_text(row, compact))
+            if row.feed == "commodities":
+                section(
+                    "72h paper trade",
+                    market_insights.plan_text(
+                        states[row.feed][1], str(item_id), compact
+                    ),
+                )
+            section("UK trading windows", market_insights.windows(c, row))
         if not rows:
             section(
                 "No current data",
@@ -1287,6 +1295,13 @@ def lab_report(c, now, item_id=None):
             "Virtual portfolios · 1,000g each",
             market_insights.paper_results(states["commodities"][1]),
         )
+        portfolio = states["commodities"][1]
+        if "trials" in portfolio:
+            section(
+                "72h resale experiments",
+                market_insights.opportunities(portfolio, link, compact),
+            )
+            section("Strategy comparison", market_insights.comparison(c, portfolio))
     card.set_footer(
         text="Asking prices only. Simulations assume a 5% cut and 1% cost. Unsold trades are written off after 72h."
     )
@@ -1312,6 +1327,9 @@ class Market(commands.Cog):
         self.name_lock = asyncio.Lock()
         self.next_lookup = 0
         self.next_wowhead = 0
+        self.name_errors = {}
+        self.name_batch = "pending"
+        self.fallback_result = "pending"
         self.previewed = False
         self.board_lock = asyncio.Lock()
         self.last_board = None
@@ -1357,7 +1375,7 @@ class Market(commands.Cog):
                     f,
                     r.headers["Last-Modified"],
                     tmp,
-                    research=set(WATCH).union(*BASKETS.values()),
+                    research=set(BASKET_NAMES),
                 )
 
     @tasks.loop(seconds=POLL)
@@ -1384,33 +1402,10 @@ class Market(commands.Cog):
                 for stage, suffix in FEEDS.items():
                     await self.get_feed(session, stage, suffix, state)
                 stage = "item names"
-                await asyncio.to_thread(store.seed_names, self.path, BASKET_NAMES)
-                deadline = min(index_until, time.monotonic() + 120)
-                for (item,) in await asyncio.to_thread(store.missing, self.path):
-                    if time.monotonic() >= deadline:
-                        break
-                    async with session.get(
-                        f"{BASE}/item/{item}",
-                        params={"namespace": "static-forever-eu", "locale": "en_GB"},
-                        allow_redirects=False,
-                        timeout=8,
-                    ) as r:
-                        if r.status == 429:
-                            self.retry = time.time() + max(
-                                600, int(r.headers.get("Retry-After", "600"))
-                            )
-                        if r.status not in (200, 404):
-                            raise RuntimeError(f"HTTP {r.status}")
-                        row = await r.json() if r.status == 200 else {}
-                        name = (
-                            row.get("name")
-                            if isinstance(row, dict) and row.get("id") == item
-                            else None
-                        )
-                        await asyncio.to_thread(
-                            store.save_name, self.path, item, english(name)
-                        )
-                    await asyncio.sleep(0.25)
+                await asyncio.to_thread(
+                    store.seed_market_names, self.path, BASKET_NAMES
+                )
+                await self.index_names(session, index_until)
             for (item,) in await asyncio.to_thread(store.fallback_ids, self.path):
                 if not self.next_wowhead <= time.monotonic() < index_until:
                     break
@@ -1418,7 +1413,8 @@ class Market(commands.Cog):
                 await asyncio.sleep(2)
             self.error = "OK"
             self.failures = 0
-            self.retry = 0
+            if self.retry <= time.time():
+                self.retry = 0
         except Exception as exc:  # noqa: BLE001 - preserve scheduler and suppress API details
             self.failures += 1
             reason = (
@@ -1460,6 +1456,63 @@ class Market(commands.Cog):
             ephemeral=True,
         )
 
+    async def index_names(self, session, index_until):
+        deadline = min(index_until, time.monotonic() + 120)
+        self.name_errors = {
+            i: t for i, t in self.name_errors.items() if t > time.monotonic()
+        }
+        found = missed = errors = 0
+        reason = ""
+        for (item,) in await asyncio.to_thread(store.missing, self.path):
+            if time.monotonic() >= deadline:
+                break
+            if item in self.name_errors:
+                continue
+            failure = None
+            try:
+                async with session.get(
+                    f"{BASE}/item/{item}",
+                    params={"namespace": "static-forever-eu", "locale": "en_GB"},
+                    allow_redirects=False,
+                    timeout=8,
+                ) as r:
+                    if r.status == 429:
+                        delay = r.headers.get("Retry-After", "600")
+                        self.retry = time.time() + max(
+                            600,
+                            int(delay) if delay.isdecimal() and len(delay) < 9 else 600,
+                        )
+                    if r.status not in (200, 404):
+                        failure = f"HTTP {r.status}"
+                        if r.status < 500:
+                            reason = failure
+                            errors += 1
+                            break
+                    else:
+                        row = await r.json() if r.status == 200 else {}
+                        name = (
+                            english(row.get("name"))
+                            if isinstance(row, dict) and row.get("id") == item
+                            else None
+                        )
+                        await asyncio.to_thread(store.save_name, self.path, item, name)
+                        if name:
+                            found += 1
+                        else:
+                            missed += 1
+            except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                failure = type(exc).__name__
+            if failure:
+                reason = failure
+                self.name_errors[item] = time.monotonic() + 3600
+                errors += 1
+                if errors >= 3:
+                    break
+            await asyncio.sleep(0.25)
+        self.name_batch = f"<t:{int(time.time())}:R> · {found} found · {missed} misses"
+        if errors:
+            self.name_batch += f" · {errors} errors ({reason})"
+
     async def wowhead_lookup(self, item):
         if item in store.STAPLES or time.monotonic() < self.next_wowhead:
             return
@@ -1476,26 +1529,36 @@ class Market(commands.Cog):
                     allow_redirects=False,
                 ) as r,
             ):
+                self.fallback_at = int(time.time())
+                self.fallback_result = f"HTTP {r.status}"
                 if r.status == 404:
                     return
                 if r.status != 200:
+                    if r.status >= 500 or r.status == 429:
+                        await asyncio.to_thread(store.retry_fallback, self.path, item)
                     delay = r.headers.get("Retry-After", "600")
                     self.next_wowhead = time.monotonic() + max(
-                        600,
+                        store.DAY if r.status == 403 else 600,
                         int(delay) if delay.isdecimal() and len(delay) < 9 else 600,
                     )
                     return
                 data = bytearray()
                 async for block in r.content.iter_chunked(8192):
                     if len(data) + len(block) > 131072:
+                        self.fallback_result = "response too large"
                         return
                     data.extend(block)
+                self.fallback_result = "no matching XML"
                 name = wowhead_name(data, item)
                 if name:
                     await asyncio.to_thread(store.save_fallback, self.path, item, name)
+                    self.fallback_result = "found"
                 elif b"<wowhead>" not in data:
                     self.next_wowhead = time.monotonic() + 600
-        except (aiohttp.ClientError, TimeoutError, ValueError):
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            self.fallback_at = int(time.time())
+            self.fallback_result = type(exc).__name__
+            await asyncio.to_thread(store.retry_fallback, self.path, item)
             self.next_wowhead = time.monotonic() + 60
 
     async def resolve_id(self, item):
@@ -1911,7 +1974,8 @@ class Market(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         if details:
             body = await asyncio.to_thread(self.research_status, True, item_id)
-            await interaction.followup.send(body, ephemeral=True)
+            for chunk in [body[i : i + 1950] for i in range(0, len(body), 1950)]:
+                await interaction.followup.send(chunk, ephemeral=True)
         else:
             card = await asyncio.to_thread(self.read_market, item_id)
             await interaction.followup.send(embed=card, ephemeral=True)
@@ -1919,11 +1983,10 @@ class Market(commands.Cog):
     @lab.autocomplete("item_id")
     async def suggest_lab(self, interaction: discord.Interaction, current: str):
         query = str(current or "").casefold()
-        tracked = set(WATCH).union(*BASKETS.values())
         return [
             app_commands.Choice(name=f"{name} (#{i})", value=i)
             for i, name in sorted(BASKET_NAMES.items(), key=lambda x: x[1])
-            if i in tracked and (query in name.casefold() or str(i).startswith(query))
+            if query in name.casefold() or str(i).startswith(query)
         ][:25]
 
     @market.command(name="status", description="Collector freshness, cadence and disk")
@@ -1935,12 +1998,25 @@ class Market(commands.Cog):
             f"EU PvP Horde #{self.house} · poll {POLL}s · {self.error}",
             freshness(state),
         ]
-        known, total = await asyncio.to_thread(store.name_coverage, self.path)
+        known, total, recent, primary, fallback, waiting = await asyncio.to_thread(
+            store.name_progress, self.path
+        )
         lines.append(
             f"Item names · {known:,}/{total:,} live IDs ({known / total:.1%}) · {total - known:,} missing"
             if total
             else "Item names · no live IDs yet"
         )
+        lines.append(
+            f"Names saved (live, 24h) · {recent:,} · due Blizzard {primary:,} · Wowhead {fallback:,} · cooling down {waiting:,}"
+        )
+        lines.append(f"Last Blizzard batch · {getattr(self, 'name_batch', 'pending')}")
+        last = f"<t:{self.fallback_at}:R>" if hasattr(self, "fallback_at") else ""
+        lines.append(
+            f"Last Wowhead · {getattr(self, 'fallback_result', 'pending')} {last}"
+        )
+        delay = getattr(self, "next_wowhead", 0) - time.monotonic()
+        if delay > 2:
+            lines.append(f"Wowhead paused until <t:{int(time.time() + delay)}:R>")
         stats = await asyncio.to_thread(store.cadence, self.path)
         for f, (_, t, k, prev) in state.items():
             count, typical, gaps = stats.get(f, (0, None, 0))
@@ -1974,7 +2050,7 @@ async def setup(bot):
     if os.getenv("FOREVER_PVP_HORDE_HOUSE") == str(HOUSE):
         path = Path(os.getenv("DB_PATH", "bot.db")).with_name("market.db")
         await asyncio.to_thread(store.maintain, path, HOUSE, schema_only=True)
-        await asyncio.to_thread(store.seed_names, path, BASKET_NAMES)
+        await asyncio.to_thread(store.seed_market_names, path, BASKET_NAMES)
         room = await asyncio.to_thread(store.channel, path)
         cog = Market(bot)
         cog.room = room
