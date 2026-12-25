@@ -888,6 +888,44 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(s.time, "time", return_value=time.time() + 3601):
             self.assertEqual(s.fallback_ids(self.path), [(456,), (123,)])
 
+    def test_local_forever_names_fill_live_gaps_only(self):
+        names = s.forever_names()
+        self.assertEqual(len(names), 23758)
+        self.assertEqual(names[268605], "Letter of Recommendation: Alchemy")
+        self.assertEqual(names[14867], "Warleader's Leggings")
+        self.assertEqual(names[1168], "Skullflame Shield")
+        self.add(
+            [listing(i) | {"item": {"id": i}} for i in (268605, 14867, 1168, 99999999)]
+        )
+        s.save_name(self.path, 1168, "Existing verified name")
+        s.save_name(self.path, 268605, None)
+        self.assertTrue(s.claim_fallback(self.path, 268605))
+        for _ in range(2):
+            s.seed_market_names(self.path, {})
+        self.assertEqual(s.name_coverage(self.path), (3, 4))
+        self.assertEqual(
+            s.lookup(self.path, "Warleader's Leggings"), [(14867, names[14867])]
+        )
+        self.assertEqual(
+            s.lookup(self.path, "existing"), [(1168, "Existing verified name")]
+        )
+        self.assertEqual(s.missing(self.path), [(99999999,)])
+        self.assertFalse(s.fallback_ids(self.path))
+        with s.db(self.path) as c:
+            self.assertEqual(c.execute("select count(*) from names").fetchone()[0], 3)
+
+    async def test_forbidden_pauses_fallback_for_day(self):
+        self.add([listing()])
+        cog, _ = self.schedule_context()
+        cog.next_wowhead = 0
+        with patch.object(market.aiohttp, "ClientSession") as factory:
+            factory.return_value.__aenter__.return_value = MagicMock()
+            response = factory.return_value.__aenter__.return_value.get.return_value.__aenter__.return_value
+            response.status = 403
+            response.headers = {}
+            await cog.wowhead_lookup(123)
+            self.assertGreater(cog.next_wowhead, time.monotonic() + s.DAY - 5)
+
     def test_fallback_priority_and_retry(self):
         self.add([listing(), listing(2) | {"item": {"id": 456}}])
         for item in (123, 456):

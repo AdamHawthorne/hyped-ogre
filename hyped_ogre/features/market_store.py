@@ -1,5 +1,6 @@
 """EU Forever PvP Horde. Each feed advances independently, atomically."""
 
+import gzip
 import itertools
 import json
 import os
@@ -9,6 +10,8 @@ import time
 import zlib
 from contextlib import closing, contextmanager
 from email.utils import parsedate_to_datetime
+from functools import cache
+from pathlib import Path
 from statistics import median
 
 import ijson
@@ -500,6 +503,33 @@ def seed_names(path, catalog):
         on conflict(item) do update set name=excluded.name,updated=excluded.updated
         where names.name is null""",
             ((i, n, int(time.time()), i) for i, n in catalog.items()),
+        )
+
+
+@cache
+def forever_names():
+    # Bundled by scripts/build_forever_names.py. No network access during polling.
+    with gzip.open(
+        Path(__file__).with_name("forever_names.tsv.gz"), "rt", encoding="utf-8"
+    ) as f:
+        return {
+            int(item): name
+            for item, name in (line.rstrip("\n").split("\t") for line in f)
+        }
+
+
+def seed_market_names(path, catalog):
+    seed_names(path, catalog)
+    names = forever_names()
+    with db(path) as c:
+        missing = c.execute("""select ids.item from (select distinct item from live) ids
+            left join names n using(item) where n.name is null""").fetchall()
+        now = int(time.time())
+        c.executemany(
+            """insert into names(item,name,updated) values(?,?,?)
+            on conflict(item) do update set name=excluded.name,updated=excluded.updated
+            where names.name is null""",
+            ((item, names[item], now) for (item,) in missing if item in names),
         )
 
 
