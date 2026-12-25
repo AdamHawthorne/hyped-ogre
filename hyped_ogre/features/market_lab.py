@@ -11,14 +11,16 @@ import math
 import zlib
 from statistics import median
 
+from . import market_profit as profit
+
 HOUR = 3600
 DAY = 24 * HOUR
 HORIZONS = (6, 12, 24, 48, 72)
 CAPITAL = 1000 * 10000
 # Simulation assumptions. Charge a 1% non-refundable listing reserve in
 # addition to a 5% sale cut. Actual listing deposits are item-specific.
-RESERVE = 0.01
-CUT = 0.05
+RESERVE = profit.RESERVE_PERCENT / 100
+CUT = profit.CUT_PERCENT / 100
 # Forever spell 18560 and 16153 respectively. Input costs exclude cooldowns.
 RECIPES = {14342: (14256, 2), 12359: (10620, 1)}
 # Limit compressed payloads in addition to the time limits. SQLite page
@@ -221,7 +223,7 @@ def learn(c, feed, t, book, state):
             r[0]
             for r in c.execute(
                 """select p from history where item=? and f=?
-            and t between ? and ? and p>0""",
+            and t between ? and ? and p>0 order by t""",
                 (int(item), feed, t - 7 * DAY, t),
             )
         ]
@@ -229,6 +231,10 @@ def learn(c, feed, t, book, state):
             continue
         baseline = median(prices)
         row["baseline"] = baseline
+        if len(prices) >= 13 and feed == "commodities":
+            prior = median(prices[:-1])
+            row["prior"] = prior
+            row["noise"] = median(abs(p / prior - 1) for p in prices[:-1])
         x = features(t, row, baseline)
         estimates = {}
         for horizon, model in models.items():
@@ -241,13 +247,16 @@ def learn(c, feed, t, book, state):
 
 
 def simulate(c, t, book, forecasts, state):
-    """Two isolated books. Place one order per strategy per tick, fill next tick.
+    """Isolated paper books. Place one order per strategy per tick, fill next tick.
 
     Require fresh commodity evidence on exit, write unsold stock down to zero
     after 72h. These are intentionally conservative paper rules, not sales data.
     """
     accounts = state.setdefault("accounts", {})
-    for strategy in ("median", "model"):
+    strategies = ["median", "model"]
+    if "trials" in state:
+        strategies.append("profit")
+    for strategy in strategies:
         a = accounts.setdefault(
             strategy, {"cash": CAPITAL, "held": {}, "wins": 0, "closed": 0, "unsold": 0}
         )
@@ -255,19 +264,10 @@ def simulate(c, t, book, forecasts, state):
         for item, pos in list(held.items()):
             row = book.get(item)
             age = t - pos["opened"]
-            eligible = (
-                age <= 72 * HOUR
-                and row
-                and row["comparable"]
-                and row["price"] >= pos["target"]
-                and row["partial"] >= pos["qty"]
-                and (row["partial_floor"] or 0) >= pos["target"]
-            )
+            eligible = 0 < age <= profit.WINDOW and profit.exit_seen(row, pos)
             if not eligible and age < 72 * HOUR:
                 continue
-            proceeds = (
-                math.floor(pos["target"] * pos["qty"] * (1 - CUT)) if eligible else 0
-            )
+            proceeds = profit.net(pos["target"], pos["qty"]) if eligible else 0
             a["cash"] += proceeds
             a["closed"] += 1
             a["wins"] += int(proceeds > pos["cost"])
@@ -288,6 +288,24 @@ def simulate(c, t, book, forecasts, state):
             )
             del held[item]
         order = a.pop("pending", None)
+        if strategy == "profit":
+            if order:
+                item = order["item"]
+                fill = profit.entry(book.get(item), order, t)
+                if fill and fill["cost"] <= a["cash"] and item not in held:
+                    a["cash"] -= fill["cost"]
+                    held[item] = fill
+            if len(held) < 10:
+                options = [
+                    plan
+                    for key, plan in state["plans"].items()
+                    if key not in held
+                    and (plan["ev"] or 0) > 0
+                    and plan["cost"] <= a["cash"]
+                ]
+                if options:
+                    a["pending"] = max(options, key=profit.rank)
+            continue
         if order and 0 < t - order["t"] <= 5400:
             item = order["item"]
             row = book.get(item)
@@ -344,14 +362,26 @@ def process(c, feed, t, comparable, focus, now):
     state = decode(old[1]) if old else {}
     forecasts = learn(c, feed, t, book, state)
     if feed == "commodities" and 0 <= now - t <= 5400:
-        if (
-            not old
-            or old[0]
-            != c.execute("select stamp from feed where f=?", (feed,)).fetchone()[0]
-        ):
+        continuous = bool(
+            comparable
+            and old
+            and old[0]
+            == c.execute("select stamp from feed where f=?", (feed,)).fetchone()[0]
+            and 0 < t - old[0] <= 5400
+        )
+        if not continuous:
             for account in state.get("accounts", {}).values():
                 account.pop("pending", None)
+        profit.update(state, t, book, continuous)
         simulate(c, t, book, forecasts, state)
+        for a in state["accounts"].values():
+            # Indicative liquidation at current lowest ask. Missing quotes mark at zero.
+            a["mark"] = a["cash"] + sum(
+                profit.net(math.floor(book[k]["price"]), pos["qty"])
+                for k, pos in a["held"].items()
+                if k in book
+            )
+            a["unpriced"] = sum(k not in book for k in a["held"])
     state.update(items=len(book), predicted=len(forecasts))
     c.execute(
         "insert or replace into lab_state values(?,?,?)", (feed, t, encode(state))
