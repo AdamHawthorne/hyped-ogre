@@ -336,9 +336,7 @@ def maintain(path, house, *, schema_only=False):
             "delete from price_requests where t<=?", (int(time.time()) - 7 * DAY,)
         )
         c.execute("delete from names where name is null and updated<=?", (cutoff,))
-        c.execute(
-            "delete from wowhead_attempts where attempted<=?", (int(time.time()) - DAY,)
-        )
+        c.execute("delete from wowhead_attempts where attempted<=?", (now - 7 * DAY,))
         c.execute(
             "delete from live where f in(select f from feed where stamp<=?)",
             (live_cutoff,),
@@ -505,11 +503,37 @@ def seed_names(path, catalog):
         )
 
 
-def name_coverage(path):
+def name_progress(path):
+    now = int(time.time())
     with db(path) as c:
-        rows = c.execute("""select ids.item,n.name from (select distinct item from live) ids
-        left join names n on ids.item=n.item""").fetchall()
-    return sum(bool(name or i in STAPLES) for i, name in rows), len(rows)
+        rows = c.execute("""select ids.item,n.name,n.updated,w.attempted
+        from (select distinct item from live) ids
+        left join names n using(item) left join wowhead_attempts w using(item)""").fetchall()
+    known = new = blizzard = fallback = waiting = 0
+    for item, name, updated, attempted in rows:
+        if name or item in STAPLES:
+            known += 1
+            new += bool(name and updated >= now - DAY)
+        elif updated is None or updated < now - DAY:
+            blizzard += 1
+        elif attempted is None or attempted <= now - DAY:
+            fallback += 1
+        else:
+            waiting += 1
+    return known, len(rows), new, blizzard, fallback, waiting
+
+
+def name_coverage(path):
+    return name_progress(path)[:2]
+
+
+def retry_fallback(path, item):
+    # Keep the existing daily claim format. A transient error uses a one-hour cooldown.
+    with db(path) as c:
+        c.execute(
+            "update wowhead_attempts set attempted=? where item=?",
+            (int(time.time()) - DAY + 3600, item),
+        )
 
 
 def fallback_ids(path):
@@ -520,7 +544,7 @@ def fallback_ids(path):
         left join (select item,max(t) as last from price_requests group by item) r using(item)
         where n.name is null and (w.attempted is null or w.attempted<=?)
         and (r.last is not null or exists(select 1 from live where item=n.item))
-        order by r.last desc,n.updated,n.item limit 32""",
+        order by r.last desc,w.attempted,n.updated,n.item limit 32""",
             (time.time() - DAY,),
         ).fetchall()
 

@@ -840,6 +840,54 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             "1/2 live IDs (50.0%) · 1 missing", x.followup.send.await_args.args[0]
         )
 
+    async def test_failed_name_does_not_block_other_items(self):
+        self.add([listing(i) | {"item": {"id": i}} for i in (50001, 50002, 50003)])
+        cog, _ = self.schedule_context()
+        cog.name_errors = {}
+        session = MagicMock()
+        first, second, third = MagicMock(), MagicMock(), MagicMock()
+        first.__aenter__.return_value.status = 503
+        second.__aenter__.return_value.status = 404
+        third.__aenter__.return_value.status = 200
+        third.__aenter__.return_value.json = AsyncMock(
+            return_value={"id": 50003, "name": "Example"}
+        )
+        session.get.side_effect = [first, second, third]
+        with patch.object(market.asyncio, "sleep", AsyncMock()):
+            await cog.index_names(session, time.monotonic() + 60)
+        self.assertIn("HTTP 503", cog.name_batch)
+        self.assertEqual(s.name_progress(self.path), (1, 3, 1, 1, 1, 0))
+        self.assertEqual(s.fallback_ids(self.path), [(50002,)])
+        self.assertIn(50001, cog.name_errors)
+        self.assertTrue(s.claim_fallback(self.path, 50002))
+        self.assertEqual(s.name_progress(self.path), (1, 3, 1, 1, 0, 1))
+
+    async def test_name_rate_limit_preserved(self):
+        self.add([listing()])
+        cog, _ = self.schedule_context()
+        cog.name_errors = {}
+        session = MagicMock()
+        r = session.get.return_value.__aenter__.return_value
+        r.status = 429
+        r.headers = {"Retry-After": "1200"}
+        await cog.index_names(session, time.monotonic() + 60)
+        self.assertGreater(cog.retry, time.time() + 1190)
+        self.assertIn("HTTP 429", cog.name_batch)
+        self.assertEqual(s.missing(self.path), [(123,)])
+
+    async def test_fallback_timeout_retries_after_untried(self):
+        self.add([listing(), listing(2) | {"item": {"id": 456}}])
+        for item in (123, 456):
+            s.save_name(self.path, item, None)
+        cog, _ = self.schedule_context()
+        cog.next_wowhead = 0
+        with patch.object(market.aiohttp, "ClientSession", side_effect=TimeoutError):
+            await cog.wowhead_lookup(123)
+        self.assertEqual(cog.fallback_result, "TimeoutError")
+        self.assertEqual(s.fallback_ids(self.path), [(456,)])
+        with patch.object(s.time, "time", return_value=time.time() + 3601):
+            self.assertEqual(s.fallback_ids(self.path), [(456,), (123,)])
+
     def test_fallback_priority_and_retry(self):
         self.add([listing(), listing(2) | {"item": {"id": 456}}])
         for item in (123, 456):
