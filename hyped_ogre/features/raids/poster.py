@@ -37,6 +37,18 @@ ANNOUNCEMENTS = {
 }
 
 
+def confirmation_preview(event, selected):
+    """Return private message pages and optional matching announcement embeds."""
+    if str(event["raid_id"]) == "14":
+        from hyped_ogre.features.raids.announcer import roster_embeds
+
+        embeds = roster_embeds(event, selected)
+        if embeds:
+            embeds[0].title = f"<Hyped> Raid #{event['raid_id']} | Roster preview"
+            return ["**Confirm roster?**"], {"embeds": embeds}
+    return roster_preview_pages(event, selected), {}
+
+
 def roster_preview_pages(event, selected, *, limit=1650):
     """Four raid roles and headcounts for every assigned instance.
 
@@ -1011,7 +1023,11 @@ class RaidPosterView(discord.ui.LayoutView):
                     "No visible selected players found. Check Selection, Show on Discord and instance assignments in the Sheet.",
                     ephemeral=True)
                 return
-            pages = roster_preview_pages(event, selected)
+            try:
+                pages, preview_options = confirmation_preview(event, selected)
+            except ValueError as exc:
+                await interaction.followup.send(f"Roster preview: {exc}", ephemeral=True)
+                return
             from cogs import raid_acknowledgements as raid_ack
             announced = bool(raid_ack.announcement(self.cog.raid_db_path(),
                                                     event["raid_id"]))
@@ -1025,6 +1041,7 @@ class RaidPosterView(discord.ui.LayoutView):
             await interaction.followup.send(
                 pages[-1] + "\n\n" + note +
                 "\nSign-ups stay open and Sheet selections remain editable.",
+                **preview_options,
                 view=RaidRosterPreview(
                     self.cog, self.owner_id, event["raid_id"], selected,
                     already_announced=announced,
