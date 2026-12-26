@@ -96,7 +96,7 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         colour=RAID_PANEL_ACCENT,
     )
     detail = raid_panel_when(event["raid_at"], event.get("end_at"))
-    if event.get("softres_url"):
+    if event.get("softres_url") and not team_softres(event):
         detail += f"\n[SoftRes sign-up]({event['softres_url']})"
     if event.get("wcl_url"):
         detail += f"\n[Warcraft Logs]({event['wcl_url']})"

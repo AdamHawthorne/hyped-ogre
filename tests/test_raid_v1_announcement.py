@@ -79,6 +79,8 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
             for key in schedule.TEAM_LINKS:
                 self.assertEqual(event[key] in cards[index].description, team in key)
                 self.assertIn(event[key], schedule.raid_panel_intro(event))
+            self.assertIn("Ony + Hyjal, 2 SR", cards[index].description)
+            self.assertEqual(cards[index].description.count("softres.it"), 1)
         self.assertEqual(cards[2].title, "Ony only (2)")
         self.assertIn("Somebody Stopme ACK", cards[2].description)
         self.assertIn("Under Geared", cards[2].description)
@@ -249,14 +251,14 @@ class RaidAnnouncementWorkflowTests(unittest.IsolatedAsyncioTestCase):
         from cogs import raid_poster
         poster = SimpleNamespace(draft={}, authorised=lambda i: True, changed=AsyncMock())
         modal = raid_poster.TeamSoftResModal(poster)
-        self.assertEqual(len(modal.children), 5)
+        self.assertEqual(len(modal.children), 2)
         for key, field in modal.inputs.items():
             field._value = "https://softres.it/raid/" + key
         interaction = SimpleNamespace(response=AsyncMock())
         await modal.on_submit(interaction)
         poster.changed.assert_awaited_once()
-        self.assertEqual(poster.changed.await_args.kwargs["ony_blue_url"],
-                         "https://softres.it/raid/ony_blue_url")
+        self.assertEqual(poster.changed.await_args.kwargs["softres_blue_url"],
+                         "https://softres.it/raid/softres_blue_url")
 
     async def test_initial_announcement_is_v1_and_saves_reaction_permalink(self):
         selected = self.selected + [
