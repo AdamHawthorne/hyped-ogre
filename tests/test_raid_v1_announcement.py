@@ -48,6 +48,17 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
                      instance_2="Hyjal (20m)", instance_3=None)
         selected = [(str(i), f"Player{i:02}", "Ony, Hyjal " + ("🔸" if i < 20 else "🔹"),
                      "Mage", "DPS", "Arcane") for i in range(40)]
+        from cogs import raid_poster
+        pages, options = raid_poster.confirmation_preview(event, selected)
+        self.assertEqual(pages, ["**Confirm roster?**"])
+        preview = options["embeds"]
+        self.assertEqual(len(preview), 2)
+        self.assertIn("Roster preview", preview[0].title)
+        public = announcer.roster_embeds(event, selected)
+        self.assertEqual([e.to_dict()["fields"] for e in preview],
+                         [e.to_dict()["fields"] for e in public])
+        self.assertEqual(raid_poster.confirmation_preview(
+            dict(event, raid_id=15), selected)[1], {})
         embeds = announcer.roster_embeds(event, selected, acknowledged_ids=[21],
                                          check_marker="ACK")
         self.assertEqual([e.fields[0].name for e in embeds],
