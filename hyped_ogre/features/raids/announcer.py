@@ -113,12 +113,23 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
                     for k in ("instance_1", "instance_2", "instance_3"))
                 for instance in ("ony", "hyjal"))
     )
+    # Raid 14's Ony column is yes/no. Keep the two leadership assignments
+    # display-only so they never count towards a Hyjal team or its exports.
+    extras = {"🔸": [], "🔹": []}
     if split:
+        by_name = {"somebody stopme": "🔸", "under geared": "🔹"}
+        remaining = []
+        for entry, assigned in zip(entries, tokens):
+            colour = by_name.get(entry[0].strip().casefold())
+            if assigned == {"ony"} and colour:
+                extras[colour].append(entry)
+            else:
+                remaining.append((entry, assigned))
         entries = [
             (name + (" (Hyjal only)" if "ony" not in t else ""),
              next((v.strip() for v in assignment.split(",")
                    if v.strip().casefold().startswith("hyjal")), "Ony"), *rest)
-            for (name, assignment, *rest), t in zip(entries, tokens)
+            for (name, assignment, *rest), t in remaining
         ]
     groups = roster_groups(
         event, entries, by_role="four", acknowledged_ids=checked, check_marker=check_marker
@@ -196,6 +207,13 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
             for name, value, inline in fields:
                 current.add_field(name=name, value=value, inline=inline)
 
+        if split and key.startswith("Hyjal ") and extras[key[-1]]:
+            only = roster_groups(event, extras[key[-1]], by_role="four",
+                                 acknowledged_ids=checked, check_marker=check_marker)
+            names = [name for label, rows in only if group_label(label) == "Ony"
+                     for _, name in rows]
+            current.add_field(name=f"Ony only ({len(names)})",
+                              value="\n".join(names), inline=False)
         result.append(current)
     if len(result) > 10 or sum(len(embed) for embed in result) > 5900:
         if checked and check_marker == store.ACK_EMOJI:
