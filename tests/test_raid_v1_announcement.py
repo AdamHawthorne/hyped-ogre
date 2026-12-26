@@ -78,20 +78,25 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         self.assertIsNone(raid_poster.draft_from_event(event)["softres_url"])
         event.update({key: "https://softres.it/raid/" + key for key in schedule.TEAM_LINKS})
         cards = announcer.roster_embeds(event, selected, acknowledged_ids=[41], check_marker="ACK")
-        self.assertEqual(len(cards), 3)
+        self.assertEqual(len(cards), 2)
         for index, team in enumerate(("orange", "blue")):
             for key in schedule.TEAM_LINKS:
                 self.assertEqual(event[key] in cards[index].description, team in key)
                 self.assertIn(event[key], schedule.raid_panel_intro(event))
             self.assertIn("Ony + Hyjal, 2 SR", cards[index].description)
             self.assertEqual(cards[index].description.count("softres.it"), 1)
-        self.assertEqual(cards[2].title, "Ony only (2)")
-        self.assertIn("Somebody Stopme ACK", cards[2].description)
-        self.assertIn("Under Geared", cards[2].description)
-        self.assertNotIn("Peem", cards[2].description)
+        for card in cards:
+            self.assertEqual(card.fields[-1].name, "Ony only (1)")
+            self.assertIn("(20)", card.fields[0].name)
+        self.assertIn("Somebody Stopme ACK", cards[0].fields[-1].value)
+        self.assertIn("Under Geared", cards[1].fields[-1].value)
+        self.assertNotIn("Under Geared", str(cards[0].to_dict()))
+        self.assertNotIn("Somebody Stopme", str(cards[1].to_dict()))
         self.assertIn("Peem Pek (Hyjal only)", str(cards[1].to_dict()))
         self.assertLessEqual(sum(map(len, cards)), 5900)
-        self.assertEqual(len(announcer.roster_embeds(event, selected)), 3)
+        self.assertEqual(len(announcer.roster_embeds(event, selected)), 2)
+        selected.append(("43", "Unassigned", "Ony", "Mage", "DPS", "Fire"))
+        self.assertIn("Unassigned", announcer.roster_embeds(event, selected)[2].description)
 
     def test_full_ony_and_split_hyjal_fit_after_all_acknowledge(self):
         event = dict(self.event, instance_3="Ony")
