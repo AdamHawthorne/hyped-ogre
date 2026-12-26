@@ -43,6 +43,24 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
             ("106", "Feral", "Hyjal", "Druid", "DPS", "Feral"),
         ]
 
+    def test_sunday_ony_in_hyjal_teams(self):
+        event = dict(self.event, raid_id=14, instance_1="Ony (40m)",
+                     instance_2="Hyjal (20m)", instance_3=None)
+        selected = [(str(i), f"Player{i:02}", "Ony, Hyjal " + ("🔸" if i < 20 else "🔹"),
+                     "Mage", "DPS", "Arcane") for i in range(40)]
+        embeds = announcer.roster_embeds(event, selected, acknowledged_ids=[21],
+                                         check_marker="ACK")
+        self.assertEqual([e.fields[0].name for e in embeds],
+                         ["Ony + Hyjal Orange (20) 🔸", "Ony + Hyjal Blue (20) 🔹"])
+        bodies = ["\n".join(f.value for f in e.fields) for e in embeds]
+        for i in range(40):
+            self.assertIn(f"Player{i:02}", bodies[i // 20])
+            self.assertEqual("".join(bodies).count(f"Player{i:02}"), 1)
+        self.assertIn("Player21 ACK", bodies[1])
+        self.assertEqual(len(announcer.roster_embeds(dict(event, raid_id=15), selected)), 3)
+        selected[0] = ("0", "Only", "Ony", "Mage", "DPS", "Arcane")
+        self.assertEqual(len(announcer.roster_embeds(event, selected)), 3)
+
     def test_full_ony_and_split_hyjal_fit_after_all_acknowledge(self):
         event = dict(self.event, instance_3="Ony")
         selected = [
