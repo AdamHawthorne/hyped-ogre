@@ -8,7 +8,7 @@ import discord
 from cogs import raid_acknowledgements as store, raid_sheets_v3
 from cogs.raid_schedule import (
     RAID_PANEL_ACCENT, RAID_PANEL_IMAGE, read_raid, read_public_roster,
-    raid_panel_when, roster_groups, team_softres,
+    raid_panel_when, roster_groups, team_softres, shared_softres,
 )
 from hyped_ogre.features.raids.leaders import (
     effective_leaders, group_label, GROUPS,
@@ -96,7 +96,7 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         colour=RAID_PANEL_ACCENT,
     )
     detail = raid_panel_when(event["raid_at"], event.get("end_at"))
-    if event.get("softres_url") and not team_softres(event):
+    if shared_softres(event):
         detail += f"\n[SoftRes sign-up]({event['softres_url']})"
     if event.get("wcl_url"):
         detail += f"\n[Warcraft Logs]({event['wcl_url']})"

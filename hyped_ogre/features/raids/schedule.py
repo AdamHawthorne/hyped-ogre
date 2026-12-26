@@ -222,6 +222,14 @@ def ensure_raid_fields(path):
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
 
+def shared_softres(event):
+    # The shared Raid 14 reservation was withdrawn. Never restore it as a
+    # fallback when the owner clears one or both team fields.
+    if str(event.get("raid_id")) == "14" or team_softres(event):
+        return None
+    return event.get("softres_url")
+
+
 def team_softres(event, team=None):
     if not team_raid(event):
         return ""
@@ -316,6 +324,9 @@ def set_softres_url(path, number, url):
         )
         if cursor.rowcount != 1:
             raise ValueError(f"Raid #{number} not found. Use /raid setup first.")
+        con.execute("UPDATE raid_ack_announcements SET needs_refresh=1 "
+                    "WHERE raid_id=? AND deleted_at IS NULL AND retracted_at IS NULL",
+                    (number,))
     return read_raid(path, number)
 
 
@@ -853,7 +864,7 @@ def raid_panel_intro(event):
         for key in ("instance_1", "instance_2", "instance_3")
         if event.get(key)
     ]
-    softres = event.get("softres_url")
+    softres = shared_softres(event)
     softres_line = f"\n[SoftRes sign-up]({softres})" if softres else ""
     if team_softres(event):
         softres_line = "\n" + team_softres(event)

@@ -72,6 +72,10 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         selected[21] = ("21", "Peem Pek", "Hyjal 🔹", "Hunter", "DPS", "Marksmanship")
         selected.extend([("41", "Somebody Stopme", "Ony", "Rogue", "DPS", "Subtlety"),
                          ("42", "Under Geared", "Ony", "Rogue", "DPS", "Assassination")])
+        event["softres_url"] = "https://softres.it/raid/withdrawn"
+        self.assertNotIn("withdrawn", schedule.raid_panel_intro(event))
+        self.assertNotIn("withdrawn", str([e.to_dict() for e in announcer.roster_embeds(event, selected)]))
+        self.assertIsNone(raid_poster.draft_from_event(event)["softres_url"])
         event.update({key: "https://softres.it/raid/" + key for key in schedule.TEAM_LINKS})
         cards = announcer.roster_embeds(event, selected, acknowledged_ids=[41], check_marker="ACK")
         self.assertEqual(len(cards), 3)

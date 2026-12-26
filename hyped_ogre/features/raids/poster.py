@@ -11,7 +11,7 @@ from cogs.raid_schedule import (
     RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
     raid_display_title, raid_panel_when,
     list_raids, parse_uk_datetime, read_raid, save_raid,
-    TEAM_LINKS, team_raid, validate_softres_url, validate_banner_url, set_softres_url,
+    TEAM_LINKS, team_raid, shared_softres, validate_softres_url, validate_banner_url, set_softres_url,
     roster_groups, roster_group_heading,
 )
 
@@ -141,7 +141,7 @@ def draft_from_event(event, raids=()):
         "instance_3": event.get("instance_3"),
         "announce": "custom" if event.get("roster_announce_at") else "none",
         "custom_announce": event.get("roster_announce_at"),
-        "softres_url": event.get("softres_url"),
+        "softres_url": shared_softres(event),
         **{key: event.get(key) for key in TEAM_LINKS},
         "custom_title": event.get("custom_title") or "",
         "banner_url": event.get("banner_url"),
