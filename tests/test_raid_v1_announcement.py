@@ -55,6 +55,9 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         self.assertEqual(len(preview), 2)
         self.assertIn("Roster preview", preview[0].title)
         public = announcer.roster_embeds(event, selected)
+        for cards in (preview, public):
+            self.assertEqual([card.thumbnail.url for card in cards],
+                             [schedule.RAID_PANEL_IMAGE] * 2)
         self.assertEqual([e.to_dict()["fields"] for e in preview],
                          [e.to_dict()["fields"] for e in public])
         self.assertEqual(raid_poster.confirmation_preview(
