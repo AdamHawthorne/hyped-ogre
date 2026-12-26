@@ -169,6 +169,7 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         # only to build copyable /w commands sent 15 minutes before the raid.
         current = discord.Embed(colour=RAID_PANEL_ACCENT) if result else main
         if split and key.startswith("Hyjal "):
+            current.set_thumbnail(url=RAID_PANEL_IMAGE)
             links = team_softres(event, colour)
             if links:
                 current.description = "\n".join(filter(None, (current.description, links)))
