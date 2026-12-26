@@ -22,7 +22,14 @@ ACCENT = 0xA87535  # Keep the private raid poster setup colour.
 RAID_PANEL_ACCENT = 0xB84A3A  # Public raid panel side colour.
 DEFAULT_CHECK_CHANNEL_ID = 1563663258047619123
 _UNCHANGED = object()  # Older /raid setup calls must keep poster-specific settings.
+TEAM_LINKS = {
+    "hyjal_orange_url": "Hyjal Orange",
+    "hyjal_blue_url": "Hyjal Blue",
+    "ony_orange_url": "Ony Orange",
+    "ony_blue_url": "Ony Blue",
+}
 RAID_COLUMNS = {
+    **dict.fromkeys(TEAM_LINKS, "TEXT"),
     "instance_1": "TEXT",
     "instance_2": "TEXT",
     "instance_3": "TEXT",
@@ -211,6 +218,18 @@ def ensure_raid_fields(path):
             for column in ("class_name", "role", "spec", "discord_id"):
                 if column not in existing_columns:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+
+
+def team_softres(event, team=None):
+    """Collapse identical raid or team links without losing their labels."""
+    links = {}
+    for key, label in TEAM_LINKS.items():
+        url = event.get(key)
+        raid, colour = label.split()
+        if url and (not team or colour == team):
+            links.setdefault(url, []).append(raid if team else label)
+    return " · ".join(f"[{' + '.join(labels)} SoftRes]({url})"
+                      for url, labels in links.items())
 
 
 def validate_softres_url(value):
@@ -836,6 +855,8 @@ def raid_panel_intro(event):
     ]
     softres = event.get("softres_url")
     softres_line = f"\n[SoftRes sign-up]({softres})" if softres else ""
+    if team_softres(event):
+        softres_line += "\n" + team_softres(event)
     wcl = event.get("wcl_url")
     wcl_line = f"\n**Warcraft Logs:** [View report]({wcl})" if wcl else ""
     wse_policy = event.get("wowsims_policy") or "missing"

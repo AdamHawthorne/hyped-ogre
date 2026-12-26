@@ -8,7 +8,7 @@ import discord
 from cogs import raid_acknowledgements as store, raid_sheets_v3
 from cogs.raid_schedule import (
     RAID_PANEL_ACCENT, RAID_PANEL_IMAGE, read_raid, read_public_roster,
-    raid_panel_when, roster_groups,
+    raid_panel_when, roster_groups, team_softres,
 )
 from hyped_ogre.features.raids.leaders import (
     effective_leaders, group_label, GROUPS,
@@ -102,21 +102,32 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         detail += f"\n[Warcraft Logs]({event['wcl_url']})"
     main.description = detail
     main.set_thumbnail(url=RAID_PANEL_IMAGE)
+    # Sunday runs Ony in the two Hyjal teams. Show each person once.
+    tokens = [{t.strip().casefold() for t in row[1].split(",")} for row in entries]
+    split = (
+        str(event["raid_id"]) == "14"
+        and all(t in ({"ony"}, {"hyjal 🔸"}, {"hyjal 🔹"},
+                      {"ony", "hyjal 🔸"}, {"ony", "hyjal 🔹"}) for t in tokens)
+        and all(any(team in t for t in tokens) for team in ("hyjal 🔸", "hyjal 🔹"))
+        and all(any(instance in (event.get(k) or "").casefold()
+                    for k in ("instance_1", "instance_2", "instance_3"))
+                for instance in ("ony", "hyjal"))
+    )
+    if split:
+        entries = [
+            (name + (" (Hyjal only)" if "ony" not in t else ""),
+             next((v.strip() for v in assignment.split(",")
+                   if v.strip().casefold().startswith("hyjal")), "Ony"), *rest)
+            for (name, assignment, *rest), t in zip(entries, tokens)
+        ]
     groups = roster_groups(
         event, entries, by_role="four", acknowledged_ids=checked, check_marker=check_marker
     )
-    # Raid 14 runs Ony separately in each Hyjal team. Preserve the normal
-    # layout if a later roster change gives anyone different assignments.
-    combined = (
-        str(event["raid_id"]) == "14"
-        and [group_label(group) for group, _ in groups] == ["Hyjal 🔸", "Hyjal 🔹", "Ony"]
-        and all(0 < len(players) <= 20 for _, players in groups[:2])
-        and all({token.strip().casefold() for token in entry[1].split(",")}
-                in ({"ony", "hyjal 🔸"}, {"ony", "hyjal 🔹"}) for entry in entries)
-    )
-    if combined:
-        groups = groups[:2]
-    for group, players in sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony"):
+    if not split:
+        if team_softres(event):
+            main.description += "\n" + team_softres(event)
+        groups = sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony")
+    for group, players in groups:
         if not players:
             continue
         members = {role: [] for role in ROLES}
@@ -125,9 +136,14 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         chunks = {role: _member_chunks(members[role]) for role in ROLES}
         pages = max(map(len, chunks.values()))
         key = group_label(group)
-        if combined:
+        if split and key == "Ony":
+            extra = discord.Embed(title=f"Ony only ({len(players)})", colour=RAID_PANEL_ACCENT)
+            extra.description = "\n".join(name for _, name in players)
+            result.append(extra)
+            continue
+        if split and key.startswith("Hyjal "):
             colour = "Orange" if key.endswith("🔸") else "Blue"
-            title = f"Ony + Hyjal {colour} ({len(players)}) {key[-1]}"
+            title = f"Hyjal {colour} ({len(players)}) {key[-1]}"
         elif key == "Hyjal":
             title = f"Hyjal ({len(players)}) 🔹🔸"
         elif key.startswith("Hyjal "):
@@ -141,6 +157,10 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         # The V1 role heading is a plain instance label. Leadership is used
         # only to build copyable /w commands sent 15 minutes before the raid.
         current = discord.Embed(colour=RAID_PANEL_ACCENT) if result else main
+        if split and key.startswith("Hyjal "):
+            links = team_softres(event, colour)
+            if links:
+                current.description = "\n".join(filter(None, (current.description, links)))
         group_heading = title
         for page in range(pages):
             tanks = chunks["Tanks"][page] if page < len(chunks["Tanks"]) else []
