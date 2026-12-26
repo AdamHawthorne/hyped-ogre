@@ -11,7 +11,7 @@ from cogs.raid_schedule import (
     RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
     raid_display_title, raid_panel_when,
     list_raids, parse_uk_datetime, read_raid, save_raid,
-    validate_softres_url, validate_banner_url, set_softres_url,
+    TEAM_LINKS, team_raid, shared_softres, validate_softres_url, validate_banner_url, set_softres_url,
     roster_groups, roster_group_heading,
 )
 
@@ -141,7 +141,8 @@ def draft_from_event(event, raids=()):
         "instance_3": event.get("instance_3"),
         "announce": "custom" if event.get("roster_announce_at") else "none",
         "custom_announce": event.get("roster_announce_at"),
-        "softres_url": event.get("softres_url"),
+        "softres_url": shared_softres(event),
+        **{key: event.get(key) for key in TEAM_LINKS},
         "custom_title": event.get("custom_title") or "",
         "banner_url": event.get("banner_url"),
     }
@@ -185,6 +186,35 @@ def poster_end_at(draft):
     if not 0 < duration <= 12 * 3600:
         raise ValueError("End time must be after the start, within 12 hours.")
     return end.isoformat()
+
+
+class TeamSoftResModal(discord.ui.Modal):
+    def __init__(self, poster):
+        super().__init__(title="Ony + Hyjal · 2 SR per player")
+        self.poster = poster
+        self.inputs = {}
+        for key, label in TEAM_LINKS.items():
+            field = discord.ui.TextInput(
+                label=f"{label} · Ony + Hyjal", required=False, default=poster.draft.get(key),
+                placeholder="https://softres.it/raid/...",
+                max_length=250,
+            )
+            self.inputs[key] = field
+            self.add_item(field)
+
+    async def on_submit(self, interaction):
+        if not self.poster.authorised(interaction):
+            await interaction.response.send_message("Only owner.", ephemeral=True)
+            return
+        try:
+            updates = {key: validate_softres_url(field.value)
+                       for key, field in self.inputs.items()}
+            if any(updates.values()) and len(set(updates.values())) == 1:
+                raise ValueError("Orange and Blue need different SoftRes links.")
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await self.poster.changed(interaction, softres_url=None, **updates)
 
 
 class PosterTextModal(discord.ui.Modal):
@@ -531,7 +561,7 @@ class RaidPosterView(discord.ui.LayoutView):
             common + "\n**Advanced settings**\n"
             f"**End time:** {d.get('end_time') or 'Default: 3 hours'}\n"
             f"**Check message:** {'[View message](' + d['check_message_url'] + ')' if d.get('check_message_url') else 'Not set (optional)'}\n"
-            f"**SoftRes:** {'Set' if d.get('softres_url') else 'Not set (optional)'}\n"
+            f"**SoftRes:** {', '.join(label for key, label in {'softres_url': 'Shared', **TEAM_LINKS}.items() if d.get(key)) or 'Not set (optional)'}\n"
             f"**Bottom banner:** {'Custom image' if d.get('banner_url') else 'None (optional)'}\n"
             f"**Default sign-up visibility:** {'Show names' if d.get('default_show_discord', True) else 'Hide names'}\n"
             "-# This only controls player names. The raid panel stays posted. "
@@ -825,6 +855,14 @@ class RaidPosterView(discord.ui.LayoutView):
                     (int(self.draft.get("default_show_discord", True)),
                      event["raid_id"])
                 )
+                if any(key in self.draft for key in TEAM_LINKS):
+                    con.execute(
+                        "UPDATE raids SET softres_orange_url=?, softres_blue_url=? WHERE raid_id=?",
+                        (*[self.draft.get(key) for key in TEAM_LINKS], event["raid_id"]),
+                    )
+                con.execute("UPDATE raid_ack_announcements SET needs_refresh=1 "
+                            "WHERE raid_id=? AND deleted_at IS NULL AND retracted_at IS NULL",
+                            (event["raid_id"],))
             event = read_raid(self.cog.raid_db_path(), event["raid_id"])
             if self.draft["softres_url"] is None:
                 event = set_softres_url(
@@ -858,9 +896,9 @@ class RaidPosterView(discord.ui.LayoutView):
                                   style=discord.ButtonStyle.secondary)
         banner = discord.ui.Button(label="Bottom Banner",
                                    style=discord.ButtonStyle.secondary)
-        softres = discord.ui.Button(label="Optional SoftRes", style=discord.ButtonStyle.secondary)
+        softres = discord.ui.Button(label="Team SoftRes" if team_raid(self.draft) else "Optional SoftRes", style=discord.ButtonStyle.secondary)
         clear = discord.ui.Button(label="Remove SoftRes", style=discord.ButtonStyle.secondary,
-                                  disabled=not bool(self.draft["softres_url"]))
+                                  disabled=not any(self.draft.get(k) for k in ("softres_url", *TEAM_LINKS)))
         check_link = discord.ui.Button(label="Check Message Link",
                                        style=discord.ButtonStyle.secondary)
         clear_check = discord.ui.Button(label="Remove Check Link",
@@ -912,14 +950,17 @@ class RaidPosterView(discord.ui.LayoutView):
             if not self.authorised(interaction):
                 await interaction.response.send_message("Only owner.", ephemeral=True)
                 return
-            await interaction.response.send_modal(PosterTextModal(
-                self, self.owner_id, interaction.message.id,
-                "softres_url", "Optional SoftRes link", "SoftRes raid URL",
-                "https://softres.it/raid/...", required=False,
-            ))
+            if team_raid(self.draft):
+                await interaction.response.send_modal(TeamSoftResModal(self))
+            else:
+                await interaction.response.send_modal(PosterTextModal(
+                    self, self.owner_id, interaction.message.id,
+                    "softres_url", "Optional SoftRes link", "SoftRes raid URL",
+                    "https://softres.it/raid/...", required=False,
+                ))
 
         async def remove_link(interaction):
-            await self.changed(interaction, softres_url=None)
+            await self.changed(interaction, softres_url=None, **dict.fromkeys(TEAM_LINKS))
 
         async def set_check_link(interaction):
             if not self.authorised(interaction):

@@ -62,14 +62,35 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         embeds = announcer.roster_embeds(event, selected, acknowledged_ids=[21],
                                          check_marker="ACK")
         self.assertEqual([e.fields[0].name for e in embeds],
-                         ["Ony + Hyjal Orange (20) 🔸", "Ony + Hyjal Blue (20) 🔹"])
+                         ["Hyjal Orange (20) 🔸", "Hyjal Blue (20) 🔹"])
         bodies = ["\n".join(f.value for f in e.fields) for e in embeds]
         for i in range(40):
             self.assertIn(f"Player{i:02}", bodies[i // 20])
             self.assertEqual("".join(bodies).count(f"Player{i:02}"), 1)
         self.assertIn("Player21 ACK", bodies[1])
         self.assertEqual(len(announcer.roster_embeds(dict(event, raid_id=15), selected)), 3)
-        selected[0] = ("0", "Only", "Ony", "Mage", "DPS", "Arcane")
+        selected[21] = ("21", "Peem Pek", "Hyjal 🔹", "Hunter", "DPS", "Marksmanship")
+        selected.extend([("41", "Somebody Stopme", "Ony", "Rogue", "DPS", "Subtlety"),
+                         ("42", "Under Geared", "Ony", "Rogue", "DPS", "Assassination")])
+        event["softres_url"] = "https://softres.it/raid/withdrawn"
+        self.assertNotIn("withdrawn", schedule.raid_panel_intro(event))
+        self.assertNotIn("withdrawn", str([e.to_dict() for e in announcer.roster_embeds(event, selected)]))
+        self.assertIsNone(raid_poster.draft_from_event(event)["softres_url"])
+        event.update({key: "https://softres.it/raid/" + key for key in schedule.TEAM_LINKS})
+        cards = announcer.roster_embeds(event, selected, acknowledged_ids=[41], check_marker="ACK")
+        self.assertEqual(len(cards), 3)
+        for index, team in enumerate(("orange", "blue")):
+            for key in schedule.TEAM_LINKS:
+                self.assertEqual(event[key] in cards[index].description, team in key)
+                self.assertIn(event[key], schedule.raid_panel_intro(event))
+            self.assertIn("Ony + Hyjal, 2 SR", cards[index].description)
+            self.assertEqual(cards[index].description.count("softres.it"), 1)
+        self.assertEqual(cards[2].title, "Ony only (2)")
+        self.assertIn("Somebody Stopme ACK", cards[2].description)
+        self.assertIn("Under Geared", cards[2].description)
+        self.assertNotIn("Peem", cards[2].description)
+        self.assertIn("Peem Pek (Hyjal only)", str(cards[1].to_dict()))
+        self.assertLessEqual(sum(map(len, cards)), 5900)
         self.assertEqual(len(announcer.roster_embeds(event, selected)), 3)
 
     def test_full_ony_and_split_hyjal_fit_after_all_acknowledge(self):
@@ -229,6 +250,19 @@ class RaidAnnouncementWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send = AsyncMock(return_value=self.message)
         self.bot = SimpleNamespace(get_channel=lambda _id: self.channel,
                                    fetch_channel=AsyncMock())
+
+    async def test_team_links_modal(self):
+        from cogs import raid_poster
+        poster = SimpleNamespace(draft={}, authorised=lambda i: True, changed=AsyncMock())
+        modal = raid_poster.TeamSoftResModal(poster)
+        self.assertEqual(len(modal.children), 2)
+        for key, field in modal.inputs.items():
+            field._value = "https://softres.it/raid/" + key
+        interaction = SimpleNamespace(response=AsyncMock())
+        await modal.on_submit(interaction)
+        poster.changed.assert_awaited_once()
+        self.assertEqual(poster.changed.await_args.kwargs["softres_blue_url"],
+                         "https://softres.it/raid/softres_blue_url")
 
     async def test_initial_announcement_is_v1_and_saves_reaction_permalink(self):
         selected = self.selected + [

@@ -22,7 +22,16 @@ ACCENT = 0xA87535  # Keep the private raid poster setup colour.
 RAID_PANEL_ACCENT = 0xB84A3A  # Public raid panel side colour.
 DEFAULT_CHECK_CHANNEL_ID = 1563663258047619123
 _UNCHANGED = object()  # Older /raid setup calls must keep poster-specific settings.
+TEAM_LINKS = {"softres_orange_url": "Orange", "softres_blue_url": "Blue"}
+
+
+def team_raid(event):
+    instances = " ".join(event.get(f"instance_{i}") or "" for i in range(1, 4)).casefold()
+    return "hyjal" in instances and "ony" in instances
+
+
 RAID_COLUMNS = {
+    **dict.fromkeys(TEAM_LINKS, "TEXT"),
     "instance_1": "TEXT",
     "instance_2": "TEXT",
     "instance_3": "TEXT",
@@ -213,6 +222,24 @@ def ensure_raid_fields(path):
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
 
+def shared_softres(event):
+    # The shared Raid 14 reservation was withdrawn. Never restore it as a
+    # fallback when the owner clears one or both team fields.
+    if str(event.get("raid_id")) == "14" or team_softres(event):
+        return None
+    return event.get("softres_url")
+
+
+def team_softres(event, team=None):
+    if not team_raid(event):
+        return ""
+    return " · ".join(
+        f"[{colour} SoftRes (Ony + Hyjal, 2 SR)]({event[key]})"
+        for key, colour in TEAM_LINKS.items()
+        if event.get(key) and team in (None, colour)
+    )
+
+
 def validate_softres_url(value):
     """Only display a public HTTPS SoftRes raid URL when one is provided."""
     if not value or not value.strip():
@@ -297,6 +324,9 @@ def set_softres_url(path, number, url):
         )
         if cursor.rowcount != 1:
             raise ValueError(f"Raid #{number} not found. Use /raid setup first.")
+        con.execute("UPDATE raid_ack_announcements SET needs_refresh=1 "
+                    "WHERE raid_id=? AND deleted_at IS NULL AND retracted_at IS NULL",
+                    (number,))
     return read_raid(path, number)
 
 
@@ -834,8 +864,10 @@ def raid_panel_intro(event):
         for key in ("instance_1", "instance_2", "instance_3")
         if event.get(key)
     ]
-    softres = event.get("softres_url")
+    softres = shared_softres(event)
     softres_line = f"\n[SoftRes sign-up]({softres})" if softres else ""
+    if team_softres(event):
+        softres_line = "\n" + team_softres(event)
     wcl = event.get("wcl_url")
     wcl_line = f"\n**Warcraft Logs:** [View report]({wcl})" if wcl else ""
     wse_policy = event.get("wowsims_policy") or "missing"
