@@ -105,7 +105,17 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     groups = roster_groups(
         event, entries, by_role="four", acknowledged_ids=checked, check_marker=check_marker
     )
-    # The full raid meets for Onyxia before splitting into Hyjal teams.
+    # Raid 14 runs Ony separately in each Hyjal team. Preserve the normal
+    # layout if a later roster change gives anyone different assignments.
+    combined = (
+        str(event["raid_id"]) == "14"
+        and [group_label(group) for group, _ in groups] == ["Hyjal 🔸", "Hyjal 🔹", "Ony"]
+        and all(0 < len(players) <= 20 for _, players in groups[:2])
+        and all({token.strip().casefold() for token in entry[1].split(",")}
+                in ({"ony", "hyjal 🔸"}, {"ony", "hyjal 🔹"}) for entry in entries)
+    )
+    if combined:
+        groups = groups[:2]
     for group, players in sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony"):
         if not players:
             continue
@@ -115,7 +125,10 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         chunks = {role: _member_chunks(members[role]) for role in ROLES}
         pages = max(map(len, chunks.values()))
         key = group_label(group)
-        if key == "Hyjal":
+        if combined:
+            colour = "Orange" if key.endswith("🔸") else "Blue"
+            title = f"Ony + Hyjal {colour} ({len(players)}) {key[-1]}"
+        elif key == "Hyjal":
             title = f"Hyjal ({len(players)}) 🔹🔸"
         elif key.startswith("Hyjal "):
             title = f"Hyjal ({len(players)}) {key[-1]}"
