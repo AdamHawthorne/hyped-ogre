@@ -105,9 +105,10 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     # Sunday runs Ony in the two Hyjal teams. Show each person once.
     tokens = [{t.strip().casefold() for t in row[1].split(",")} for row in entries]
     blue_reserve = {"ony", raid_sheets_v3.BLUE_RESERVE.casefold()}
+    blue_ony = {"ony", raid_sheets_v3.BLUE_ONY_ONLY.casefold()}
     split = (
         str(event["raid_id"]) == "14"
-        and all(t in ({"ony"}, blue_reserve, {"hyjal 🔸"}, {"hyjal 🔹"},
+        and all(t in ({"ony"}, blue_reserve, blue_ony, {"hyjal 🔸"}, {"hyjal 🔹"},
                       {"ony", "hyjal 🔸"}, {"ony", "hyjal 🔹"}) for t in tokens)
         and all(any(team in t for t in tokens) for team in ("hyjal 🔸", "hyjal 🔹"))
         and all(any(instance in (event.get(k) or "").casefold()
@@ -125,6 +126,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
             colour = by_name.get(entry[0].strip().casefold())
             if assigned == blue_reserve:
                 reserves.append(entry)
+            elif assigned == blue_ony:
+                extras["🔹"].append(entry)
             elif assigned == {"ony"} and colour:
                 extras[colour].append(entry)
             else:
