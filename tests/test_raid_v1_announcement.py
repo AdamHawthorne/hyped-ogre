@@ -101,6 +101,51 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         selected.append(("43", "Unassigned", "Ony", "Mage", "DPS", "Fire"))
         self.assertIn("Unassigned", announcer.roster_embeds(event, selected)[2].description)
 
+    def test_blue_reserves_from_sheet_are_ony_starters_only(self):
+        from hyped_ogre.features.raids import sheets_dashboard as sheet
+        from hyped_ogre.features.raids.party_export import select_team
+
+        event = dict(self.event, raid_id=14, instance_1="Ony (40m)",
+                     instance_2="Hyjal (20m)", instance_3=None)
+
+        def row(uid, name, hyjal, note=""):
+            data = [""] * len(sheet.COLUMNS)
+            data[1:5] = [name, "Rogue", "Subtlety", "DPS"]
+            data[8:15] = ["Signed", "Selected", "Yes", hyjal, "No", "Yes", note]
+            data[16] = str(uid)
+            return data
+
+        note = "[Hyjal reserve: Blue] Selected for Ony."
+        rows = [[]] * 7 + [
+            row(1, "Orange Main", "🔸"), row(2, "Blue Main", "🔹"),
+            row(3, "Somebody Stopme", "No", note), row(4, "Stabby mikey", "No", note),
+        ]
+        selected = sheet._approved(rows, event, include_details=True)
+        cards = announcer.roster_embeds(event, selected, acknowledged_ids=[4], check_marker="ACK")
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[1].fields[0].name, "Hyjal Blue (1) 🔹")
+        field = cards[1].fields[-1]
+        self.assertEqual(field.name, "Hyjal Blue reserves (2)")
+        self.assertFalse(field.inline)
+        self.assertIn("Stabby mikey ACK", field.value)
+        rendered = str([c.to_dict() for c in cards])
+        self.assertNotIn("Ony only", rendered)
+        for name in ("Somebody Stopme", "Stabby mikey"):
+            self.assertIn(name, field.value)
+            self.assertEqual(rendered.count(name), 1)
+        self.assertEqual(len(select_team(selected, "Ony")), 4)
+        self.assertEqual([p.name for p in select_team(selected, "Hyjal 🔹")], ["Blue Main"])
+        self.assertEqual(len(select_team(selected, "Hyjal 🔸")), 1)
+
+        # A promotion and a withdrawal both supersede the note on the next sync.
+        rows[-1][11] = "🔹"
+        rows[-2][9] = "Bench"
+        selected = sheet._approved(rows, event, include_details=True)
+        cards = announcer.roster_embeds(event, selected)
+        self.assertEqual(cards[1].fields[0].name, "Hyjal Blue (2) 🔹")
+        self.assertNotIn("reserves", str([c.to_dict() for c in cards]))
+        self.assertEqual(len(select_team(selected, "Hyjal 🔹")), 2)
+
     def test_full_ony_and_split_hyjal_fit_after_all_acknowledge(self):
         event = dict(self.event, instance_3="Ony")
         selected = [
