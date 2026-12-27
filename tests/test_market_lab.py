@@ -238,6 +238,18 @@ class LabTest(unittest.TestCase):
         with store.db(self.path) as c:
             self.assertIn("simulated ×", lab.inspect_item(c, 14256, str))
 
+    def test_profit_trial_across_hourly_ingests_and_restart(self):
+        for h in range(91):
+            price = 8000 if h in (12, 13, 14, 89, 90) else 11000
+            self.add(h, [listing(1, price, 420 - h * 2)])
+            if h == 48:
+                store.maintain(self.path, 113)
+        state = self.state()
+        self.assertEqual(state["trials"]["history"][0][-2:], ["14256", 2])
+        self.assertEqual(state["plans"]["14256"]["trials"], 1)
+        self.assertEqual(state["accounts"]["profit"]["mark"], lab.CAPITAL)
+        self.assertNotIn("pending", state["accounts"]["profit"])
+
     def test_no_paper_entry_on_stale_feed(self):
         t = self.t
         with store.db(self.path) as c:

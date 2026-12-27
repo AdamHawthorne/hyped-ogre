@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.emojis import markup
-from . import market_lab, raid_market
+from . import market_insights, market_lab, raid_market
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
@@ -1208,6 +1208,106 @@ class ItemChoice(discord.ui.View):
         self.add_item(select)
 
 
+def lab_report(c, now, item_id=None):
+    rows, states, warnings = market_insights.readings(c, now, item_id)
+    title = "Ogre AH · Market report"
+    if item_id is not None:
+        title = BASKET_NAMES.get(item_id, f"Item #{item_id}")
+    card = discord.Embed(title=title, colour=0xE9B95C)
+    if not states:
+        card.description = (
+            "\n".join(warnings) or "Waiting for a fresh research snapshot."
+        )
+        return card
+    card.description = "\n".join(
+        [
+            f"Updated <t:{min(t for t, _ in states.values())}:R> · Prices compared with up to 7 days of history",
+            *warnings,
+        ]
+    )
+
+    def section(name, value):
+        if value:
+            card.add_field(name=name, value=value, inline=False)
+
+    if item_id is not None:
+        card.url = f"https://www.wowhead.com/forever/item={item_id}"
+        for row in rows:
+            section(row.feed.capitalize(), market_insights.item_text(row, compact))
+            if row.feed == "commodities":
+                section(
+                    "72h paper trade",
+                    market_insights.plan_text(
+                        states[row.feed][1], str(item_id), compact
+                    ),
+                )
+            section("UK trading windows", market_insights.windows(c, row))
+        if not rows:
+            section(
+                "No current data",
+                "This item has no priced listing in the latest tracked selection.",
+            )
+    else:
+        overview = market_insights.overview(rows)
+        if overview:
+            card.description += "\n\n" + overview
+        cheap, high, resales = market_insights.shortlist(rows)
+        ready = sum(r.usual is not None for r in rows)
+        if not ready:
+            section(
+                "Building price history",
+                "Waiting for 12 earlier priced snapshots per item.",
+            )
+        else:
+
+            def entry(r):
+                return (
+                    f"{link(r.item)} · **{compact(r.price)}** · {r.move:+.0%} vs median"
+                )
+
+            section(
+                "Below the usual price",
+                "\n".join(
+                    f"{entry(r)} · {r.depth:,} within 1% of the low" for r in cheap
+                )
+                or "No discounts of 10% or more with at least ten units near the low.",
+            )
+            section(
+                "If you have stock to sell",
+                "\n".join(f"{entry(r)} · {r.units:,} listed" for r in high)
+                or "No tracked buyouts at least 10% above their median.",
+            )
+            section(
+                "Resale watch · 24h",
+                "\n".join(
+                    f"{link(r.item)} · {compact(r.price)} now · {compact(r.break_even)} break-even · {compact(r.forecast)} estimated"
+                    for r in resales
+                )
+                or "No qualifying opportunities. Looking for a discount, partial stack reductions and an 8% cushion above break-even.",
+            )
+    for feed, (_, state) in states.items():
+        if item_id is None or any(r.feed == feed for r in rows):
+            section(
+                f"24h model · {feed}", market_insights.model_read(state["models"]["24"])
+            )
+    if item_id is None and "commodities" in states:
+        section(
+            "Virtual portfolios · 1,000g each",
+            market_insights.paper_results(states["commodities"][1]),
+        )
+        portfolio = states["commodities"][1]
+        if "trials" in portfolio:
+            section(
+                "72h resale experiments",
+                market_insights.opportunities(portfolio, link, compact),
+            )
+            section("Strategy comparison", market_insights.comparison(c, portfolio))
+    card.set_footer(
+        text="Asking prices only. Simulations assume a 5% cut and 1% cost. Unsold trades are written off after 72h."
+    )
+    return card
+
+
 class Market(commands.Cog):
     market = app_commands.Group(
         name="market",
@@ -1275,7 +1375,7 @@ class Market(commands.Cog):
                     f,
                     r.headers["Last-Modified"],
                     tmp,
-                    research=set(WATCH).union(*BASKETS.values()),
+                    research=set(BASKET_NAMES),
                 )
 
     @tasks.loop(seconds=POLL)
@@ -1852,18 +1952,42 @@ class Market(commands.Cog):
                 return market_lab.inspect_item(c, item_id, compact)
             return market_lab.summary(c, verbose)
 
+    def read_market(self, item_id):
+        with store.db(self.path) as c:
+            c.execute("begin")
+            return lab_report(c, int(time.time()), item_id)
+
     @market.command(
-        name="lab", description="Private forecasts and simulated trading performance"
+        name="lab",
+        description="Private market interpretation, forecasts and virtual trading",
     )
     @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.describe(
+        details="Show raw research scores and trade history instead of the interpretation"
+    )
     async def lab(
         self,
         interaction: discord.Interaction,
         item_id: app_commands.Range[int, 1, 2147483647] | None = None,
+        details: bool = False,
     ):
         await interaction.response.defer(ephemeral=True)
-        body = await asyncio.to_thread(self.research_status, True, item_id)
-        await interaction.followup.send(body, ephemeral=True)
+        if details:
+            body = await asyncio.to_thread(self.research_status, True, item_id)
+            for chunk in [body[i : i + 1950] for i in range(0, len(body), 1950)]:
+                await interaction.followup.send(chunk, ephemeral=True)
+        else:
+            card = await asyncio.to_thread(self.read_market, item_id)
+            await interaction.followup.send(embed=card, ephemeral=True)
+
+    @lab.autocomplete("item_id")
+    async def suggest_lab(self, interaction: discord.Interaction, current: str):
+        query = str(current or "").casefold()
+        return [
+            app_commands.Choice(name=f"{name} (#{i})", value=i)
+            for i, name in sorted(BASKET_NAMES.items(), key=lambda x: x[1])
+            if query in name.casefold() or str(i).startswith(query)
+        ][:25]
 
     @market.command(name="status", description="Collector freshness, cadence and disk")
     @app_commands.checks.has_permissions(administrator=True)
