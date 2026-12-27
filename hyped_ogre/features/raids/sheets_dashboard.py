@@ -436,6 +436,7 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
 
 # Display metadata, distinct from the exact team tokens used by HGT and leaders.
 BLUE_RESERVE = "Hyjal Blue reserve"
+BLUE_ONY_ONLY = "Blue display only"
 
 
 def _approved(rows, event, *, include_details=False):
@@ -470,9 +471,12 @@ def _approved(rows, event, *, include_details=False):
         # Raid 14 has a combined Ony / split Hyjal confirmation. If leadership
         # promotes the player, the real Hyjal assignment always takes priority.
         if (str(event.get("raid_id")) == "14" and has_hyjal and assignment == ["Ony"]
-                and row[11].strip().casefold() == "no"
-                and row[14].lstrip().casefold().startswith("[hyjal reserve: blue]")):
-            assignment.append(BLUE_RESERVE)
+                and row[11].strip().casefold() == "no"):
+            note = row[14].lstrip().casefold()
+            if note.startswith("[hyjal reserve: blue]"):
+                assignment.append(BLUE_RESERVE)
+            elif note.startswith("[ony only: blue]"):
+                assignment.append(BLUE_ONY_ONLY)
         if any_known and not assignment:
             continue
         if not assignment:

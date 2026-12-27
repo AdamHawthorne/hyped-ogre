@@ -137,8 +137,22 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         self.assertEqual([p.name for p in select_team(selected, "Hyjal 🔹")], ["Blue Main"])
         self.assertEqual(len(select_team(selected, "Hyjal 🔸")), 1)
 
-        # A promotion and a withdrawal both supersede the note on the next sync.
+        # Keep an Ony-only player on the Blue card after promoting the other reserve.
         rows[-1][11] = "🔹"
+        rows[-2][14] = "[Ony only: Blue]"
+        selected = sheet._approved(rows, event, include_details=True)
+        cards = announcer.roster_embeds(event, selected, acknowledged_ids=[3], check_marker="ACK")
+        self.assertEqual(len(cards), 2)
+        self.assertNotIn("Somebody Stopme", str(cards[0].to_dict()))
+        self.assertEqual(cards[1].fields[0].name, "Hyjal Blue (2) 🔹")
+        self.assertEqual(cards[1].fields[-1].name, "Ony only (1)")
+        self.assertIn("Somebody Stopme ACK", cards[1].fields[-1].value)
+        self.assertNotIn("reserves", str([c.to_dict() for c in cards]))
+        self.assertEqual(len(select_team(selected, "Ony")), 4)
+        self.assertEqual({p.name for p in select_team(selected, "Hyjal 🔹")}, {"Blue Main", "Stabby mikey"})
+        self.assertEqual(len(select_team(selected, "Hyjal 🔸")), 1)
+
+        # A withdrawal supersedes the display note.
         rows[-2][9] = "Bench"
         selected = sheet._approved(rows, event, include_details=True)
         cards = announcer.roster_embeds(event, selected)
