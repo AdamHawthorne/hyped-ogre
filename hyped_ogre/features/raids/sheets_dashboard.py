@@ -177,14 +177,15 @@ def delete_raid_tab(raid_id):
         session.close()
 
 
-def _raid_dps_spec(class_name, leadership_notes):
-    """Only a leading [DPS: Shadow] style assignment changes this raid's role."""
-    match = re.match(r"^\s*\[DPS:\s*([^\[\]\r\n]+)\]", leadership_notes or "", re.I)
+def _raid_assignment(class_name, leadership_notes):
+    """A leading [Tank: Protection] or [DPS: Shadow] applies to this raid only."""
+    match = re.match(r"^\s*\[(DPS|Tank):\s*([^\[\]\r\n]+)\]", leadership_notes or "", re.I)
     if match:
-        requested = match[1].strip().casefold()
+        role = "Tank" if match[1].casefold() == "tank" else "DPS"
+        requested = match[2].strip().casefold()
         for spec, roles in CLASS_SPECS.get(class_name, {}).items():
-            if spec.casefold() == requested and "DPS" in roles:
-                return spec
+            if spec.casefold() == requested and role in roles:
+                return spec, role
     return None
 
 
@@ -382,9 +383,9 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             history.get(member_id, "— · — · — | — · — · —"),
             instance_choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
-        if not absent and (spec := _raid_dps_spec(row[2], row[14])):
-            row[3:5] = [spec, "DPS"]
-            signup = {**signup, "spec": spec, "role": "DPS"}
+        if not absent and (assignment := _raid_assignment(row[2], row[14])):
+            row[3:5] = assignment
+            signup = {**signup, "spec": row[3], "role": row[4]}
         groups[_group(signup, absent)].append(row)
 
     for member_id, absence in absent_by_member.items():
@@ -469,8 +470,8 @@ def _approved(rows, event, *, include_details=False):
         entry = (row[16].strip(), row[1].strip()[:80], ", ".join(assignment))
         if include_details:
             # The preview can read a leadership edit before the next sync.
-            spec = _raid_dps_spec(row[2].strip(), row[14])
-            entry += (row[2].strip(), "DPS" if spec else row[4].strip(), spec or row[3].strip())
+            spec, role = _raid_assignment(row[2].strip(), row[14]) or (row[3].strip(), row[4].strip())
+            entry += (row[2].strip(), role, spec)
         entries.append(entry)
     return entries[:60]
 
