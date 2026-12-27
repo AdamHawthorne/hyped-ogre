@@ -104,9 +104,10 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     main.set_thumbnail(url=RAID_PANEL_IMAGE)
     # Sunday runs Ony in the two Hyjal teams. Show each person once.
     tokens = [{t.strip().casefold() for t in row[1].split(",")} for row in entries]
+    blue_reserve = {"ony", raid_sheets_v3.BLUE_RESERVE.casefold()}
     split = (
         str(event["raid_id"]) == "14"
-        and all(t in ({"ony"}, {"hyjal 🔸"}, {"hyjal 🔹"},
+        and all(t in ({"ony"}, blue_reserve, {"hyjal 🔸"}, {"hyjal 🔹"},
                       {"ony", "hyjal 🔸"}, {"ony", "hyjal 🔹"}) for t in tokens)
         and all(any(team in t for t in tokens) for team in ("hyjal 🔸", "hyjal 🔹"))
         and all(any(instance in (event.get(k) or "").casefold()
@@ -116,12 +117,15 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     # Raid 14's Ony column is yes/no. Keep the two leadership assignments
     # display-only so they never count towards a Hyjal team or its exports.
     extras = {"🔸": [], "🔹": []}
+    reserves = []
     if split:
         by_name = {"somebody stopme": "🔸", "under geared": "🔹"}
         remaining = []
         for entry, assigned in zip(entries, tokens):
             colour = by_name.get(entry[0].strip().casefold())
-            if assigned == {"ony"} and colour:
+            if assigned == blue_reserve:
+                reserves.append(entry)
+            elif assigned == {"ony"} and colour:
                 extras[colour].append(entry)
             else:
                 remaining.append((entry, assigned))
@@ -215,6 +219,15 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
                      for _, name in rows]
             current.add_field(name=f"Ony only ({len(names)})",
                               value="\n".join(names), inline=False)
+        if split and key == "Hyjal 🔹" and reserves:
+            reserve_groups = roster_groups(
+                event, reserves, by_role="four", acknowledged_ids=checked, check_marker=check_marker
+            )
+            names = [name for label, rows in reserve_groups if group_label(label) == "Ony"
+                     for _, name in rows]
+            for index, chunk in enumerate(_member_chunks(names)):
+                heading = f"Hyjal Blue reserves ({len(names)})" if not index else "Reserves · continued"
+                current.add_field(name=heading, value="\n".join(chunk), inline=False)
         result.append(current)
     if len(result) > 10 or sum(len(embed) for embed in result) > 5900:
         if checked and check_marker == store.ACK_EMOJI:
