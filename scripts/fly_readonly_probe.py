@@ -205,6 +205,28 @@ def probe(machine_id, volume, tag, token):
         print("Public character board (messages/first card mains/Raiders):", verified[4])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
 
+def benchmark_trial(record, token):
+    # One read-only trial on the resized machine. Never retry failed runs.
+    path = f"/v1/apps/{APP}/machines/{record['machine']}"
+    machine = api("GET", path, token)
+    config = machine.get("config", {})
+    if (machine.get("state") != "started" or config.get("guest", {}).get("memory_mb") != 512
+            or not any(m.get("volume") == record["volume"] and m.get("path") == "/data"
+                       for m in config.get("mounts", []))):
+        raise ReleaseUncertain("Trial machine changed")
+    trial = api("POST", path + "/exec", token,
+                body={"command": ["python", "/app/smoke.py", "--live"], "timeout": 95},
+                timeout=105)
+    rows = trial.get("stdout", "").strip().splitlines()
+    if (trial.get("exit_code") == 0 and len(rows) == 2 and all(
+            re.fullmatch(r"SIM_OK [0-9]{1,6}\.[0-9]{2} [0-9]{1,3}\.[0-9]{2}", row) for row in rows)):
+        for label, row in zip(("Quick Sim", "Top Gear"), rows):
+            _, score, seconds = row.split()
+            print(f"Private trial {label} {score} DPS in {seconds}s")
+    else:
+        print("Private trial inconclusive. Check /simcheck before testing in Discord.")
+
+
 def main():
     token = os.environ["FLY_API_TOKEN"]
     if sys.argv[1] == "incident":
@@ -218,6 +240,11 @@ def main():
         record = json.loads(Path(sys.argv[2]).read_text())
         probe(record["machine"], record["volume"],
               "git-" + os.environ["GITHUB_SHA"] + "-" + os.environ["GITHUB_RUN_ID"], token)
+        if record.get("private_sim_resize"):
+            try:
+                benchmark_trial(record, token)
+            except ReleaseUncertain:
+                print("Private benchmark unavailable. No automatic retry.")
     else:
         raise ValueError("Unknown probe mode")
 

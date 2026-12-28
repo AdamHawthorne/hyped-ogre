@@ -1,7 +1,7 @@
 """One production image update under the existing serialized release workflow.
 
 Never called by an independent workflow. No automatic retry, restart, rollback,
-volume or config change other than image. The existing durable latch remains open
+or volume change. Only the approved private trial may resize the guest. The existing durable latch remains open
 if anything here fails. A finite lease is allowed to expire on uncertainty.
 """
 import copy
@@ -51,6 +51,18 @@ def checked_config(machine, record):
         raise ValueError("Unexpected /data mount")
     return copy.deepcopy(config)
 
+def trial_config(config):
+    updated = copy.deepcopy(config)
+    guest = updated.get("guest") or {}
+    env = updated.setdefault("env", {})
+    if (guest.get("memory_mb") != 256 or guest.get("cpu_kind") != "shared"
+            or guest.get("cpus") != 1 or env.get("SIM_CHANNEL_ID") not in (None, "1564594901746716713")):
+        raise ValueError("Unexpected trial machine configuration")
+    guest["memory_mb"] = 512
+    env["SIM_CHANNEL_ID"] = "1564594901746716713"
+    return updated
+
+
 def release(record, *, sha, run_id, token):
     if not token or not re.fullmatch(r"[0-9a-f]{40}", sha or "") or not re.fullmatch(r"[0-9]+", run_id or ""):
         raise ValueError("Missing exact release identity or token")
@@ -64,6 +76,7 @@ def release(record, *, sha, run_id, token):
     path = f"/v1/apps/{APP}/machines/{record['machine']}"
     before = api("GET", path, token)
     config = checked_config(before, record)
+    target = trial_config(config) if record.get("private_sim_resize") is True else config
     if config["image"] == image:
         raise ValueError("Candidate already running")
     lease = api("POST", path + "/lease", token,
@@ -77,6 +90,7 @@ def release(record, *, sha, run_id, token):
     if checked_config(locked, record) != config:
         raise ReleaseUncertain("Configuration changed after acquiring lease")
     mounts = copy.deepcopy(config["mounts"])
+    config = target
     config["image"] = image
     # Exactly one update request. No retry, redirect, start or rollback.
     accepted = api("POST", path, token, nonce=nonce, timeout=210,

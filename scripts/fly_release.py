@@ -183,6 +183,10 @@ def prepare(destination):
         or image == "registry.fly.io/hyped-diceman"
     ):
         raise ValueError("Could not identify the current rollback image.")
+    # Only the approved migration from a 256 MB machine may opt in.
+    resize = (machine["config"].get("guest", {}).get("memory_mb") == 256
+              and config.get("vm") == [{"cpu_kind": "shared", "cpus": 1, "memory": "512mb"}]
+              and config.get("env", {}).get("SIM_CHANNEL_ID") == "1564594901746716713")
     snapshot = ensure_snapshot(volume["id"])
     record = {
         "volume": volume["id"],
@@ -191,6 +195,8 @@ def prepare(destination):
         "rollback_image": image,
         "snapshot": snapshot,
     }
+    if resize:
+        record["private_sim_resize"] = True
     destination.write_text(json.dumps(record), encoding="utf-8")
     summary = (
         f"## Hyped Ogre release\n\nCommit: `{os.environ.get('GITHUB_SHA', 'local')}`\n\n"
@@ -211,6 +217,12 @@ def verify(source):
         raise ValueError(
             "Machine or data volume changed unexpectedly; inspect Fly before further changes."
         )
+    if previous.get("private_sim_resize"):
+        actual = machine["config"]
+        if (actual.get("guest", {}).get("memory_mb") != 512
+                or actual.get("env", {}).get("SIM_CHANNEL_ID") != "1564594901746716713"):
+            raise ValueError("Private trial memory or channel not applied")
+        print("512 MB and private simulation channel verified.")
     expected = os.environ.get("EXPECTED_IMAGE_TAG")
     if expected:
         # The single-request controller already observed three consecutive

@@ -1,4 +1,5 @@
-from cogs.sim_local import request
+from cogs.sim_local import request, render, run
+import asyncio, sys
 import json
 import subprocess, time, resource
 def gear(pairs):
@@ -11,19 +12,36 @@ top=request(profile,bags)
 assert top.pop("bulkSettings")==bags and top==quick
 assert quick["baseRequest"]["raid"]["parties"][0]["players"][0]["equipment"]==profile["gear"]
 
-for payload in (quick, request(profile, bags)):
-    start = time.monotonic()
-    result = json.loads(subprocess.check_output(
-        ["/engine"], input=json.dumps(payload).encode(), timeout=60,
-        env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"}))
-    print("Trial benchmark", round(time.monotonic()-start,2), "seconds, cumulative child high water KiB", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, flush=True)
-    if "bulkSettings" in payload:
-        print("Top baseline", result["baseline"]["dpsMetrics"]["avg"], flush=True)
-        assert 1 <= len(result["topResults"]) <= 10
-        assert result["baseline"]["dpsMetrics"]["avg"] > 0
-        for row in result["topResults"]:
-            print("Trial set", row["dpsMetrics"]["avg"], [i.get("id",0) for i in row["gear"]["items"]], flush=True)
-            assert row["dpsMetrics"]["avg"] > 0 and row["gear"]["items"]
-    else:
-        print("Quick DPS",result["dps"],flush=True)
-        assert result["dps"] > 0
+async def benchmark(live=False):
+    for payload in (quick, request(profile, bags)):
+        start = time.monotonic()
+        if live:
+            result = await run(payload)
+            if "error" in result:
+                raise RuntimeError("Live trial skipped or stopped")
+        else:
+            result = json.loads(subprocess.check_output(
+                ["/engine"], input=json.dumps(payload).encode(), timeout=60,
+                env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"}))
+            result["usage"] = f"{time.monotonic()-start:.2f}s"
+        message, report = render(result, profile["gear"]["items"])
+        assert len(message) <= 2000
+        if "bulkSettings" in payload:
+            rows = result["ranking"]["topResults"]
+            assert 1 <= len(rows) <= 10 and "Unknown item" not in report
+            assert all(row["dpsMetrics"]["avg"] > 0 for row in rows)
+            assert "Lionheart Helm" in report
+            assert not any(str(item["id"]) in report for item in bags["items"])
+            score = rows[0]["dpsMetrics"]["avg"]
+        else:
+            score = result["dps"]
+            assert score > 0
+        if live:
+            print(f"SIM_OK {score:.2f} {time.monotonic()-start:.2f}", flush=True)
+        else:
+            print(message, flush=True)
+            print("Benchmark peak KiB", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+
+
+if __name__ == "__main__":
+    asyncio.run(benchmark("--live" in sys.argv))

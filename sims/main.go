@@ -152,5 +152,14 @@ func main() {
     if err != nil {
         os.Exit(3)
     }
-    os.Stdout.Write(raw)
+    // Use the exact same pinned Forever database for scoring and display.
+    names := map[int32]string{}
+    for _, row := range append(ranked.TopResults, ranked.Baseline) {
+        for _, spec := range row.GetGear().GetItems() {
+            if item := core.GetItemByID(spec.GetId()); item != nil && item.Name != "" {
+                names[spec.GetId()] = item.Name
+            }
+        }
+    }
+    out.Encode(map[string]any{"ranking": json.RawMessage(raw), "names": names})
 }

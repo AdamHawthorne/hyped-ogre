@@ -81,7 +81,7 @@ async def run(payload):
                 except (FileNotFoundError, ProcessLookupError):
                     break
                 peak = max(peak, rss * os.sysconf("SC_PAGE_SIZE") // MIB)
-                if peak >= 88 or memory() < 40:
+                if peak >= 112 or memory() < 64:
                     return {"error": f"Stopped for memory pressure. Sampled peak {peak} MiB."}
                 await asyncio.sleep(.05)
             raw = await reader
@@ -97,3 +97,49 @@ async def run(payload):
     result = json.loads(raw)
     result["usage"] = f"{free} MiB available before · peak sample {peak} MiB · {time.monotonic()-start:.1f}s"
     return result
+
+
+SLOTS = ("Head", "Neck", "Shoulders", "Back", "Chest", "Wrists", "Hands",
+         "Waist", "Legs", "Feet", "Ring 1", "Ring 2", "Trinket 1", "Trinket 2",
+         "Main hand", "Off hand", "Ranged")
+
+
+def render(result, equipped):
+    ranking = result.get("ranking")
+    baseline = ranking["baseline"]["dpsMetrics"]["avg"] if ranking else result["dps"]
+    title = "Top Gear" if ranking else "Quick Sim"
+    lines = [f"**{title}** · Equipped {baseline:,.1f} DPS", result["usage"],
+             "180s · Protection tank · no raid buffs or consumables"]
+    if not ranking:
+        return "\n".join(lines + ["1,000 iterations"]), ""
+    names = result["names"]
+
+    def label(item):
+        if not item.get("id"):
+            return "Empty"
+        return names.get(str(item["id"])) or "Unknown item"
+
+    rows = sorted(ranking["topResults"], key=lambda r: -r["dpsMetrics"]["avg"])
+    lines.append(f"Sample of {len(rows)} sets · 250 iterations per set")
+    report = lines.copy()
+    for rank, row in enumerate(rows, 1):
+        dps = row["dpsMetrics"]["avg"]
+        items = row["gear"]["items"]
+        changes, full = [], []
+        for i, slot in enumerate(SLOTS):
+            item = items[i] if i < len(items) else {}
+            old = equipped[i]
+            current = label(item)
+            full.append(f"{slot}: {current}")
+            if item.get("id") != old.get("id"):
+                changes.append(f"{slot} → {current}")
+            elif item.get("enchant", 0) != old.get("enchant", 0):
+                changes.append(f"{slot} → {current} (enchant changed)")
+        score = f"{rank}. {dps:,.1f} DPS ({dps-baseline:+,.1f})"
+        swaps = " · ".join(changes) or "Equipped"
+        report.extend(["", score, swaps, *full])
+        lines.append(f"**{score}** · {swaps}")
+    while len("\n".join(lines)) > 1890:
+        lines.pop()
+    lines.append("Full sets and changes in top-gear.txt")
+    return "\n".join(lines), "\n".join(report)

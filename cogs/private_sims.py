@@ -46,28 +46,15 @@ class PrivateSims(commands.Cog):
                 profile = json.loads(await equipped.read())
                 bag_data = json.loads(await bags.read()) if bags else None
                 result = await sim_local.run(sim_local.request(profile, bag_data))
-                if bags and "error" not in result:
-                    result["dps"] = result["baseline"]["dpsMetrics"]["avg"]
-                    result["sets"] = [{"dps": row["dpsMetrics"]["avg"], "items": row["gear"]["items"]}
-                                      for row in result["topResults"]]
                 if "error" in result:
                     await interaction.edit_original_response(content=result["error"])
                     return
-                baseline = result["dps"]
-                lines = [f"**Equipped** {baseline:,.1f} DPS", result["usage"],
-                         "180s · tanking · default Protection rotation · no raid buffs or consumes"]
+                content, report = sim_local.render(result, profile["gear"]["items"])
                 files = []
-                if bags:
-                    rows = sorted(result["sets"], key=lambda row: -row["dps"])
-                    lines.append(f"Trial sample · {len(rows)} sets including available combined upgrades · 250 iterations")
-                    for rank, row in enumerate(rows, 1):
-                        dps = row["dps"]
-                        swaps = [str(item.get("id", 0)) for item, old in zip(
-                            row["items"], profile["gear"]["items"]) if item.get("id") != old.get("id")]
-                        lines.append(f"Set {rank} · {dps:,.1f} DPS ({dps-baseline:+,.1f}) · {', '.join(swaps)}")
-                    files.append(discord.File(io.BytesIO(json.dumps(rows, indent=2).encode()),
-                                              filename="top-gear.json"))
-                await interaction.edit_original_response(content="\n".join(lines), attachments=files)
+                if report:
+                    files.append(discord.File(io.BytesIO(report.encode()), filename="top-gear.txt"))
+                await interaction.edit_original_response(content=content, attachments=files,
+                                                         allowed_mentions=discord.AllowedMentions.none())
             except (ValueError, KeyError, TypeError, TimeoutError, OSError, AttributeError, discord.HTTPException):
                 await interaction.edit_original_response(content="Check the equipped and bag exports. This trial supports Big Snore’s Tauren Protection profile.")
 
