@@ -1,0 +1,41 @@
+"""Persistent Patchwerk records for one private Discord panel."""
+from contextlib import closing
+import math
+import os
+from pathlib import Path
+import sqlite3
+import unicodedata
+
+from cogs.sim_local import RULES
+
+
+def character_name(profile):
+    name = unicodedata.normalize("NFC", " ".join(profile["name"].split()))
+    if not (2 <= len(name) <= 32 and all(c.isalpha() or c in " '-’" for c in name)):
+        raise ValueError("Invalid character name")
+    return name
+
+
+def store(channel, *, message=None, score=None):
+    path = Path(os.environ.get("DB_PATH", "/data/bot.db")).with_name("patchwerk.db")
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS panels (channel INTEGER PRIMARY KEY, message INTEGER)")
+        db.execute("""CREATE TABLE IF NOT EXISTS scores (
+            channel INTEGER, rules TEXT, class TEXT, character TEXT, name TEXT, spec TEXT, dps REAL,
+            PRIMARY KEY (channel, rules, class, character))""")
+        if message is not None:
+            db.execute("INSERT OR REPLACE INTO panels VALUES (?,?)", (channel, message))
+        if score:
+            klass, name, spec, dps = score
+            if not math.isfinite(dps) or dps <= 0:
+                raise ValueError("Invalid DPS")
+            db.execute("""INSERT INTO scores VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(channel,rules,class,character) DO UPDATE SET
+                        name=excluded.name,spec=excluded.spec,dps=excluded.dps
+                        WHERE excluded.dps > scores.dps""",
+                       (channel, RULES, klass, name.casefold(), name, spec, dps))
+        panel = db.execute("SELECT message FROM panels WHERE channel=?", (channel,)).fetchone()
+        rows = db.execute("""SELECT class, name, spec, dps FROM scores
+                          WHERE channel=? AND rules=? ORDER BY class, dps DESC, character""",
+                          (channel, RULES)).fetchall()
+        return (panel[0] if panel else None), rows

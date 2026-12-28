@@ -233,7 +233,19 @@ def status():
                for o in commands["sim"].get("options", [])]
     if options != [("equipped", 11, True), ("bags", 11, False)]:
         return "wrong-options"
-    return "both-registered"
+    import sqlite3
+    with sqlite3.connect("file:/data/patchwerk.db?mode=ro", uri=True) as con:
+        row = con.execute("SELECT message FROM panels WHERE channel=?", (channel,)).fetchone()
+    if not row:
+        return "panel-missing"
+    message = get(f"channels/{channel}/messages/{int(row[0])}")
+    ids = {button.get("custom_id") for group in message.get("components", [])
+           for button in group.get("components", [])}
+    if (message.get("author", {}).get("id") != str(app)
+            or not {"hyped:patchwerk:run", "hyped:patchwerk:class", "hyped:patchwerk:rules"} <= ids
+            or not any("Patchwerk" in e.get("title", "") for e in message.get("embeds", []))):
+        return "panel-missing"
+    return "both-registered-panel-verified"
 
 try:
     print(status())
@@ -248,7 +260,7 @@ def verify_sim_registry(record, token):
                  body={"command": ["python", "-c", SIM_REGISTRY], "timeout": 16}, timeout=23)
     status = result.get("stdout", "").strip()
     if result.get("exit_code") != 0 or status not in (
-        "owner-missing", "wrong-guild", "missing", "wrong-options", "both-registered"
+        "owner-missing", "wrong-guild", "missing", "wrong-options", "panel-missing", "both-registered-panel-verified"
     ):
         status = "unavailable"
     print("Discord guild /simcheck and /sim registry:", status)

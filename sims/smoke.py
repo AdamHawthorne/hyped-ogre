@@ -27,6 +27,7 @@ async def benchmark(live=False):
         message, report = render(result, profile["gear"]["items"])
         assert len(message) <= 2000
         if "bulkSettings" in payload:
+            assert abs(result["dps"] - equipped_dps) < 0.001, "bagged items changed equipped score"
             rows = result["ranking"]["topResults"]
             assert 1 <= len(rows) <= 10 and "Unknown item" not in report
             assert all(row["dpsMetrics"]["avg"] > 0 for row in rows)
@@ -34,7 +35,7 @@ async def benchmark(live=False):
             assert not any(str(item["id"]) in report for item in bags["items"])
             score = rows[0]["dpsMetrics"]["avg"]
         else:
-            score = result["dps"]
+            score = equipped_dps = result["dps"]
             assert score > 0
         if live:
             print(f"SIM_OK {score:.2f} {time.monotonic()-start:.2f}", flush=True)
