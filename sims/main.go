@@ -2,6 +2,8 @@ package main
 
 import (
     "encoding/json"
+    "sort"
+    "google.golang.org/protobuf/proto"
     "io"
     "os"
 
@@ -74,19 +76,27 @@ func main() {
     if len(req.Candidates) == 0 {
         os.Exit(4)
     }
-    req.AllResults = true
-    req.TopResults = 10
-    progress := make(chan *p.ProgressMetrics, 16)
-    bulk.BulkSimAsync(&req, progress, "ogre")
-    for update := range progress {
-        if result := update.GetFinalBulkSimResult(); result != nil && result.Error == nil && result.Baseline != nil {
-            raw, err := protojson.Marshal(result)
-            if err == nil {
-                os.Stdout.Write(raw)
-                return
-            }
+    // The native adaptive ranker may allocate tens of thousands of iterations.
+    // Score each sampled set serially at a fixed count with a common seed.
+    score := func(gear *p.EquipmentSpec) *p.BulkGearResult {
+        trial := proto.Clone(base).(*p.RaidSimRequest)
+        trial.Raid.Parties[0].Players[0].Equipment = proto.Clone(gear).(*p.EquipmentSpec)
+        result := core.RunRaidSim(trial)
+        if result.GetError() != nil || result.GetRaidMetrics().GetDps() == nil {
+            os.Exit(3)
         }
+        return &p.BulkGearResult{Gear: gear, DpsMetrics: result.RaidMetrics.Dps}
     }
-    os.Exit(3)
+    ranked := &p.BulkSimResult{Baseline: score(player.Equipment)}
+    for _, candidate := range req.Candidates {
+        ranked.TopResults = append(ranked.TopResults, score(candidate.Gear))
+    }
+    sort.SliceStable(ranked.TopResults, func(i, j int) bool {
+        return ranked.TopResults[i].DpsMetrics.Avg > ranked.TopResults[j].DpsMetrics.Avg
+    })
+    raw, err := protojson.Marshal(ranked)
+    if err != nil {
+        os.Exit(3)
+    }
+    os.Stdout.Write(raw)
 }
-
