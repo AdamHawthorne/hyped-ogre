@@ -10,6 +10,17 @@ from discord import app_commands
 from discord.ext import commands
 
 
+GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
+
+
+def trial_access(interaction):
+    owner = int(os.getenv("OWNER_ID") or 0)
+    return (GUILD_ID > 0 and interaction.guild_id == GUILD_ID
+            and str(interaction.channel_id) == os.getenv("SIM_CHANNEL_ID")
+            and owner > 0 and interaction.user.id == owner)
+
+
+@app_commands.guilds(discord.Object(id=GUILD_ID))
 class PrivateSims(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -17,8 +28,7 @@ class PrivateSims(commands.Cog):
 
     @app_commands.command(name="simcheck", description="Check available memory before a private simulation")
     async def simcheck(self, interaction: discord.Interaction):
-        if (not interaction.guild_id or str(interaction.channel_id) != os.getenv("SIM_CHANNEL_ID")
-                or not await self.bot.is_owner(interaction.user)):
+        if not trial_access(interaction):
             await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
             return
         available = sim_local.memory()
@@ -31,8 +41,7 @@ class PrivateSims(commands.Cog):
     @app_commands.describe(bags="Attach WoWSims bag JSON for Top Gear, omit for Quick Sim")
     async def sim(self, interaction: discord.Interaction, equipped: discord.Attachment,
                   bags: discord.Attachment | None = None):
-        if (not interaction.guild_id or str(interaction.channel_id) != os.getenv("SIM_CHANNEL_ID")
-                or not await self.bot.is_owner(interaction.user)):
+        if not trial_access(interaction):
             await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
             return
         if self.busy.locked():
@@ -60,5 +69,6 @@ class PrivateSims(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(PrivateSims(bot))
+    if GUILD_ID and os.getenv("SIM_CHANNEL_ID"):
+        await bot.add_cog(PrivateSims(bot))
 

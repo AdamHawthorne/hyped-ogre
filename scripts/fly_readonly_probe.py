@@ -205,6 +205,55 @@ def probe(machine_id, volume, tag, token):
         print("Public character board (messages/first card mains/Raiders):", verified[4])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
 
+# Query Discord's own command registry. Only return fixed status labels, never
+# response bodies, credentials, channel names, user data or message content.
+SIM_REGISTRY = r'''
+import json, os, urllib.request
+
+def get(path):
+    request = urllib.request.Request("https://discord.com/api/v10/" + path,
+        headers={"Authorization": "Bot " + os.environ["DISCORD_TOKEN"],
+                 "User-Agent": "DiscordBot (https://github.com/AdamHawthorne/hyped-ogre, 1.0)"})
+    with urllib.request.urlopen(request, timeout=4) as response:
+        return json.load(response)
+
+def status():
+    guild = int(os.environ["HYPED_GUILD_ID"])
+    channel = int(os.environ["SIM_CHANNEL_ID"])
+    if not int(os.getenv("OWNER_ID") or 0):
+        return "owner-missing"
+    if get(f"channels/{channel}").get("guild_id") != str(guild):
+        return "wrong-guild"
+    app = int(get("oauth2/applications/@me")["id"])
+    commands = {c["name"]: c for c in get(f"applications/{app}/guilds/{guild}/commands")
+                if c.get("type") == 1}
+    if not {"sim", "simcheck"} <= commands.keys():
+        return "missing"
+    options = [(o["name"], o["type"], o.get("required", False))
+               for o in commands["sim"].get("options", [])]
+    if options != [("equipped", 11, True), ("bags", 11, False)]:
+        return "wrong-options"
+    return "both-registered"
+
+try:
+    print(status())
+except Exception:
+    print("unavailable")
+'''
+
+
+def verify_sim_registry(record, token):
+    path = f"/v1/apps/{APP}/machines/{record['machine']}"
+    result = api("POST", path + "/exec", token,
+                 body={"command": ["python", "-c", SIM_REGISTRY], "timeout": 16}, timeout=23)
+    status = result.get("stdout", "").strip()
+    if result.get("exit_code") != 0 or status not in (
+        "owner-missing", "wrong-guild", "missing", "wrong-options", "both-registered"
+    ):
+        status = "unavailable"
+    print("Discord guild /simcheck and /sim registry:", status)
+
+
 def benchmark_trial(record, token):
     # One read-only trial on the resized machine. Never retry failed runs.
     path = f"/v1/apps/{APP}/machines/{record['machine']}"
@@ -240,6 +289,10 @@ def main():
         record = json.loads(Path(sys.argv[2]).read_text())
         probe(record["machine"], record["volume"],
               "git-" + os.environ["GITHUB_SHA"] + "-" + os.environ["GITHUB_RUN_ID"], token)
+        try:
+            verify_sim_registry(record, token)
+        except ReleaseUncertain:
+            print("Discord simulation registry unavailable")
         if record.get("private_sim_resize"):
             try:
                 benchmark_trial(record, token)
