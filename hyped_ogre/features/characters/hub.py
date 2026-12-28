@@ -195,7 +195,7 @@ class PublicCharacterBoard(discord.ui.LayoutView):
             if raiders is not None:
                 heading = (
                     f"{prefix}**Rostered characters ({total}) Raiders ({raiders})**\n"
-                    "Add your character or sign up for a raid to earn **Rostered** in-game. "
+                    "Add your character or sign up for a raid to earn **Rostered** in-game (you must be in the guild). "
                     "Attend 3 of the last 4 raids, show up prepared and perform well to earn **Raider**.\n"
                     "-# Update WoWSims for enchants!"
                 )
