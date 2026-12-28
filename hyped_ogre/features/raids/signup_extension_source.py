@@ -1179,7 +1179,7 @@ class CharacterNameModal(discord.ui.Modal):
             outcome = save_character(
                 interaction.user.id, self.name.value,
                 self.class_name, self.spec, self.role,
-                roster_visible=self.roster_visible or self.signup_raid_id is not None,
+                roster_visible=self.roster_visible and self.signup_raid_id is None,
             )
         except (ValueError, sqlite3.Error) as exc:
             await interaction.response.send_message(
@@ -2864,4 +2864,7 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
 async def setup(bot):
     create_schema()
     ensure_raid_fields(RAID_DB)
+    from hyped_ogre.features.characters import membership
+    with database(RAID_DB) as con:
+        membership.initialise(con)
     await bot.add_cog(RaidPrototype(bot))

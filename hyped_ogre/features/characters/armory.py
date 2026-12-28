@@ -50,6 +50,8 @@ def public_url(name):
 def initialise(path):
     """Only additive, isolated cache storage. Never touch canonical characters."""
     with closing(sqlite3.connect(path, timeout=20)) as con, con:
+        from . import membership
+        membership.initialise(con)
         con.execute("""CREATE TABLE IF NOT EXISTS character_armory_cache (
             character_id INTEGER PRIMARY KEY,
             character_name TEXT NOT NULL,
@@ -123,7 +125,12 @@ def parse_character(payload, expected_name):
     if not 1 <= level <= MAX_LEVEL:
         return None
     race = payload.get("race") or {}
-    guild = payload.get("guild") or {}
+    guild = payload.get("guild")
+    if guild is not None and (not isinstance(guild, dict)
+                              or not isinstance(guild.get("name"), str)
+                              or not guild["name"].strip()):
+        return None
+    guild = guild or {}
     # Prefer Blizzard's average_item_level for the guild roster.
     # Equipped iLvl is only a fallback when the average is not available.
     # Never mistake character level for equipment item level.
@@ -204,7 +211,7 @@ def coverage(path):
 
 def candidates(path, now=None, limit=MAX_REFRESH, *, for_crafting=False,
                force=False):
-    """Only visible guild-roster registrations, never LFG-only characters."""
+    """Visible registrations and raid signups awaiting guild verification."""
     now = int(now if now is not None else time.time())
     if for_crafting:
         from . import crafting
@@ -217,7 +224,10 @@ def candidates(path, now=None, limit=MAX_REFRESH, *, for_crafting=False,
                 "a.level,a.ilvl,a.professions "
                 "FROM characters c LEFT JOIN character_armory_cache a "
                 "ON c.character_id=a.character_id "
-                "WHERE c.roster_visible=1 ORDER BY c.is_main DESC,c.character_id"
+                "LEFT JOIN guild_signup_checks q ON q.character_id=c.character_id "
+                "AND q.name=c.name "
+                "WHERE c.roster_visible=1 OR q.character_id IS NOT NULL "
+                "ORDER BY q.character_id IS NULL,c.is_main DESC,c.character_id"
             ).fetchall()
             verified = set()
             if for_crafting:
@@ -423,7 +433,9 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                     # Never transfer a cache record to a renamed/deleted character.
                     present = con.execute(
                         "SELECT 1 FROM characters WHERE character_id=? "
-                        "AND name=? AND roster_visible=1", (char_id, name)
+                        "AND name=? AND (roster_visible=1 OR EXISTS (SELECT 1 FROM "
+                        "guild_signup_checks q WHERE q.character_id=characters.character_id "
+                        "AND q.name=characters.name))", (char_id, name)
                     ).fetchone()
                     if not present:
                         continue
@@ -457,6 +469,9 @@ async def refresh(path, *, now=None, limit=MAX_REFRESH,
                          profile["ilvl"] if profile else None,
                          json.dumps(professions), attunement.encode(merged_ony)),
                     )
+                    if profile and "guild" in profile:
+                        from . import membership
+                        membership.reconcile(con, char_id, name, profile["guild"])
                 if profile and "craft_snapshot" in profile:
                     try:
                         from hyped_ogre.features.characters import crafting
