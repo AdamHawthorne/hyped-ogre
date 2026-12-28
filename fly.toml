@@ -5,6 +5,7 @@ primary_region = "lhr"
   dockerfile = "Dockerfile"
 
 [env]
+  SIM_CHANNEL_ID = "1564594901746716713"
   BOT_NAME = "Hyped Ogre"
   BOT_TIMEZONE = "Europe/London"
   DB_PATH = "/data/bot.db"
@@ -31,4 +32,4 @@ primary_region = "lhr"
 [[vm]]
   cpu_kind = "shared"
   cpus = 1
-  memory = "256mb"
+  memory = "512mb"
