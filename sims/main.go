@@ -26,6 +26,17 @@ func main() {
         base.GetEncounter().GetDuration() > 300 || base.GetEncounter().GetDurationVariation() > 60 {
         os.Exit(2)
     }
+    player := parties[0].Players[0]
+    rotation, err := os.ReadFile("/tank.json")
+    player.Rotation = &p.APLRotation{}
+    if err != nil || protojson.Unmarshal(rotation, player.Rotation) != nil {
+        os.Exit(5)
+    }
+    for _, item := range player.GetEquipment().GetItems() {
+        if core.GetItemByID(item.Id) == nil {
+            os.Exit(6)
+        }
+    }
     base.SimOptions = &p.SimOptions{Iterations: 1000, RandomSeed: 42}
     out := json.NewEncoder(os.Stdout)
     if req.BulkSettings == nil {
@@ -36,12 +47,34 @@ func main() {
         out.Encode(map[string]float64{"dps": result.RaidMetrics.Dps.Avg})
         return
     }
-    count := bulk.BulkCombinationCount(&p.BulkCombinationCountRequest{
-        BaseRequest: base, BulkSettings: req.BulkSettings,
-    })
-    if count.Error != nil || count.Combinations < 1 || count.Combinations > 200 {
+    // Bound generation as well as scoring. Each pool contributes up to two sets.
+    items := req.BulkSettings.Items
+    req.BulkSettings = nil
+    base.SimOptions.Iterations = 250
+    seen := make(map[string]bool)
+    for start := 0; start < len(items) && len(req.Candidates) < 10; start += 4 {
+        group := items[start:min(start+4, len(items))]
+        pool := &p.BulkSimRequest{BaseRequest: base, BulkSettings: &p.BulkSettings{Items: group}}
+        if bulk.EnsureBulkSimCandidatesGenerated(pool) != nil {
+            os.Exit(4)
+        }
+        added := 0
+        for i := len(pool.Candidates)-1; i >= 0 && added < 2 && len(req.Candidates) < 10; i-- {
+            candidate := pool.Candidates[i]
+            key := candidate.Gear.String()
+            if seen[key] {
+                continue
+            }
+            seen[key] = true
+            candidate.Index = int32(len(req.Candidates))
+            req.Candidates = append(req.Candidates, candidate)
+            added++
+        }
+    }
+    if len(req.Candidates) == 0 {
         os.Exit(4)
     }
+    req.AllResults = true
     req.TopResults = 10
     progress := make(chan *p.ProgressMetrics, 16)
     bulk.BulkSimAsync(&req, progress, "ogre")
@@ -56,3 +89,4 @@ func main() {
     }
     os.Exit(3)
 }
+

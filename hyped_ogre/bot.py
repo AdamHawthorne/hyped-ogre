@@ -3631,7 +3631,7 @@ if ADMIN_MODE:
 # Load independently scoped features before connecting to Discord.
 async def load_hyped_extensions():
     await bot.add_cog(FlameboardEvents(bot, HYPED_GUILD_ID, sync_flameboard_message))
-    if os.getenv("SIM_CHANNEL_ID") and os.getenv("SIM_TOKEN"):
+    if os.getenv("SIM_CHANNEL_ID"):
         await bot.load_extension("cogs.private_sims")
     await bot.load_extension("cogs.lfg_preview")
     await bot.load_extension("cogs.countdown")
