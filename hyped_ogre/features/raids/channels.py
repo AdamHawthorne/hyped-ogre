@@ -233,8 +233,29 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
         await bounded(message.edit(view=cog.make_panel(event)), "updating raid poster")
     else:
         LOG.info("Raid #%s posting dedicated signup", event["raid_id"])
-        message = await bounded(channel.send(view=cog.make_panel(event),
-                                     allowed_mentions=discord.AllowedMentions.none()), "posting raid signup")
+        panel = cog.make_panel(event)
+        ping = None
+        if not old_message and ping_role_ids:
+            roles = [r for r in guild.roles if r.id in set(ping_role_ids) and r.id != guild.id]
+            if not permissions.mention_everyone:
+                roles = [r for r in roles if r.mentionable]
+            if roles:
+                try:
+                    ping = await channel.send(
+                        " ".join(r.mention for r in roles) + " Ogre got raid sign-ups ready!",
+                        allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=roles))
+                except discord.HTTPException:
+                    LOG.warning("Raid #%s optional role ping failed", event["raid_id"])
+        try:
+            message = await bounded(channel.send(
+                view=panel, allowed_mentions=discord.AllowedMentions.none()), "posting raid signup")
+        except Exception:
+            if ping is not None:
+                try:
+                    await ping.delete()
+                except discord.HTTPException:
+                    LOG.warning("Raid #%s could not remove orphaned ping", event["raid_id"])
+            raise
     with database(path) as con:
         con.execute("""UPDATE raids SET panel_channel_id=?, panel_message_id=?,
             created_by=COALESCE(created_by, ?), dedicated_migrated=1,
@@ -249,18 +270,6 @@ async def publish(cog, guild, path, event, *, ping_role_ids=None, creator_id=Non
                       "redirecting the old poster", timeout=10)
     except (discord.HTTPException, ValueError, TypeError, AttributeError):
         LOG.warning("Raid #%s old poster redirect delayed", event["raid_id"])
-    if not old_message and ping_role_ids:
-        roles = [r for r in guild.roles if r.id in set(ping_role_ids) and r.id != guild.id]
-        perms = channel.permissions_for(guild.me)
-        if not perms.mention_everyone:
-            roles = [r for r in roles if r.mentionable]
-        if roles:
-            try:
-                await channel.send(
-                    " ".join(r.mention for r in roles) + " Ogre got raid sign-ups ready!",
-                    allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=roles))
-            except discord.HTTPException:
-                LOG.warning("Raid #%s panel posted; optional role ping failed", event["raid_id"])
     return message
 
 
