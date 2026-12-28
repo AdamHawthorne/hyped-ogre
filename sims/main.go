@@ -94,6 +94,60 @@ func main() {
     sort.SliceStable(ranked.TopResults, func(i, j int) bool {
         return ranked.TopResults[i].DpsMetrics.Avg > ranked.TopResults[j].DpsMetrics.Avg
     })
+    // Use spare trial slots to test the strongest distinct single-slot gains together.
+    // Reuse the generator so paired slots and weapon rules still apply.
+    picks := []*p.ItemSpec{}
+    taken := map[int]bool{}
+    for _, row := range ranked.TopResults {
+        if row.DpsMetrics.Avg <= ranked.Baseline.DpsMetrics.Avg || len(ranked.TopResults) >= 10 {
+            break
+        }
+        changed := -1
+        for slot, item := range row.Gear.Items {
+            if slot >= len(player.Equipment.Items) || proto.Equal(item, player.Equipment.Items[slot]) {
+                continue
+            }
+            if changed >= 0 || item.GetId() == 0 {
+                changed = -1
+                break
+            }
+            changed = slot
+        }
+        if changed < 0 || taken[changed] {
+            continue
+        }
+        taken[changed] = true
+        picks = append(picks, row.Gear.Items[changed])
+        if len(picks) < 2 {
+            continue
+        }
+        pool := &p.BulkSimRequest{BaseRequest: base, BulkSettings: &p.BulkSettings{Items: picks}}
+        if bulk.EnsureBulkSimCandidatesGenerated(pool) != nil {
+            break
+        }
+        for _, candidate := range pool.Candidates {
+            hits := 0
+            for _, pick := range picks {
+                for _, item := range candidate.Gear.Items {
+                    if proto.Equal(pick, item) {
+                        hits++
+                        break
+                    }
+                }
+            }
+            if hits == len(picks) && !seen[candidate.Gear.String()] {
+                seen[candidate.Gear.String()] = true
+                ranked.TopResults = append(ranked.TopResults, score(candidate.Gear))
+                break
+            }
+        }
+        if len(picks) == 3 {
+            break
+        }
+    }
+    sort.SliceStable(ranked.TopResults, func(i, j int) bool {
+        return ranked.TopResults[i].DpsMetrics.Avg > ranked.TopResults[j].DpsMetrics.Avg
+    })
     raw, err := protojson.Marshal(ranked)
     if err != nil {
         os.Exit(3)

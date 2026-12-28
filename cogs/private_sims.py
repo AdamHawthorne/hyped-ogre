@@ -59,10 +59,12 @@ class PrivateSims(commands.Cog):
                 files = []
                 if bags:
                     rows = sorted(result["sets"], key=lambda row: -row["dps"])
-                    lines.append(f"Trial sample · {len(rows)} sets in pools of four bag items · 250 iterations")
+                    lines.append(f"Trial sample · {len(rows)} sets including available combined upgrades · 250 iterations")
                     for rank, row in enumerate(rows, 1):
                         dps = row["dps"]
-                        lines.append(f"Set {rank} · {dps:,.1f} DPS ({dps-baseline:+,.1f})")
+                        swaps = [str(item.get("id", 0)) for item, old in zip(
+                            row["items"], profile["gear"]["items"]) if item.get("id") != old.get("id")]
+                        lines.append(f"Set {rank} · {dps:,.1f} DPS ({dps-baseline:+,.1f}) · {', '.join(swaps)}")
                     files.append(discord.File(io.BytesIO(json.dumps(rows, indent=2).encode()),
                                               filename="top-gear.json"))
                 await interaction.edit_original_response(content="\n".join(lines), attachments=files)
