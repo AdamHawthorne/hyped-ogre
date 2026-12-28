@@ -203,6 +203,22 @@ def parse(raw):
     return list(result.values())
 
 
+def parse_exports(exports):
+    """Keep independent master looters' award ID spaces separate."""
+    if len(exports) == 1:
+        return parse(exports[0]), exports[0]
+    if len(exports) != 2 or exports[0] == exports[1]:
+        raise ValueError("Provide one or two distinct loot exports.")
+    rows = []
+    for index, raw in enumerate(exports, 1):
+        try:
+            awards = parse(raw)
+        except ValueError as exc:
+            raise ValueError(f"Export {index}: {exc}") from exc
+        rows.extend(dict(row, id=f"{index}:{row['id']}", export=index) for row in awards)
+    return rows, json.dumps({"exports": exports}, ensure_ascii=False)
+
+
 def enrich(path, rows):
     catalog = items.catalog(path)
     result = []
@@ -251,7 +267,10 @@ def groups(rows, guild=None, armory_links=True, icons=True, item_links=True):
                 tags.append(row["roll"])
             if tags:
                 winner += " (" + " · ".join(tags) + ")"
-        by_boss[row["boss"]].append(f"{icon + ' ' if icon else ''}{item} · {winner}")
+        heading = row["boss"]
+        if row.get("export"):
+            heading = f"Export {row['export']} · {heading}"
+        by_boss[heading].append(f"{icon + ' ' if icon else ''}{item} · {winner}")
     return [f"**{safe(boss)}**\n" + "\n".join(lines) for boss, lines in by_boss.items()]
 
 
@@ -264,14 +283,15 @@ def payload(event, raid_id, rows, guild=None, *, prefer_v2=True):
     ids = {r["softres_id"] for r in rows if r.get("softres_id")}
     sr_url = event.get("softres_url") or ("https://softres.it/raid/" + next(iter(ids)) if len(ids) == 1 else None)
     links = [(label, url) for label, url in (
-        ("Warcraft Logs", event.get("wcl_url")), ("SoftRes", sr_url))
+        ("Warcraft Logs", event.get("wcl_url")),
+        ("Warcraft Logs 2", event.get("second_wcl_url")), ("SoftRes", sr_url))
         if url and str(url).startswith("https://")]
     for arm, icons in (((True, True), (False, True), (False, False)) if prefer_v2 else ()):
         blocks = groups(rows, guild, arm, icons)
         if len("\n\n".join([head] + blocks)) <= 3900:
             view = discord.ui.LayoutView(timeout=None)
             parts = [discord.ui.TextDisplay(head)]
-            if 2 * len(blocks) + 7 <= 40:
+            if 2 * len(blocks) + 8 <= 40:
                 for block in blocks:
                     parts.extend([discord.ui.Separator(), discord.ui.TextDisplay(block)])
             else:
@@ -339,9 +359,13 @@ def remember(path, raid_id, message_id):
 
 def corrected_rows(rows, raw):
     """Filter stored enriched rows using the original export, not display text."""
-    if not raw.strip().lstrip("\ufeff").startswith("["):
+    if raw.startswith('{"exports":'):
+        parsed, _ = parse_exports(json.loads(raw)["exports"])
+    elif raw.strip().lstrip("\ufeff").startswith("["):
+        parsed = parse(raw)
+    else:
         return rows
-    kept = {row["id"] for row in parse(raw)}
+    kept = {row["id"] for row in parsed}
     stored = {row["id"] for row in rows}
     # A mismatch in saved metadata is not a license to rewrite the post.
     if not kept.issubset(stored):

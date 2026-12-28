@@ -56,6 +56,7 @@ RAID_COLUMNS = {
     "archived_at": "TEXT",
     "archive_notes": "TEXT",
     "wcl_url": "TEXT",
+    "second_wcl_url": "TEXT",
     "wcl_sheet_synced": "TEXT",
     "raid_notes_sheet_synced": "TEXT",
     "default_show_discord": "INTEGER NOT NULL DEFAULT 1",
@@ -539,7 +540,7 @@ def delete_raid(path, number):
         con.execute("DELETE FROM raids WHERE raid_id=?", (number,))
     return True
 
-def raid_status(path, number, mode, *, confirmed_entries=(), notes=None, wcl_url=None):
+def raid_status(path, number, mode, *, confirmed_entries=(), notes=None, wcl_url=None, second_wcl_url=None):
     """Explicit leadership lifecycle: confirm, reopen, archive; no auto-confirm."""
     if mode not in ("confirm", "reopen", "archive"):
         raise ValueError("Unknown raid status transition.")
@@ -586,8 +587,9 @@ def raid_status(path, number, mode, *, confirmed_entries=(), notes=None, wcl_url
                 "UPDATE raids SET archived_at=?, "
                 "archive_notes=COALESCE(NULLIF(?, ''), archive_notes), "
                 "wcl_url=COALESCE(NULLIF(?, ''), wcl_url), "
-                "signup_open=0 WHERE raid_id=?",
-                (now, notes or "", validate_wcl_url(wcl_url) or "", number),
+                "second_wcl_url=?, signup_open=0 WHERE raid_id=?",
+                (now, notes or "", validate_wcl_url(wcl_url) or "",
+                 validate_wcl_url(second_wcl_url) or "", number),
             )
             # Schedule deletion of only the separate roster acknowledgement
             # announcement. Retain its DB record for audit and retry; the
@@ -823,6 +825,22 @@ def raid_panel_when(value, end_at=None):
         f" - {format_discord_date(end.isoformat(), style='t', with_relative=False)}"
     )
 
+def barrows_times(event):
+    # Only the booked split on 28 December. Other Barrows nights may start together.
+    if (str(event.get("raid_id")) == "13"
+            and str(event.get("raid_at", "")).startswith("2026-12-28")
+            and any("barrows" in str(event.get(f"instance_{i}")).lower() for i in (1, 2, 3))):
+        return {"🔹": "Blue · 20:00 UK", "🔸": "Orange · 21:00 UK"}
+    return {}
+
+
+def roster_when(event):
+    times = barrows_times(event)
+    if times:
+        return "Monday 28 December · " + " | ".join(times.values())
+    return raid_panel_when(event["raid_at"], event.get("end_at"))
+
+
 def combined_raid_label(event):
     """Use the selected instances, independent of slot order or custom title."""
     names = {
@@ -870,6 +888,8 @@ def raid_panel_intro(event):
         softres_line = "\n" + team_softres(event)
     wcl = event.get("wcl_url")
     wcl_line = f"\n**Warcraft Logs:** [View report]({wcl})" if wcl else ""
+    if event.get("second_wcl_url"):
+        wcl_line += f" · [Report 2]({event['second_wcl_url']})"
     wse_policy = event.get("wowsims_policy") or "missing"
     wse_label = {
         "missing": "Required if character has no export",
@@ -886,7 +906,7 @@ def raid_panel_intro(event):
     confirmation = event.get("confirmation_url") if event.get("roster_published") else None
     return (
         f"## {title}\n"
-        f"{raid_panel_when(event['raid_at'], event.get('end_at'))}\n"
+        f"{roster_when(event)}\n"
         + "**Instances:** " + ", ".join(instances)
         + wse_line
         + (f"\n**Required:** [Confirm raid spot]({confirmation})"
