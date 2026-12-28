@@ -20,13 +20,13 @@ def trial_access(interaction):
             and owner > 0 and interaction.user.id == owner)
 
 
-@app_commands.guilds(discord.Object(id=GUILD_ID))
 class PrivateSims(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.busy = asyncio.Lock()
 
     @app_commands.command(name="simcheck", description="Check available memory before a private simulation")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
     async def simcheck(self, interaction: discord.Interaction):
         if not trial_access(interaction):
             await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
@@ -39,6 +39,7 @@ class PrivateSims(commands.Cog):
 
     @app_commands.command(name="sim", description="Quick Sim or Top Gear with equipped WoWSims JSON")
     @app_commands.describe(bags="Attach WoWSims bag JSON for Top Gear, omit for Quick Sim")
+    @app_commands.guilds(discord.Object(id=GUILD_ID))
     async def sim(self, interaction: discord.Interaction, equipped: discord.Attachment,
                   bags: discord.Attachment | None = None):
         if not trial_access(interaction):
