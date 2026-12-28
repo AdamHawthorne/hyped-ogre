@@ -1345,7 +1345,7 @@ class RaidPrototypeTests(unittest.IsolatedAsyncioTestCase):
             await modal.on_submit(interaction)
             save_character_mock.assert_called_once_with(
                 42, "Firstname Lastname", "Mage", "Frost", "DPS",
-                roster_visible=True,
+                roster_visible=False,
             )
             save_signup_mock.assert_not_called()
             sent = interaction.response.send_message.await_args

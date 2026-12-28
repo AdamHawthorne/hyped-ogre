@@ -1,4 +1,4 @@
-"""Optional, read-only Forever EU character profile enrichment.
+"""Forever EU character profile enrichment and guild membership verification.
 
 The raid SQLite character_id/Discord owner remains authoritative. Blizzard
 levels are cached separately and only used when a verified full name matches.
@@ -348,7 +348,7 @@ def merge_professions(previous, name, profile):
 async def refresh(path, *, now=None, limit=MAX_REFRESH,
                   for_crafting=False, force=False, detailed=False,
                   throttle=0.0):
-    """Read-only Blizzard sync; force bypasses TTL but never drops verified data.
+    """Blizzard profile sync; force bypasses TTL but never drops verified data.
 
     Return the historical successful-profile count by default. Detailed mode
     returns actual attempt/outcome counts for the private manual command.
