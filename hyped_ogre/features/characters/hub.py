@@ -197,7 +197,7 @@ class PublicCharacterBoard(discord.ui.LayoutView):
                     f"{prefix}**Rostered characters ({total}) Raiders ({raiders})**\n"
                     "Add your character or sign up for a raid to earn **Rostered** in-game. "
                     "Attend 3 of the last 4 raids, show up prepared and perform well to earn **Raider**.\n"
-                    "-# Enchants use the latest saved WoWSims export and cover nine standard slots."
+                    "-# Update WoWSims for enchants!"
                 )
             elements.append(discord.ui.TextDisplay(heading))
         # The action row sets the width. Native container gaps separate roles.
