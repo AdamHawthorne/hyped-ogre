@@ -1494,12 +1494,14 @@ async def refresh_management_poster(cog, owner_id, message, draft):
 class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
     wcl = discord.ui.TextInput(label="Warcraft Logs URL (optional)", required=False,
                                max_length=500)
+    wcl2 = discord.ui.TextInput(label="Second Warcraft Logs URL (optional)", required=False,
+                                max_length=500)
     loot = discord.ui.TextInput(label="Gargul CSV / short JSON (optional)", required=False,
                                 max_length=4000, style=discord.TextStyle.paragraph)
     notes = discord.ui.TextInput(label="Raid notes (optional)", required=False,
                                  max_length=600, style=discord.TextStyle.paragraph)
-    loot_file = discord.ui.Label(text="Gargul JSON or CSV file (optional)",
-                                component=discord.ui.FileUpload(required=False, min_values=0, max_values=1))
+    loot_file = discord.ui.Label(text="Gargul JSON or CSV (up to 2 files)",
+                                component=discord.ui.FileUpload(required=False, min_values=0, max_values=2))
     def __init__(self, cog, raid_id, *,
                  poster_owner_id=None, poster_message=None, poster_draft=None):
         super().__init__()
@@ -1511,6 +1513,7 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             # If leadership pasted the report or notes in Sheets, do not
             # require a duplicate entry during completion.
             self.wcl.default = current.get("wcl_url") or ""
+            self.wcl2.default = current.get("second_wcl_url") or ""
             self.notes.default = current.get("archive_notes") or ""
 
     async def on_submit(self, interaction):
@@ -1519,6 +1522,12 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             return
         try:
             url = validate_wcl_url(str(self.wcl)) or ""
+            url2 = validate_wcl_url(str(self.wcl2)) or ""
+            if url2 and (not url or url.split("#")[0].split("?")[0].rstrip("/") ==
+                         url2.split("#")[0].split("?")[0].rstrip("/")):
+                await interaction.response.send_message(
+                    "Enter the first report and a different second report.", ephemeral=True)
+                return
         except ValueError:
             await interaction.response.send_message("Invalid Warcraft Logs URL.", ephemeral=True)
             return
@@ -1529,17 +1538,19 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
         notes = str(self.notes).strip()
         loot = str(self.loot).strip()
         files = self.loot_file.component.values or []
-        if loot and files:
-            await interaction.response.send_message("Paste an export or attach a file, not both.", ephemeral=True)
+        exports = [loot] if loot else []
+        if len(exports) + len(files) > 2:
+            await interaction.response.send_message("Use at most two loot exports.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        if files:
+        for attachment in files:
             try:
-                if files[0].size > raid_loot.MAX_CSV:
-                    raise ValueError("Gargul export must be under 100 KB.")
-                loot = (await files[0].read()).decode("utf-8-sig").strip()
-                if not loot or len(loot) > raid_loot.MAX_CSV:
+                if attachment.size > raid_loot.MAX_CSV:
+                    raise ValueError("Each Gargul export must be under 100 KB.")
+                raw = (await attachment.read()).decode("utf-8-sig").strip()
+                if not raw or len(raw) > raid_loot.MAX_CSV:
                     raise ValueError("Gargul export is empty or too large.")
+                exports.append(raw)
             except (ValueError, UnicodeError, discord.HTTPException) as exc:
                 await interaction.followup.send(f"Could not read loot file: {exc}", ephemeral=True)
                 return
@@ -1551,15 +1562,15 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             await interaction.followup.send(f"Roster check failed: {exc}", ephemeral=True)
             return
         loot_rows = None
-        if loot:
+        if exports:
             try:
-                parsed = raid_loot.parse(loot)
+                parsed, loot = raid_loot.parse_exports(exports)
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
                 return
             try:
                 loot_rows = await asyncio.to_thread(raid_loot.enrich, RAID_DB, parsed)
-                preview_event = dict(event, wcl_url=url or event.get("wcl_url"))
+                preview_event = dict(event, wcl_url=url or event.get("wcl_url"), second_wcl_url=url2)
                 await interaction.followup.send(**raid_loot.payload(
                     preview_event, self.raid_id, loot_rows, interaction.guild),
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -1575,9 +1586,10 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
             "Existing outcomes are preserved. The raid will be archived. "
             "Any Ogre-created dedicated sign-up channel will be deleted.\n"
             f"WCL: {url or 'Not provided'}\n"
-            f"Loot: {'Provided' if loot else 'Not provided'}",
+            + (f"WCL 2: {url2}\n" if url2 else "")
+            + f"Loot exports: {len(exports)}",
             view=RaidCompletionConfirm(
-                self.cog, self.raid_id, url, combined, loot_rows=loot_rows, loot_raw=loot,
+                self.cog, self.raid_id, url, combined, second_url=url2, loot_rows=loot_rows, loot_raw=loot,
                 poster_owner_id=self.poster_owner_id,
                 poster_message=self.poster_message,
                 poster_draft=self.poster_draft,
@@ -1586,10 +1598,11 @@ class RaidCompleteModal(discord.ui.Modal, title="Complete raid"):
 
 
 class RaidCompletionConfirm(discord.ui.View):
-    def __init__(self, cog, raid_id, url, notes, *, loot_rows=None, loot_raw="",
+    def __init__(self, cog, raid_id, url, notes, *, second_url="", loot_rows=None, loot_raw="",
                  poster_owner_id=None, poster_message=None, poster_draft=None):
         super().__init__(timeout=180)
         self.cog, self.raid_id, self.url, self.notes = cog, raid_id, url, notes
+        self.second_url = second_url
         self.loot_rows, self.loot_raw = loot_rows, loot_raw
         self.poster_owner_id, self.poster_message = poster_owner_id, poster_message
         self.poster_draft = poster_draft
@@ -1619,7 +1632,7 @@ class RaidCompletionConfirm(discord.ui.View):
                 count = await asyncio.to_thread(raid_sheets_v3.attendance_complete,
                                                 RAID_DB, self.raid_id)
                 raid_status(RAID_DB, self.raid_id, "archive",
-                            notes=self.notes, wcl_url=self.url)
+                            notes=self.notes, wcl_url=self.url, second_wcl_url=self.second_url)
         except Exception as exc:
             # Attendance was not fully confirmed or archive did not succeed.
             # The operator may retry after Sheets quota resets; individual

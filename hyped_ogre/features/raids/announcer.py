@@ -8,7 +8,7 @@ import discord
 from cogs import raid_acknowledgements as store, raid_sheets_v3
 from cogs.raid_schedule import (
     RAID_PANEL_ACCENT, RAID_PANEL_IMAGE, read_raid, read_public_roster,
-    raid_panel_when, roster_groups, team_softres, shared_softres,
+    roster_when, barrows_times, roster_groups, team_softres, shared_softres,
 )
 from hyped_ogre.features.raids.leaders import (
     effective_leaders, group_label, GROUPS,
@@ -95,7 +95,7 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         url=panel_url,
         colour=RAID_PANEL_ACCENT,
     )
-    detail = raid_panel_when(event["raid_at"], event.get("end_at"))
+    detail = roster_when(event)
     if shared_softres(event):
         detail += f"\n[SoftRes sign-up]({event['softres_url']})"
     if event.get("wcl_url"):
@@ -168,6 +168,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
             title = f"Hyjal ({len(players)}) {key[-1]}"
         elif key.startswith("Barrows"):
             title = f"Barrows ({len(players)}) {key[-1]}"
+            if slot := barrows_times(event).get(key[-1]):
+                title += f" {slot}"
         elif key == "Ony":
             title = f"Ony ({len(players)})"
         else:
