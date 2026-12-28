@@ -20,44 +20,98 @@ def memory():
     return available
 
 
+# Only these fields from an addon export may reach the engine. Presets, raid
+# settings, consumables and the encounter always come from the pinned release.
+RULES = "Patchwerk · v1.0.161 · 1"
+PROFILES = {
+    "Druid": {"Balance":"balance", "Feral":"cat", "Guardian":"bear"},
+    "Hunter": {"Beast Mastery":"hunter", "Marksmanship":"hunter", "Survival":"hunter"},
+    "Mage": {"Arcane":"arcane", "Fire":"fire", "Frost":"frost"},
+    "Paladin": {"Protection":"protpal", "Retribution":"ret"},
+    "Priest": {"Shadow":"shadow"},
+    "Rogue": {"Assassination":"rogue", "Combat":"rogue", "Subtlety":"rogue"},
+    "Shaman": {"Enhancement":"enhancement", "Elemental":"elemental"},
+    "Warlock": {"Affliction":"affliction", "Demonology":"demonology", "Destruction":"destruction"},
+    "Warrior": {"Arms":"arms", "Fury":"fury", "Protection":"protwar"},
+}
+ALIASES = {"feralcat":"feral", "feralcombat":"feral", "cat":"feral", "bear":"guardian",
+           "feralbear":"guardian", "mm":"marksmanship", "bm":"beastmastery", "prot":"protection",
+           "sub":"subtlety", "ret":"retribution", "ele":"elemental", "enhance":"enhancement"}
+CASTERS = {"arcane","fire","frost","balance","elemental","shadow","affliction","demonology","destruction"}
+TANKS = {"bear","protwar","protpal"}
+RACES = "BloodElf Dwarf Gnome Human NightElf Orc Tauren Troll Undead HighOrderSkyborne WindshaperSkyborne".split()
+PROFESSIONS = "Alchemy Blacksmithing Enchanting Engineering Herbalism Inscription Leatherworking Mining Skinning Tailoring".split()
+
+
+def normal(value):
+    return re.sub(r"[ _-]", "", str(value)).casefold()
+
+
+def identity(profile):
+    klass = str(profile["class"]).strip().title()
+    spec = normal(profile["spec"])
+    spec = ALIASES.get(spec, spec)
+    for label, key in PROFILES.get(klass, {}).items():
+        if normal(label) == spec:
+            return klass, label, key
+    raise ValueError("Use a supported DPS or tank specialisation.")
+
+
+def consumes(key):
+    if key in CASTERS:
+        return dict(flaskId=13512, foodId=13933, elixirIds=[13454,250341],
+                    mhImbueId=20750, resourcePotId=13444, offensivePotId=250937)
+    setup = dict(flaskId=274274, foodId=20452, elixirIds=[13452], extraIds=[12451,12460],
+                 mhImbueId=18262, ohImbueId=18262, offensivePotId=250943)
+    if key == "rogue":
+        setup.update(mhWeaponImbueId=8928, ohWeaponImbueId=8985)
+    return setup
+
+
 def items(export, equipped=False):
     raw = export["items"]
     if not isinstance(raw, list) or not 1 <= len(raw) <= 40 or (equipped and len(raw) != 17):
         raise ValueError
     result = []
     for item in raw:
+        if equipped and (item is None or item == {} or item == {"id": 0}):
+            result.append({})
+            continue
         if not isinstance(item, dict) or not item.get("id"):
             raise ValueError
         clean = {k: item[k] for k in ("id", "enchant", "randomSuffix") if k in item}
         if any(type(v) is not int or not 0 <= v < 2**31 for v in clean.values()):
             raise ValueError
         result.append(clean)
+    if not any(result):
+        raise ValueError
     return result
 
 
 def request(profile, bags=None):
-    if (profile["class"], profile["spec"], profile["race"], profile["level"],
-            profile["flavor"]) != ("warrior", "protection", "Tauren", 60, "forever"):
+    klass, _, key = identity(profile)
+    if (profile["level"], profile["flavor"]) != (60, "forever"):
         raise ValueError
-    if not re.fullmatch(r"[0-5]{0,25}-[0-5]{0,25}-[0-5]{1,25}", profile["talents"]):
+    talents = profile["talents"]
+    if not re.fullmatch(r"[0-5]{0,25}(-[0-5]{0,25}){0,2}", talents) or not 1 <= sum(int(x) for x in talents if x.isdigit()) <= 51:
         raise ValueError
-    if sorted(p["name"] for p in profile["professions"] if p["level"] == 300) != [
-            "Blacksmithing", "Engineering"]:
-        raise ValueError
-    player = dict(name="Tank", race="RaceTauren", **{"class": "ClassWarrior"},
-                  profession1="Blacksmithing", profession2="Engineering",
-                  equipment={"items": items(profile["gear"], True)},
-                  talentsString=profile["talents"], inFrontOfTarget=True,
-                  protectionWarrior={"options": {"classOptions": {
-                      "queueDelay": 250, "useBattleShout": True,
-                      "defaultStance": "WarriorStanceDefensive", "stanceSnapshot": True}}})
+    races = {normal(r): r for r in RACES}
+    player = dict(name=key, race="Race"+races[normal(profile["race"])], **{"class":"Class"+klass},
+                  equipment={"items": items(profile["gear"], True)}, talentsString=talents,
+                  consumables=consumes(key), reactionTimeMs=150, channelClipDelayMs=100,
+                  inFrontOfTarget=key in TANKS, distanceFromTarget=20 if key in CASTERS or key=="hunter" else 5)
+    for i, prof in enumerate(profile.get("professions",[])[:2],1):
+        profession = str(prof["name"]).title()
+        if profession in PROFESSIONS and type(prof["level"]) is int and 1 <= prof["level"] <= 300:
+            player[f"profession{i}"] = profession
+            player[f"prof{i}Rank"] = prof["level"]
     target = dict(level=63, stats=[0]*27 + [3731, 0, 1000000],
                   swingSpeed=2, minBaseDamage=2000, tankIndex=0)
     payload = {"baseRequest": {
-        "raid": {"parties": [{"players": [player]}], "tanks": [{"type": "Player"}]},
-        "encounter": {"duration": 180, "executeProportion20": .2, "targets": [target]}}}
+        "raid": {"parties":[{"players":[player]}], "tanks":[{"type":"Player"}] if key in TANKS else []},
+        "encounter": {"duration":180, "executeProportion20":.2, "executeProportion35":.35, "targets":[target]}}}
     if bags is not None:
-        payload["bulkSettings"] = {"items": items(bags)}
+        payload["bulkSettings"] = {"items":items(bags)}
     return payload
 
 
@@ -108,9 +162,11 @@ def render(result, equipped):
     ranking = result.get("ranking")
     baseline = ranking["baseline"]["dpsMetrics"]["avg"] if ranking else result["dps"]
     title = "Top Gear" if ranking else "Quick Sim"
-    lines = [f"**{title}** · Equipped {baseline:,.1f} DPS", result["usage"],
-             "180s · Protection tank · no raid buffs or consumables"]
+    lines = [f"**{title}** · Equipped {result.get('dps', baseline):,.1f} DPS", result["usage"],
+             "Patchwerk · 180s · fixed buffs and consumables"]
     if not ranking:
+        if result.get("noChanges"):
+            lines.append("No alternative sets found in the supplied items.")
         return "\n".join(lines + ["1,000 iterations"]), ""
     names = result["names"]
 
@@ -120,7 +176,7 @@ def render(result, equipped):
         return names.get(str(item["id"])) or "Unknown item"
 
     rows = sorted(ranking["topResults"], key=lambda r: -r["dpsMetrics"]["avg"])
-    lines.append(f"Sample of {len(rows)} sets · 250 iterations per set")
+    lines.append(f"Sample of {len(rows)} sets · 250 iterations each vs {baseline:,.1f} DPS")
     report = lines.copy()
     for rank, row in enumerate(rows, 1):
         dps = row["dpsMetrics"]["avg"]
@@ -128,7 +184,7 @@ def render(result, equipped):
         changes, full = [], []
         for i, slot in enumerate(SLOTS):
             item = items[i] if i < len(items) else {}
-            old = equipped[i]
+            old = equipped[i] or {}
             current = label(item)
             full.append(f"{slot}: {current}")
             if item.get("id") != old.get("id"):

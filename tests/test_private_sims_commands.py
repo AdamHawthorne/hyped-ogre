@@ -65,3 +65,71 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             ix.edit_original_response.assert_awaited_once_with(content="Reached simulator")
             self.assertEqual(run.await_args.args[0].get("bulkSettings"), bag_data)
+
+    async def test_persistent_owner_panel_and_modal(self):
+        from cogs.private_sims import PasteSim, leaderboard, rules
+        from cogs.sim_local import PROFILES
+        from sims.smoke import profile, bags
+        cog = self.bot.get_cog("PrivateSims")
+        self.assertTrue(cog.panel.is_persistent())
+        denied = self.interaction(owner=777)
+        self.assertFalse(await cog.panel.interaction_check(denied))
+        ix = self.interaction()
+        self.assertTrue(await cog.panel.interaction_check(ix))
+        await cog.panel.launch.callback(ix)
+        modal = ix.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, PasteSim)
+        self.assertTrue(modal.equipped.required)
+        self.assertFalse(modal.bags.required)
+        self.assertEqual(len(leaderboard([]).fields), 9)
+        self.assertEqual(len(cog.panel.rankings.options), len(PROFILES))
+        self.assertIn("Patchwerk", rules().title)
+        for bag_data in (None, bags):
+            request_ix = self.interaction()
+            with patch("cogs.sim_local.run", new_callable=AsyncMock,
+                       return_value={"dps": 987.65, "usage":"sample"}) as sim, \
+                    patch("cogs.sim_board.store") as store, patch.object(cog, "refresh", new_callable=AsyncMock):
+                await cog.submit(request_ix, json.dumps(profile), json.dumps(bag_data) if bag_data else None)
+                self.assertEqual(sim.await_args.args[0].get("bulkSettings"), bag_data)
+                self.assertEqual(store.call_args.kwargs["score"], ("Warrior", "Big Snore", "Protection", 987.65))
+                self.assertTrue(request_ix.response.defer.await_args.kwargs["ephemeral"])
+                self.assertIn("Big Snore", request_ix.edit_original_response.await_args.kwargs["embed"].title)
+
+    async def test_highscores_are_scoped_and_persistent(self):
+        import tempfile
+        from cogs.sim_board import store
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, DB_PATH=path+"/bot.db"):
+            store(202, message=9001)
+            store(202, score=("Warrior","Big Snore","Protection",310))
+            store(202, score=("Warrior","BIG SNORE","Fury",220))
+            store(202, score=("Warrior","Other","Arms",500))
+            mid, rows = store(202)
+            self.assertEqual(mid, 9001)
+            self.assertEqual([r[-1] for r in rows], [500,310])
+            self.assertEqual(store(999), (None, []))
+
+    async def test_benchmark_ignores_supplied_sim_settings(self):
+        from sims.smoke import profile, bags
+        from cogs.sim_local import request
+        edited = dict(profile, rotation={}, buffs={}, consumables={}, duration=1, simOptions={"iterations":1})
+        self.assertEqual(request(edited)["baseRequest"], request(profile, bags)["baseRequest"])
+        self.assertEqual(request(profile)["baseRequest"]["encounter"]["duration"], 180)
+
+    async def test_panel_is_created_once_and_updated_in_place(self):
+        import tempfile
+        from unittest.mock import MagicMock
+        cog = self.bot.get_cog("PrivateSims")
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.guild = self.guild
+        first = SimpleNamespace(id=777, author=SimpleNamespace(id=999), edit=AsyncMock())
+        channel.send = AsyncMock(return_value=first)
+        channel.fetch_message = AsyncMock(return_value=first)
+        channel.history.return_value.__aiter__.return_value = []
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, DB_PATH=path+"/bot.db"), \
+                patch.object(self.bot, "get_channel", return_value=channel), \
+                patch.object(self.bot._connection, "user", first.author):
+            await cog.refresh()
+            await cog.refresh()
+        channel.send.assert_awaited_once()
+        channel.fetch_message.assert_awaited_once_with(777)
+        first.edit.assert_awaited_once()
