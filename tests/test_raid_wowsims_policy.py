@@ -165,7 +165,7 @@ class WoWSimsPolicyTests(unittest.IsolatedAsyncioTestCase):
             )
             await modal.on_submit(interaction)
             create.assert_called_once_with(
-                42, "NewMage", "Mage", "Frost", "DPS", roster_visible=True)
+                42, "NewMage", "Mage", "Frost", "DPS", roster_visible=False)
             sign.assert_called_once()
             self.assertIn(
                 "registered and signed up",
