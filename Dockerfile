@@ -3,14 +3,15 @@ RUN apt-get update && apt-get install -y protobuf-compiler make && go install go
 WORKDIR /src
 RUN git clone --depth 1 --branch v1.0.161 https://github.com/wowsims/forever.git . && test "$(git rev-parse HEAD)" = c366002d4624a30a65e382428f613c72f3e62857
 RUN make sim/core/proto/api.pb.go
-COPY sims/main.go ./cmd/ogre/main.go
+COPY sims/main.go sims/presets.go ./cmd/ogre/
 RUN CGO_ENABLED=0 go build -tags=with_db -o /engine ./cmd/ogre
+RUN /engine catalog
 
 FROM python:3.13-slim
 
 WORKDIR /app
 COPY --from=build /engine /engine
-COPY --from=build /src/ui/specs/warrior/protection/apls/default.apl.json /tank.json
+COPY --from=build /presets.json /presets.json
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

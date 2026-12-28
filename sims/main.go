@@ -16,6 +16,7 @@ import (
 
 func main() {
     sim.RegisterAll()
+    if len(os.Args) == 2 && os.Args[1] == "catalog" { buildCatalog(); return }
     data, err := io.ReadAll(os.Stdin)
     var req p.BulkSimRequest
     if err != nil || protojson.Unmarshal(data, &req) != nil {
@@ -29,17 +30,12 @@ func main() {
         os.Exit(2)
     }
     player := parties[0].Players[0]
-    rotation, err := os.ReadFile("/tank.json")
-    player.Rotation = &p.APLRotation{}
-    if err != nil || protojson.Unmarshal(rotation, player.Rotation) != nil {
-        os.Exit(5)
-    }
+    patchwerk(base,player)
     for _, item := range player.GetEquipment().GetItems() {
-        if core.GetItemByID(item.Id) == nil {
-            os.Exit(6)
-        }
+        if item.GetId() != 0 && core.GetItemByID(item.GetId()) == nil { os.Exit(6) }
     }
     base.SimOptions = &p.SimOptions{Iterations: 1000, RandomSeed: 42}
+    if len(os.Args) == 2 && os.Args[1] == "check" { base.SimOptions.Iterations = 5 }
     out := json.NewEncoder(os.Stdout)
     if req.BulkSettings == nil {
         result := core.RunRaidSim(base)
@@ -52,6 +48,9 @@ func main() {
     // Bound generation as well as scoring. Each pool contributes up to two sets.
     items := req.BulkSettings.Items
     req.BulkSettings = nil
+    // Every ranked baseline uses the same seed and iteration count.
+    equipped := core.RunRaidSim(proto.Clone(base).(*p.RaidSimRequest))
+    if equipped.GetError() != nil || equipped.GetRaidMetrics().GetDps() == nil { os.Exit(3) }
     base.SimOptions.Iterations = 250
     seen := make(map[string]bool)
     for start := 0; start < len(items) && len(req.Candidates) < 10; start += 4 {
@@ -74,7 +73,8 @@ func main() {
         }
     }
     if len(req.Candidates) == 0 {
-        os.Exit(4)
+        out.Encode(map[string]any{"dps":equipped.RaidMetrics.Dps.Avg, "noChanges":true})
+        return
     }
     // The native adaptive ranker may allocate tens of thousands of iterations.
     // Score each sampled set serially at a fixed count with a common seed.
@@ -161,5 +161,5 @@ func main() {
             }
         }
     }
-    out.Encode(map[string]any{"ranking": json.RawMessage(raw), "names": names})
+    out.Encode(map[string]any{"dps":equipped.RaidMetrics.Dps.Avg, "ranking": json.RawMessage(raw), "names": names})
 }

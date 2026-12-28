@@ -45,3 +45,27 @@ async def benchmark(live=False):
 
 if __name__ == "__main__":
     asyncio.run(benchmark("--live" in sys.argv))
+
+
+def verify_presets():
+    from cogs.sim_local import PROFILES
+    with open("/presets.json") as source:
+        presets = json.load(source)
+    for klass, specs in PROFILES.items():
+        for key in set(specs.values()):
+            print("Validating Patchwerk", klass, key, flush=True)
+            sample = presets[key]
+            fixture = dict(profile, spec=next(k for k,v in specs.items() if v == key),
+                           race={"Mage":"Troll","Rogue":"Orc","Priest":"Undead","Warlock":"Orc",
+                                 "Paladin":"BloodElf","Hunter":"Orc","Shaman":"Orc"}.get(klass,"Tauren"),
+                           gear=sample["equipment"], talents=sample["talentsString"])
+            fixture["class"] = klass.lower()
+            fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+            result = json.loads(subprocess.check_output(
+                ["/engine","check"], input=json.dumps(request(fixture)).encode(), timeout=20,
+                env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
+            assert result["dps"] > 0, key
+
+
+if __name__ == "__main__" and "--live" not in sys.argv:
+    verify_presets()
