@@ -22,8 +22,8 @@ def memory():
 
 # Only these fields from an addon export may reach the engine. Presets, raid
 # settings, consumables and the encounter always come from the pinned release.
-RULES = "Patchwerk · v1.0.163 · 4"
-# WoWSims Forever v1.0.163: Nature Power and Fire Power. Apply the same
+RULES = "Patchwerk · v1.0.164 · 4"
+# WoWSims Forever v1.0.164: Nature Power and Fire Power. Apply the same
 # school bonuses to hybrid damage and item effects as to caster abilities.
 SCHOOL_ELIXIRS = (250343, 6373)
 PROFILES = {
@@ -224,7 +224,7 @@ def render(result, equipped):
     equipped_dps = result.get("dps", baseline)
     lines = [f"### {equipped_dps:,.1f} DPS · Equipped"]
     if result.get("rotation"):
-        lines.append(f"-# APL · {result['rotation']} · WoWSims v1.0.163")
+        lines.append(f"-# APL · {result['rotation']} · WoWSims v1.0.164")
     if not ranking:
         lines.append("-# Quick Sim · Patchwerk · 180s · 3,000 iterations")
         if result.get("noChanges"):
@@ -241,7 +241,7 @@ def render(result, equipped):
     report = [f"Equipped gear · {equipped_dps:,.1f} DPS · 3,000 iterations",
               "Patchwerk · 180s · Fixed buffs and consumables"]
     if result.get("rotation"):
-        report.append(f"Equipped APL · {result['rotation']} · WoWSims v1.0.163")
+        report.append(f"Equipped APL · {result['rotation']} · WoWSims v1.0.164")
     if "screened" in result:
         report.append(f"{result['screened']}/{result['bagCount']} bag items produced distinct swaps · "
                       f"{result['singles']} swaps + {result['combinations']} combinations screened")

@@ -307,6 +307,9 @@ class PrivateSims(commands.Cog):
                 async with self.busy:
                     result = (await sim_local.run(payload, tank=True) if tank
                               else await sim_local.run(payload))
+                if result.get("error") == "requires-two-daggers":
+                    await edit(content="Mutilate requires a dagger in each hand. Equip both and paste a new /wse export.")
+                    return
                 if "error" in result:
                     if tank:
                         await edit(content="Umbrinoth could not finish within Ogre’s resource limits. Try again later.")

@@ -75,6 +75,10 @@ func main() {
         return &p.BulkGearResult{Gear: gear, DpsMetrics: result.RaidMetrics.Dps}
     }
     worn := player.Equipment
+    if !usableWeapons(player, worn) {
+        json.NewEncoder(os.Stdout).Encode(map[string]string{"error":"requires-two-daggers"})
+        return
+    }
     equipped := score(worn, base.SimOptions.Iterations, 42)
     output := map[string]any{"rotation":rotation, "dps": equipped.DpsMetrics.Avg, "iterations": base.SimOptions.Iterations}
     if verify { output["casts"] = casts }
@@ -99,6 +103,7 @@ func main() {
     seen := map[gearKey]bool{identity(worn): true}
     screened := 0
     screen := func(gear *p.EquipmentSpec, item *p.ItemSpec, slot int) {
+        if !usableWeapons(player, gear) { return }
         key := identity(gear)
         if seen[key] { return }
         seen[key] = true

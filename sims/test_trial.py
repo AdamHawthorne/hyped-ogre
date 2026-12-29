@@ -128,4 +128,4 @@ class RotationRules(unittest.TestCase):
         for text in (message, report):
             self.assertIn("Backstab", text)
             self.assertIn("Sinister Strike", text)
-            self.assertIn("v1.0.163", text)
+            self.assertIn("v1.0.164", text)

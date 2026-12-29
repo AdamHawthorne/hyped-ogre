@@ -1,4 +1,4 @@
-"""WoWSims Forever v1.0.163 tank presets, independent of the Patchwerk leaderboard."""
+"""WoWSims Forever v1.0.164 tank presets, independent of the Patchwerk leaderboard."""
 from cogs import sim_local
 
 

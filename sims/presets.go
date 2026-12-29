@@ -115,6 +115,18 @@ func mainHand(player *p.Player) *core.Item {
     return core.GetItemByID(player.Equipment.Items[14].GetId())
 }
 
+// WoWSims requires a dagger in both hands to cast Mutilate. Without
+// them, the sim can return a plausible score made up of white swings.
+func usableWeapons(player *p.Player, gear *p.EquipmentSpec) bool {
+    if player.Name != "rogue" || talent(player,0,17) != '1' { return true }
+    if len(gear.GetItems()) < 16 { return false }
+    for _, slot := range []int{14,15} {
+        weapon := core.GetItemByID(gear.Items[slot].GetId())
+        if weapon == nil || weapon.WeaponType != p.WeaponType_WeaponTypeDagger { return false }
+    }
+    return true
+}
+
 // Mirror the switches in ui/specs/rogue/dps/spec.ts. Re-evaluate the
 // dagger requirement for each bag set, never mutate the equipped request.
 func rogueRotation(player *p.Player) string {

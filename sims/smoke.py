@@ -97,11 +97,27 @@ def verify_presets():
         result = json.loads(subprocess.check_output(
             ["/engine","check"], input=json.dumps(req).encode(), timeout=20,
             env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
+        if expect == "requires-two-daggers":
+            assert result.get("error") == expect, result
+            return
         assert result["dps"] > 0 and result["rotation"] == (expect or labels.get(key,key.title())), result
         casts = result["casts"]
         print("APL_OK",key,result["rotation"],round(result["dps"],1),
               sorted(casts, key=casts.get, reverse=True)[:10], flush=True)
-        assert casts, key
+        # Require a characteristic cast from the actual simulation for each
+        # fixture. Names alone cannot tell us a rotation actually fired.
+        spells = {"balance":9876, "cat":9830, "bear":9881, "bm":19574, "mm":20904, "sv":14287,
+                  "sv_weave":14266, "sv_melee":14268, "arcane":1239700, "arcaneFire":18809,
+                  "fire":11129, "ffb":1237313, "frost":10181, "protpal":20924, "ret":20968,
+                  "shock":25902, "shadow":18807, "enhancement":17364, "elemental":15208,
+                  "affliction":1316697, "demonology":11668, "demoShadow":11661, "destruction":1293813,
+                  "arms":21553, "fury":23894, "protwar":23925}
+        if selected != "rogue":
+            assert str(spells[selected]) in casts, (selected,result)
+        if selected == "sv_weave":
+            assert "20904" in casts, result  # ranged shot as well as Raptor Strike
+        if selected == "sv":
+            assert "14266" not in casts, result
         if key == "rogue":
             builder = {"Mutilate":"1241584", "Sinister":"11294", "Backstab":"11281", "Hemorrhage":"16511"}
             assert builder[result["rotation"].split()[0]] in casts, result
@@ -116,6 +132,8 @@ def verify_presets():
             run_fixture(klass, spec, key)
     run_fixture("Rogue","Assassination","rogue",talents="00530311231251031-32030302020103-001",
                 expect="Mutilate + Slice and Dice", weapons=(278461,12590))
+    run_fixture("Rogue","Assassination","rogue",talents="00530311231251031-32030302020103-001",
+                expect="requires-two-daggers", weapons=(17068,12590))
     run_fixture("Rogue","Combat","rogue",talents="00530320201-3200132202012321551",
                 expect="Sinister Strike + Slice and Dice", weapons=(17068,278218))
     run_fixture("Rogue","Subtlety","rogue",talents="0053031121135102-02-0052030313210001",
@@ -160,6 +178,7 @@ def verify_umbrinoth():
         row = json.loads(data)
         print("Umbrinoth",key,row,round(time.monotonic()-start,2),"seconds",
               resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,"peak KiB",flush=True)
+        assert row["rotation"] == {"protwar":"Protection Warrior","protpal":"Protection Paladin","bear":"Adaptive Bear"}[key]
         assert (row["targets"],row["duration"],row["variation"],row["hps"]) == (22,493,22,828)
         assert row["dps"] > 0 and row["dtps"] > 0 and row["tps"] > 0 and 0 <= row["death"] <= 1
         assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 112 * 1024
