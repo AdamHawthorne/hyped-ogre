@@ -37,7 +37,7 @@ def leaderboard(rows, selected=None):
         values = [f"`{i}` **{name}** · {dps:,.1f}\n{spec}" for i, (_, name, spec, dps) in enumerate(top, 1)]
         board.add_field(name="Equipped DPS" if selected else f"{markup(klass)} {klass}",
                         value="\n".join(values) or "*No scores yet*", inline=not selected)
-    board.set_footer(text=f"{MARKER} · 180s · 1,000 iterations · Private test")
+    board.set_footer(text=f"{MARKER} · 180s · 3,000 iterations · Private test")
     return board
 
 
@@ -56,8 +56,9 @@ def rules():
         "Wizard Oil, Major Mana Potion and Major Spellblasting Potion."))
     card.add_field(name="Scoring", inline=False, value=(
         "DPS and tank specs only. Consumables apply where compatible. The rotation controls potion use. "
-        "The board ranks equipped DPS at 1,000 iterations. Bag comparisons sample up to 10 sets "
-        "at 250 iterations each. Scores use self-reported gear."))
+        "The board ranks equipped DPS at 3,000 iterations. Bag comparisons screen individual swaps "
+        "and up to 32 combinations at 125 iterations each. The best five are tested again against equipped "
+        "gear at 2,000 iterations each. The search is selective. Scores use self-reported gear."))
     return card
 
 

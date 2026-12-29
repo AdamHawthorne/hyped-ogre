@@ -25,15 +25,34 @@ async def benchmark(live=False):
                 env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"}))
             result["usage"] = f"{time.monotonic()-start:.2f}s"
         message, report = render(result, profile["gear"]["items"])
-        assert len(message) <= 2000
+        assert len(message) <= 4096
+        assert result["iterations"] == 3000 and "3,000" in message
         if "bulkSettings" in payload:
             assert abs(result["dps"] - equipped_dps) < 0.001, "bagged items changed equipped score"
             rows = result["ranking"]["topResults"]
-            assert 1 <= len(rows) <= 10 and "Unknown item" not in report
+            assert len(rows) == 5 and "Unknown item" not in report
             assert all(row["dpsMetrics"]["avg"] > 0 for row in rows)
-            assert "Lionheart Helm" in report
+            assert result["comparisonIterations"] == 2000 and result["screenIterations"] == 125
+            assert result["bagCount"] == 16 and result["screened"] > 10
+            assert result["singles"] >= result["screened"] and 0 < result["combinations"] <= 32
+            assert "2,000" in message and "%" in message
+            values = [row["dpsMetrics"]["avg"] for row in rows]
+            assert values == sorted(values, reverse=True)
+            available = {x["id"]: x.get("enchant", 0) for x in bags["items"] + profile["gear"]["items"]}
+            for row in rows:
+                for item in row["gear"]["items"]:
+                    if item.get("id"):
+                        assert item.get("enchant", 0) == available[item["id"]], item
             assert not any(str(item["id"]) in report for item in bags["items"])
             score = rows[0]["dpsMetrics"]["avg"]
+            if not live:
+                reverse = request(profile, {"items": bags["items"][::-1]})
+                again = json.loads(subprocess.check_output(
+                    ["/engine"], input=json.dumps(reverse).encode(), timeout=60,
+                    env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
+                assert [row["gear"] for row in rows] == [row["gear"] for row in again["ranking"]["topResults"]]
+                assert all(abs(a - b["dpsMetrics"]["avg"]) < .001
+                           for a, b in zip(values, again["ranking"]["topResults"], strict=True))
         else:
             score = equipped_dps = result["dps"]
             assert score > 0
