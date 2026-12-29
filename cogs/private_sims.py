@@ -56,7 +56,7 @@ def leaderboard(rows):
         title = f"### {markup(klass)} {klass}"
         group = sorted(grouped[klass], key=lambda r: (-r[2], r[0].casefold()))
         for rank, (name, spec, dps) in enumerate(group, 1):
-            line = f"-# {rank}. **{name}** · {spec} · **{dps:,.1f} DPS**"
+            line = f"-# • **{name}** · {spec} · **{dps:,.1f} DPS**"
             block = f"{title}\n{line}" if rank == 1 else line
             body = (pages[-1] + "\n" + block).strip()
             if len(body.encode("utf-16-le")) > 7300:
@@ -224,8 +224,15 @@ class PrivateSims(commands.Cog):
         if not trial_access(interaction):
             await interaction.response.send_message("Private Ogre diagnostics only.", ephemeral=True)
             return
+        summary = f"{sim_local.memory()} MiB available · 1-minute load {os.getloadavg()[0]:.2f}"
+        try:
+            count, quick, top = await asyncio.to_thread(sim_board.usage, LIVE_CHANNEL)
+            summary += (f"\nLive board · {count} characters"
+                        f"\nCompleted manual runs this ruleset · {quick} Quick Sim · {top} Top Gear")
+        except (sqlite3.Error, OSError):
+            summary += "\nBoard statistics unavailable."
         await interaction.response.send_message(
-            f"{sim_local.memory()} MiB available · 1-minute load {os.getloadavg()[0]:.2f} · trial requires 128 MiB",
+            summary,
             ephemeral=True)
 
     @app_commands.command(name="sim", description="Run the same Patchwerk test using optional file imports")
@@ -274,7 +281,8 @@ class PrivateSims(commands.Cog):
                 await edit(content="The sim did not finish. Try equipped gear alone or a smaller bag selection.")
                 return
             try:
-                await asyncio.to_thread(sim_board.store, interaction.channel_id, score=score)
+                await asyncio.to_thread(sim_board.store, interaction.channel_id, score=score,
+                                        manual="top" if bag_data is not None else "quick")
                 await self.refresh(interaction.channel_id)
             except (ValueError, OSError, sqlite3.Error, discord.HTTPException):
                 LOG.exception("Could not update Gear Sim board")

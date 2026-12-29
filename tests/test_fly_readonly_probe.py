@@ -11,6 +11,14 @@ M = {"id": "abc", "state": "started", "instance_id": "v1",
 OK = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK\n"}
 
 class ProbeTests(unittest.TestCase):
+    def test_usage_accepts_only_numeric_aggregates(self):
+        for tail in ("usage 25 21 0 0 7 7 78 208 90000 300 11 2 21", "usage private"):
+            data = dict(exit_code=0, stdout="complete 28 0 7 21 0\n"+tail)
+            with patch.object(probe, "api", return_value=data), patch("builtins.print") as log:
+                probe.verify_raider_seed({"machine":"abc"}, "synthetic")
+                self.assertNotIn("private", str(log.call_args_list))
+                self.assertEqual(log.call_count, 1 if "private" in tail else 2)
+
     def test_live_sim_status_is_reported(self):
         result = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK claimed 1/1 1/1 1/23/10 verified"}
         with patch.object(probe, "api", side_effect=[M, result, M]), patch("builtins.print") as log:

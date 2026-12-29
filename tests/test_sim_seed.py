@@ -26,7 +26,7 @@ class RaiderImport(IsolatedAsyncioTestCase):
             CREATE TABLE raider_panel(id,message_id);
             INSERT INTO raider_panel VALUES (1,1);
             CREATE TABLE raider_decisions(id INTEGER PRIMARY KEY, discord_id, action);
-            CREATE TABLE characters(character_id, discord_id, name, class_name, is_main, roster_visible);
+            CREATE TABLE characters(character_id, discord_id, name, class_name, is_main, roster_visible, role);
             CREATE TABLE character_board_overrides(character_id, hidden);
             CREATE TABLE gear_exports(export_id INTEGER PRIMARY KEY, character_id, format, raw_text);
         """)
@@ -35,7 +35,7 @@ class RaiderImport(IsolatedAsyncioTestCase):
 
     def add(self, cid, name, rank="promote", main=1, visible=1, **kwargs):
         db = self.db
-        db.execute("INSERT INTO characters VALUES (?,?,?,'Warrior',?,?)",(cid,cid,name,main,visible))
+        db.execute("INSERT INTO characters VALUES (?,?,?,'Warrior',?,?,'Tank')",(cid,cid,name,main,visible))
         db.execute("INSERT INTO raider_decisions(discord_id,action) VALUES(?,?)",(cid,rank))
         self.export(cid, name, **kwargs)
 
@@ -73,7 +73,7 @@ class RaiderImport(IsolatedAsyncioTestCase):
             self.assertNotIn("bulkSettings",run.await_args.args[0])
         self.refresh.assert_awaited_once_with(99)
         self.assertEqual([r[-1] for r in sim_board.store(99)[1]], [610,480])
-        self.assertEqual(sim_seed.checkpoint(99),dict(complete=True,pending=[],total=3,missing=1,skipped=1,scored=1,failed=0))
+        self.assertEqual(sim_seed.checkpoint(99),dict(rules=sim_seed.sim_local.RULES,complete=True,pending=[],total=3,missing=1,skipped=1,scored=1,failed=0))
 
     async def test_worker_serialises_and_rechecks_rank(self):
         self.add(1,"Big Snore")
@@ -107,3 +107,32 @@ class RaiderImport(IsolatedAsyncioTestCase):
             await self.run_batch()
             self.assertEqual(run.await_count,3)
             self.assertEqual([r[1] for r in sim_board.store(99)[1]], ["Big Snore","Other Warrior"])
+
+    async def test_previous_rules_do_not_suppress_new_raider_sims(self):
+        self.add(1, "Big Snore")
+        sim_seed.checkpoint(99, {"complete":True, "pending":[]})
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value={"dps":501}) as run:
+            await self.run_batch()
+            await self.run_batch()
+            run.assert_awaited_once()
+            self.assertEqual(sim_board.store(99)[1], [("Warrior","Big Snore","Protection",501)])
+
+    async def test_skips_and_usage_are_aggregate_only(self):
+        self.add(1, "Moon", spec="restoration", **{"class":"druid"})
+        self.add(2, "Frost", level=55)
+        self.add(3, "Big Snore")
+        self.db.execute("UPDATE characters SET role='Healer',class_name='Druid' WHERE character_id=1")
+        self.db.commit()
+        result = {"dps":501, "resources":{"peak":78, "available":208, "ms":3210}}
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value=result):
+            await self.run_batch()
+        state = sim_seed.checkpoint(99)
+        self.assertEqual((state["skipped"], state["roster_healers"], state["healing_specs"]), (2,1,1))
+        self.assertEqual((state["peak"],state["available"],state["ms"]), (78,208,3210))
+        self.assertNotIn("Moon", json.dumps(state))
+        self.assertEqual(sim_board.usage(99), (1,0,0))
+        for mode in ("quick","quick","top"):
+            sim_board.store(99, score=("Warrior","Big Snore","Protection",400), manual=mode)
+        self.assertEqual(sim_board.usage(99), (1,2,1))
+        self.assertEqual(sim_board.usage(100), (0,0,0))
+        self.assertEqual(sim_board.store(99)[1][0][-1],501)

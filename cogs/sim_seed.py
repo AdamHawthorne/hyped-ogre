@@ -18,7 +18,7 @@ def raiders():
         db.execute("BEGIN")
         ranks = raider_rank.snapshot(db)
         rows = db.execute("""
-            SELECT c.discord_id, c.character_id, c.name, c.class_name, g.export_id, g.raw_text
+            SELECT c.discord_id, c.character_id, c.name, c.class_name, c.role, g.export_id, g.raw_text
             FROM characters c
             LEFT JOIN character_board_overrides b ON b.character_id=c.character_id
             LEFT JOIN gear_exports g ON g.export_id=(
@@ -41,6 +41,25 @@ def prepare(row):
     return (klass, name, spec), sim_local.request(profile)
 
 
+def skipped_details(state, row):
+    # Roster role and exported spec are independent. Never infer a healer
+    # from class alone or assume malformed JSON was a healing build.
+    if not row:
+        return
+    if sim_local.normal(row.get("role")) in {"heal", "healer", "healing", "healers"}:
+        state["roster_healers"] = state.get("roster_healers", 0) + 1
+    try:
+        profile = json.loads(row["raw_text"])
+        klass = sim_local.normal(profile["class"])
+        spec = sim_local.normal(profile["spec"])
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return
+    healing = {"priest":{"holy","discipline","disc"}, "paladin":{"holy"},
+               "shaman":{"restoration","resto"}, "druid":{"restoration","resto"}}
+    if spec in healing.get(klass, set()):
+        state["healing_specs"] = state.get("healing_specs", 0) + 1
+
+
 def board_path():
     return Path(os.getenv("DB_PATH", "/data/bot.db")).with_name("patchwerk.db")
 
@@ -53,10 +72,14 @@ def checkpoint(channel, state=None):
         if state is None:
             row = db.execute("SELECT state FROM raider_seed WHERE channel=?", (channel,)).fetchone()
             if row:
-                return json.loads(row[0])
+                saved = json.loads(row[0])
+                # Pre-elixir checkpoints have no rules key. Never reuse old
+                # completion markers when the leaderboard starts a new model.
+                if saved.get("rules") == sim_local.RULES:
+                    return saved
             rows = raiders()
             pending = [[r["character_id"], r["export_id"]] for r in rows if r["export_id"]]
-            state = dict(pending=pending, total=len(rows), missing=len(rows)-len(pending),
+            state = dict(rules=sim_local.RULES, pending=pending, total=len(rows), missing=len(rows)-len(pending),
                          skipped=0, scored=0, failed=0, complete=False)
         db.execute("INSERT OR REPLACE INTO raider_seed VALUES (?,?)", (channel, json.dumps(state)))
         return state
@@ -88,11 +111,17 @@ async def populate(channel, busy, refresh, *, pause=1):
                     if await asyncio.to_thread(current, key) == row:
                         await asyncio.to_thread(sim_board.store, channel, score=(*labels, dps))
                         status = "scored"
+                        if stats := result.get("resources"):
+                            state["peak"] = max(state.get("peak", 0), stats["peak"])
+                            state["available"] = min(state.get("available", stats["available"]), stats["available"])
+                            state["ms"] = state.get("ms", 0) + stats["ms"]
                     else:
                         status = "skipped"
             except (TimeoutError, OSError, TypeError, ValueError):
                 pass
             await asyncio.sleep(pause)
+        if status == "skipped":
+            skipped_details(state, row)
         state[status] += 1
         state["pending"].pop(0)
         await asyncio.to_thread(checkpoint, channel, state)

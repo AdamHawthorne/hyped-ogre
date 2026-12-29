@@ -22,7 +22,10 @@ def memory():
 
 # Only these fields from an addon export may reach the engine. Presets, raid
 # settings, consumables and the encounter always come from the pinned release.
-RULES = "Patchwerk · v1.0.161 · 2"
+RULES = "Patchwerk · v1.0.161 · 3"
+# WoWSims Forever v1.0.161: Nature Power and Fire Power. Apply the same
+# school bonuses to hybrid damage and item effects as to caster abilities.
+SCHOOL_ELIXIRS = (250343, 6373)
 PROFILES = {
     "Druid": {"Balance":"balance", "Feral":"cat", "Guardian":"bear"},
     "Hunter": {"Beast Mastery":"hunter", "Marksmanship":"hunter", "Survival":"hunter"},
@@ -59,9 +62,9 @@ def identity(profile):
 
 def consumes(key):
     if key in CASTERS:
-        return dict(flaskId=13512, foodId=13933, elixirIds=[13454,250341],
+        return dict(flaskId=13512, foodId=13933, elixirIds=[13454,250341,*SCHOOL_ELIXIRS],
                     mhImbueId=20750, resourcePotId=13444, offensivePotId=250937)
-    setup = dict(flaskId=274274, foodId=20452, elixirIds=[13452], extraIds=[12451,12460],
+    setup = dict(flaskId=274274, foodId=20452, elixirIds=[13452,*SCHOOL_ELIXIRS], extraIds=[12451,12460],
                  mhImbueId=18262, ohImbueId=18262, offensivePotId=250943)
     if key == "rogue":
         setup.update(mhWeaponImbueId=8928, ohWeaponImbueId=8985)
@@ -124,6 +127,7 @@ async def run(payload):
         "/usr/bin/nice", "-n", "15", "/engine", stdin=-1, stdout=-1, stderr=-3,
         env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"})
     peak = 0
+    minimum = free
     try:
         async with asyncio.timeout(60 if "bulkSettings" in payload else 30):
             proc.stdin.write(json.dumps(payload).encode())
@@ -135,7 +139,8 @@ async def run(payload):
                 except (FileNotFoundError, ProcessLookupError):
                     break
                 peak = max(peak, rss * os.sysconf("SC_PAGE_SIZE") // MIB)
-                if peak >= 112 or memory() < 64:
+                minimum = min(minimum, memory())
+                if peak >= 112 or minimum < 64:
                     return {"error": f"Stopped for memory pressure. Sampled peak {peak} MiB."}
                 await asyncio.sleep(.05)
             raw = await reader
@@ -149,6 +154,7 @@ async def run(payload):
                 pass
             await proc.wait()
     result = json.loads(raw)
+    result["resources"] = {"peak":peak, "available":minimum, "ms":round(1000*(time.monotonic()-start))}
     result["usage"] = f"{free} MiB available before · peak sample {peak} MiB · {time.monotonic()-start:.1f}s"
     return result
 
