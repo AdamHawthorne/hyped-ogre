@@ -10,7 +10,7 @@ from collections import defaultdict
 import discord
 from discord import app_commands
 from discord.ext import commands
-from cogs import sim_local, sim_board
+from cogs import sim_local, sim_board, sim_seed
 from cogs.emojis import markup
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
@@ -22,7 +22,7 @@ TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
 SUMMARY = (f"## {TITLE}\n"
-           "-# Paste your equipped gear and optional bag items. Your comparison stays private.")
+           "-# Sim your gear and optional bag items using /wse export")
 MARKER = "Hyped Ogre · Patchwerk"
 NONE = discord.AllowedMentions.none()
 
@@ -108,8 +108,8 @@ class Panel(discord.ui.LayoutView):
         parts = [header(SUMMARY)]
         if body:
             parts.append(discord.ui.TextDisplay(body))
-        parts.append(discord.ui.ActionRow(self.launch))
         self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
+        self.add_item(discord.ui.ActionRow(self.launch))
 
     async def interaction_check(self, interaction):
         if sim_access(interaction):
@@ -129,20 +129,33 @@ class PrivateSims(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.busy = asyncio.Lock()
+        self.manual = asyncio.Lock()
         self.board_lock = asyncio.Lock()
         self.panel = Panel(self)
+        self.seed_task = None
 
     async def cog_load(self):
         self.bot.add_view(self.panel)
 
     async def cog_unload(self):
         self.panel.stop()
+        if self.seed_task is not None:
+            self.seed_task.cancel()
+            await asyncio.gather(self.seed_task, return_exceptions=True)
+
+    async def populate_raiders(self):
+        try:
+            await sim_seed.populate(LIVE_CHANNEL, self.busy, self.refresh)
+        except (discord.HTTPException, OSError, sqlite3.Error, ValueError):
+            LOG.exception("Could not finish the Raider Gear Sim import")
 
     @commands.Cog.listener()
     async def on_ready(self):
         for channel_id in (LIVE_CHANNEL, CHANNEL):
             try:
                 await self.refresh(channel_id)
+                if channel_id == LIVE_CHANNEL and (self.seed_task is None or self.seed_task.done()):
+                    self.seed_task = asyncio.create_task(self.populate_raiders())
             except (discord.HTTPException, OSError, sqlite3.Error, ValueError):
                 LOG.exception("Could not restore Gear Sim panel in %s", channel_id)
 
@@ -226,10 +239,10 @@ class PrivateSims(commands.Cog):
         if not sim_access(interaction):
             await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
             return
-        if self.busy.locked():
+        if self.manual.locked():
             await interaction.response.send_message("Ogre is already simming.", ephemeral=True)
             return
-        async with self.busy:
+        async with self.manual:
             await interaction.response.defer(ephemeral=True, thinking=True)
             edit = interaction.edit_original_response
             try:
@@ -249,7 +262,8 @@ class PrivateSims(commands.Cog):
                                    "Paste up to 40 bag items in the second box or leave it empty.")
                 return
             try:
-                result = await sim_local.run(payload)
+                async with self.busy:
+                    result = await sim_local.run(payload)
                 if "error" in result:
                     await edit(content="Ogre couldn’t finish that sim. Try again with equipped gear only."
                                if live_access(interaction) else result["error"])
