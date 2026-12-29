@@ -89,3 +89,32 @@ def verify_presets():
 
 if __name__ == "__main__" and "--live" not in sys.argv:
     verify_presets()
+
+
+def verify_umbrinoth():
+    from cogs import umbrinoth
+    with open("/presets.json") as source:
+        presets = json.load(source)
+    for key, klass, spec, race in (("protwar","warrior","protection","Tauren"),
+                                   ("protpal","paladin","protection","BloodElf"),
+                                   ("bear","druid","guardian","Tauren")):
+        fixture = profile.copy()
+        if key != "protwar":
+            sample = presets[key]
+            fixture.update(spec=spec, race=race, gear=sample["equipment"], talents=sample["talentsString"])
+            fixture["class"] = klass
+            fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+        start = time.monotonic()
+        data = subprocess.check_output(["/engine","umbrinoth"],
+            input=json.dumps(umbrinoth.request(fixture)).encode(), timeout=30,
+            env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"})
+        row = json.loads(data)
+        print("Umbrinoth",key,row,round(time.monotonic()-start,2),"seconds",
+              resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,"peak KiB",flush=True)
+        assert (row["targets"],row["duration"],row["variation"],row["hps"]) == (22,493,22,828)
+        assert row["dps"] > 0 and row["dtps"] > 0 and row["tps"] > 0 and 0 <= row["death"] <= 1
+        assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 112 * 1024
+
+
+if __name__ == "__main__" and "--live" not in sys.argv:
+    verify_umbrinoth()

@@ -68,14 +68,47 @@ func buildCatalog() {
     if err := os.WriteFile("/presets.json",data,0644); err != nil {panic(err)}
 }
 
-func patchwerk(base *p.RaidSimRequest, player *p.Player) {
+func applyPreset(base *p.RaidSimRequest, player *p.Player, isTankSim bool) {
     data,err := os.ReadFile("/presets.json")
     var catalog map[string]json.RawMessage
     var preset p.Player
     if err != nil || json.Unmarshal(data,&catalog) != nil || protojson.Unmarshal(catalog[player.Name],&preset) != nil {os.Exit(5)}
     player.Spec = preset.Spec
     player.Rotation = preset.Rotation
+    if isTankSim { return }
     player.Buffs = core.FullIndividualBuffs
     base.Raid.Buffs = core.FullRaidBuffs
     base.Raid.Debuffs = core.FullDebuffs
+}
+
+// Resolve the pinned UI's Barrow Deeps/Umbrinoth preset, not arbitrary imported
+// targets. The database supplies all waves, default strategies and tank healing.
+func runUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
+    if player.Name != "protwar" && player.Name != "protpal" && player.Name != "bear" { os.Exit(2) }
+    encounter := &p.Encounter{Duration: 493, DurationVariation: 22, ZoneId: 16871,
+        ExecuteProportion_20: 0.2, ExecuteProportion_35: 0.35}
+    for _, preset := range core.PresetEncounters {
+        if preset.Path != "Barrow Deeps/Umbrinoth" { continue }
+        for _, slot := range preset.Targets {
+            encounter.Targets = append(encounter.Targets, core.GetPresetTargetWithPath(slot.Path).TunedConfig())
+        }
+        player.HealingModel = preset.HealingModel
+        break
+    }
+    if len(encounter.Targets) != 22 || encounter.Targets[0].Id != 259913 ||
+        player.HealingModel == nil || player.HealingModel.Hps != 828 { os.Exit(5) }
+    base.Encounter = encounter
+    base.SimOptions = &p.SimOptions{Iterations: 500, RandomSeed: 42}
+    result := core.RunRaidSim(base)
+    if result.GetError() != nil || len(result.GetRaidMetrics().GetParties()) == 0 ||
+        len(result.RaidMetrics.Parties[0].Players) == 0 { os.Exit(3) }
+    unit := result.RaidMetrics.Parties[0].Players[0]
+    if unit.GetDtps().GetAvg() <= 0 { os.Exit(3) }
+    if err := json.NewEncoder(os.Stdout).Encode(map[string]any{
+        "encounter":"Umbrinoth", "iterations":base.SimOptions.Iterations,
+        "dps":unit.GetDps().GetAvg(), "tps":unit.GetThreat().GetAvg(),
+        "dtps":unit.GetDtps().GetAvg(), "death":unit.GetChanceOfDeath(),
+        "targets":len(encounter.Targets), "duration":encounter.Duration,
+        "variation":encounter.DurationVariation, "hps":player.HealingModel.Hps,
+    }); err != nil { os.Exit(3) }
 }
