@@ -2,11 +2,11 @@
 from cogs import sim_local
 
 
-def request(profile):
+def request(profile, bags=None):
     _, _, key = sim_local.identity(profile)
     if key not in sim_local.TANKS:
         raise ValueError("Tank export required")
-    payload = sim_local.request(profile)
+    payload = sim_local.request(profile, bags)
     base = payload["baseRequest"]
     raid = base["raid"]
     party = raid["parties"][0]

@@ -197,7 +197,7 @@ func applyPreset(base *p.RaidSimRequest, player *p.Player, isTankSim bool) strin
 
 // Resolve the pinned UI's Barrow Deeps/Umbrinoth preset, not arbitrary imported
 // targets. The database supplies all waves, default strategies and tank healing.
-func runUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
+func configureUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
     if player.Name != "protwar" && player.Name != "protpal" && player.Name != "bear" { os.Exit(2) }
     encounter := &p.Encounter{Duration: 493, DurationVariation: 22, ZoneId: 16871,
         ExecuteProportion_20: 0.2, ExecuteProportion_35: 0.35}
@@ -213,16 +213,4 @@ func runUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
         player.HealingModel == nil || player.HealingModel.Hps != 828 { os.Exit(5) }
     base.Encounter = encounter
     base.SimOptions = &p.SimOptions{Iterations: 500, RandomSeed: 42}
-    result := core.RunRaidSim(base)
-    if result.GetError() != nil || len(result.GetRaidMetrics().GetParties()) == 0 ||
-        len(result.RaidMetrics.Parties[0].Players) == 0 { os.Exit(3) }
-    unit := result.RaidMetrics.Parties[0].Players[0]
-    if unit.GetDtps().GetAvg() <= 0 { os.Exit(3) }
-    if err := json.NewEncoder(os.Stdout).Encode(map[string]any{
-        "encounter":"Umbrinoth", "rotation":labels[player.Name], "iterations":base.SimOptions.Iterations,
-        "dps":unit.GetDps().GetAvg(), "tps":unit.GetThreat().GetAvg(),
-        "dtps":unit.GetDtps().GetAvg(), "death":unit.GetChanceOfDeath(),
-        "targets":len(encounter.Targets), "duration":encounter.Duration,
-        "variation":encounter.DurationVariation, "hps":player.HealingModel.Hps,
-    }); err != nil { os.Exit(3) }
 }
