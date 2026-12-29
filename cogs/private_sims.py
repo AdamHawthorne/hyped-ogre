@@ -22,7 +22,7 @@ TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
 SUMMARY = (f"## {TITLE}\n"
-           "-# Paste your equipped gear and optional bag items. Your comparison stays private.")
+           "-# Sim your gear and optional bag items using WoWSims export.")
 MARKER = "Hyped Ogre · Patchwerk"
 NONE = discord.AllowedMentions.none()
 
