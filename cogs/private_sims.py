@@ -5,17 +5,24 @@ import json
 import logging
 import os
 import sqlite3
+from collections import defaultdict
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 from cogs import sim_local, sim_board
-from cogs.emojis import markup, option_emoji
+from cogs.emojis import markup
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
 CHANNEL = int(os.getenv("SIM_CHANNEL_ID") or 0)
 LOG = logging.getLogger(__name__)
-GOLD = 0xDDA647
+GOLD = 0xE9B95C
+TITLE = "Gear Sim using WoWSims"
+ART = "https://i.vgy.me/oZlERl.png"
+RUN_ID = "hyped:patchwerk:run"
+SUMMARY = (f"## {TITLE}\n"
+           "-# Paste your equipped gear and optional bag items. Your comparison stays private.\n"
+           "-# Class rankings show each character’s best equipped DPS.")
 MARKER = "Hyped Ogre · Patchwerk"
 NONE = discord.AllowedMentions.none()
 
@@ -26,43 +33,43 @@ def trial_access(interaction):
             and interaction.channel_id == CHANNEL and owner > 0 and interaction.user.id == owner)
 
 
-def leaderboard(rows, selected=None):
-    title = f"{markup(selected)} {selected} · Top 10" if selected else "Patchwerk · Class leaderboard"
-    board = discord.Embed(title=title, colour=GOLD)
-    if not selected:
-        board.description = ("**Run Sim** to paste your WoWSims export. Add bags to compare gear privately.\n"
-                             "Only your best **equipped DPS** counts. One place per character.")
-    for klass in ([selected] if selected else sim_local.PROFILES):
-        top = [r for r in rows if r[0] == klass][:(10 if selected else 3)]
-        values = [f"`{i}` **{name}** · {dps:,.1f}\n{spec}" for i, (_, name, spec, dps) in enumerate(top, 1)]
-        board.add_field(name="Equipped DPS" if selected else f"{markup(klass)} {klass}",
-                        value="\n".join(values) or "*No scores yet*", inline=not selected)
-    board.set_footer(text=f"{MARKER} · 180s · 3,000 iterations · Private test")
-    return board
+def header(text):
+    return discord.ui.Section(discord.ui.TextDisplay(text), accessory=discord.ui.Thumbnail(ART))
 
 
-def rules():
-    card = discord.Embed(title="Patchwerk · Sim settings", colour=GOLD,
-        description="One stationary level 63 boss · 3,731 armour · 180s · no movement or adds")
-    card.add_field(name="Shared settings", inline=False, value=(
-        "WoWSims Forever 1.0.161 · standard raid buffs, individual buffs and boss debuffs. "
-        "Fixed seed and rotation preset. Tanks face the boss and take swings. DPS attacks from behind. "
-        "Your gear, enchants, talents, race and professions come from the level 60 export."))
-    card.add_field(name="Physical builds", inline=False, value=(
-        "Flask of Natural Aggression, Smoked Desert Dumplings, Elixir of the Mongoose, Juju Power and Might, "
-        "Elemental Sharpening Stones and Major Frenzy Potion. Rogues also get Instant and Deadly Poison."))
-    card.add_field(name="Caster builds", inline=False, value=(
-        "Flask of Supreme Power, Lobster Stew, Greater Arcane Elixir, Greater Mageblood Elixir, "
-        "Wizard Oil, Major Mana Potion and Major Spellblasting Potion."))
-    card.add_field(name="Scoring", inline=False, value=(
-        "DPS and tank specs only. Consumables apply where compatible. The rotation controls potion use. "
-        "The board ranks equipped DPS at 3,000 iterations. Bag comparisons screen individual swaps "
-        "and up to 32 combinations at 125 iterations each. The best five are tested again against equipped "
-        "gear at 2,000 iterations each. The search is selective. Scores use self-reported gear."))
-    return card
+def leaderboard(rows):
+    """Keep all class scores, repeating the class heading across message boundaries."""
+    grouped = defaultdict(list)
+    for klass, name, spec, dps in rows:
+        grouped[klass].append((name, spec, dps))
+    pages = [""]
+    for klass in sorted(grouped):
+        title = f"### {markup(klass)} {klass}"
+        group = sorted(grouped[klass], key=lambda r: (-r[2], r[0].casefold()))
+        for rank, (name, spec, dps) in enumerate(group, 1):
+            line = f"-# {rank}. **{name}** · {spec} · **{dps:,.1f} DPS**"
+            block = f"{title}\n{line}" if rank == 1 else line
+            body = (pages[-1] + "\n" + block).strip()
+            if len(body.encode("utf-16-le")) > 7300:
+                pages.append(f"{title}\n{line}")
+            else:
+                pages[-1] = body
+    return pages
 
 
-class PasteSim(discord.ui.Modal, title="Run a Patchwerk sim"):
+def result_view(klass, name, spec, content, has_file):
+    headline, _, body = content.partition("\n")
+    parts = [header(f"## {markup(klass)} {name} · {spec}\n{headline}")]
+    if body:
+        parts.append(discord.ui.TextDisplay(body))
+    if has_file:
+        parts.append(discord.ui.File("attachment://top-gear.txt"))
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.Container(*parts, accent_color=GOLD))
+    return view
+
+
+class PasteSim(discord.ui.Modal, title=TITLE):
     equipped = discord.ui.TextInput(label="Equipped WoWSims export", style=discord.TextStyle.paragraph,
                                    placeholder='Paste the full character JSON with gear and talents', max_length=4000)
     bags = discord.ui.TextInput(label="Bagged gear (optional)", style=discord.TextStyle.paragraph,
@@ -76,10 +83,24 @@ class PasteSim(discord.ui.Modal, title="Run a Patchwerk sim"):
         await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None)
 
 
-class Panel(discord.ui.View):
+class SimButton(discord.ui.Button):
     def __init__(self, cog):
-        super().__init__(timeout=None)
+        super().__init__(label="Sim", style=discord.ButtonStyle.success, custom_id=RUN_ID)
         self.cog = cog
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(PasteSim(self.cog))
+
+
+class Panel(discord.ui.LayoutView):
+    def __init__(self, cog, body=""):
+        super().__init__(timeout=None)
+        self.launch = SimButton(cog)
+        parts = [header(SUMMARY)]
+        if body:
+            parts.append(discord.ui.TextDisplay(body))
+        parts.append(discord.ui.ActionRow(self.launch))
+        self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
 
     async def interaction_check(self, interaction):
         if trial_access(interaction):
@@ -87,21 +108,12 @@ class Panel(discord.ui.View):
         await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
         return False
 
-    @discord.ui.button(label="Run Sim", style=discord.ButtonStyle.primary, custom_id="hyped:patchwerk:run")
-    async def launch(self, interaction, button):
-        await interaction.response.send_modal(PasteSim(self.cog))
 
-    @discord.ui.button(label="Sim settings", custom_id="hyped:patchwerk:rules")
-    async def settings(self, interaction, button):
-        await interaction.response.send_message(embed=rules(), ephemeral=True)
-
-    @discord.ui.select(custom_id="hyped:patchwerk:class", row=1, placeholder="View a class top 10",
-                       options=[discord.SelectOption(label=k, value=k, emoji=option_emoji(k))
-                                for k in sim_local.PROFILES])
-    async def rankings(self, interaction, select):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        _, rows = await asyncio.to_thread(sim_board.store, CHANNEL)
-        await interaction.edit_original_response(embed=leaderboard(rows, select.values[0]))
+def is_panel(message):
+    if any((embed.footer.text or "").startswith(MARKER) for embed in message.embeds):
+        return True
+    return any(getattr(item, "custom_id", None) == RUN_ID
+               for item in discord.ui.LayoutView.from_message(message).walk_children())
 
 
 class PrivateSims(commands.Cog):
@@ -138,19 +150,48 @@ class PrivateSims(commands.Cog):
                     pass
             if not message:
                 async for candidate in channel.history(limit=50):
-                    if (candidate.author.id == self.bot.user.id and candidate.embeds
-                            and (candidate.embeds[0].footer.text or "").startswith(MARKER)):
+                    if candidate.author.id == self.bot.user.id and is_panel(candidate):
                         message = candidate
                         break
-            payload = dict(embed=leaderboard(rows), view=self.panel, allowed_mentions=NONE)
+            pages = leaderboard(rows)
+            payload = dict(view=Panel(self, pages[0]), allowed_mentions=NONE)
             if message:
                 if message.author.id != self.bot.user.id:
                     raise ValueError("Wrong panel author")
-                await message.edit(**payload)
+                await message.edit(content=None, embed=None, attachments=[], **payload)
             else:
                 message = await channel.send(**payload)
             if message.id != mid:
                 await asyncio.to_thread(sim_board.store, CHANNEL, message=message.id)
+
+            await self.continuations(channel, pages[1:])
+
+    async def continuations(self, channel, pages):
+        ids = await asyncio.to_thread(sim_board.extra_pages, CHANNEL)
+        for index in range(max(len(pages), len(ids))):
+            message = None
+            if index < len(ids):
+                try:
+                    message = await channel.fetch_message(ids[index])
+                except discord.NotFound:
+                    pass
+                if message and message.author.id != self.bot.user.id:
+                    raise ValueError("Wrong continuation author")
+            if index >= len(pages):
+                if message:
+                    await message.delete()
+                continue
+            view = discord.ui.LayoutView(timeout=None)
+            view.add_item(discord.ui.Container(
+                discord.ui.TextDisplay(f"## {TITLE} · {index+2}\n{pages[index]}"), accent_color=GOLD))
+            if message:
+                await message.edit(view=view, allowed_mentions=NONE)
+            else:
+                message = await channel.send(view=view, allowed_mentions=NONE)
+                ids[index:index+1] = [message.id]
+                await asyncio.to_thread(sim_board.extra_pages, CHANNEL, ids)
+        if len(ids) > len(pages):
+            await asyncio.to_thread(sim_board.extra_pages, CHANNEL, ids[:len(pages)])
 
     @app_commands.command(name="simcheck", description="Check available memory before a private simulation")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
@@ -211,9 +252,9 @@ class PrivateSims(commands.Cog):
             except (ValueError, OSError, sqlite3.Error, discord.HTTPException):
                 LOG.exception("Could not update private Patchwerk board")
                 content += "\nCould not refresh the board. Your private results are below."
-            card = discord.Embed(title=f"{markup(klass)} {name} · {spec}", description=content, colour=GOLD)
+            card = result_view(klass, name, spec, content, bool(report))
             files = [discord.File(io.BytesIO(report.encode()), filename="top-gear.txt")] if report else []
-            await edit(embed=card, attachments=files, allowed_mentions=NONE)
+            await edit(content=None, view=card, attachments=files, allowed_mentions=NONE)
 
 
 async def setup(bot):
