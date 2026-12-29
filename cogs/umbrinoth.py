@@ -1,4 +1,4 @@
-"""WoWSims Forever v1.0.164 encounter comparisons, independent of the Patchwerk leaderboard."""
+"""WoWSims Forever encounter comparisons, independent of the Patchwerk leaderboard."""
 from cogs import sim_local
 
 

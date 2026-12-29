@@ -1,0 +1,40 @@
+name: WoWSims compatibility
+on:
+  schedule:
+    - cron: '15 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      pin: ${{ steps.check.outputs.pin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the latest stable Forever release
+        id: check
+        run: python3 -m cogs.sim_updates discover
+
+  test:
+    needs: discover
+    if: needs.discover.outputs.pin != ''
+    name: Test WoWSims ${{ needs.discover.outputs.pin }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Stage the exact release in this disposable checkout
+        env:
+          CANDIDATE_PIN: ${{ needs.discover.outputs.pin }}
+        run: python3 -m cogs.sim_updates stage
+      - name: Test all class presets, encounter searches and resource limits
+        run: docker build --progress=plain -t ogre-sim-check .

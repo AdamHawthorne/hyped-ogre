@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 from cogs import sim_local, sim_board, sim_seed, umbrinoth
 from cogs.emojis import markup
+from cogs.sim_review import Watcher
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
 CHANNEL = int(os.getenv("SIM_CHANNEL_ID") or 0)  # Private diagnostics and test scores only.
@@ -86,22 +87,65 @@ class PasteSim(discord.ui.Modal, title=TITLE):
     bags = discord.ui.TextInput(label="Bagged gear (optional)", style=discord.TextStyle.paragraph,
                                placeholder='Paste the bags JSON to compare sets', required=False, max_length=4000)
 
-    rotation = discord.ui.TextInput(label="Rotation (optional, blank for auto)",
-        placeholder="SV: weave / turret / melee · Demo: fire / shadow · Mage: arcane fire / ffb",
-        required=False, max_length=24)
-
     def __init__(self, cog):
         super().__init__(timeout=600)
         self.cog = cog
 
     async def on_submit(self, interaction):
-        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None,
-                              choice=self.rotation.value)
+        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None)
+
+
+ROTATION_LABELS = {
+    "weave": "Melee Weave (Max)", "melee": "Survival Melee", "turret": "Survival Turret",
+    "ffb": "Frostfire",
+    "shadow": "Shadow Brand", "arcane fire": "Arcane Fire",
+}
+
+
+class RotationPicker(discord.ui.View):
+    """Keep exports in this member's ephemeral view until selection or timeout."""
+    def __init__(self, cog, interaction, key, profile, bags, best):
+        super().__init__(timeout=180)
+        self.cog = cog
+        self.origin = interaction
+        self.payload = (profile, bags)
+        self.best = best
+        choices = sim_local.CHOICES[key]
+        options = [discord.SelectOption(label="Auto", value="auto",
+                   description="Let Ogre choose from your talents and weapons")]
+        for value in choices:
+            label = "Fire Brand" if key == "demonology" and value == "fire" else ROTATION_LABELS.get(value, value.title())
+            options.append(discord.SelectOption(label=label, value=value))
+        self.menu = discord.ui.Select(placeholder="Choose a rotation to run the sim", options=options)
+        self.menu.callback = self.pick
+        self.add_item(self.menu)
+
+    async def pick(self, interaction):
+        if (not sim_access(interaction) or interaction.user.id != self.origin.user.id
+                or interaction.channel_id != self.origin.channel_id or not self.payload
+                or len(self.menu.values) != 1 or self.menu.values[0] not in {o.value for o in self.menu.options}):
+            await interaction.response.send_message("Use your own current rotation menu.", ephemeral=True)
+            return
+        if self.cog.manual.locked():
+            await interaction.response.send_message("Ogre is busy. Choose again shortly.", ephemeral=True)
+            return
+        profile, bags = self.payload
+        choice = self.menu.values[0]
+        self.payload = None
+        self.stop()
+        await self.cog.submit(interaction, profile, bags, best=self.best, choice=choice)
+
+    async def on_timeout(self):
+        self.payload = None
+        try:
+            await self.origin.edit_original_response(content="Rotation menu expired. Import your gear again.", view=None)
+        except discord.HTTPException:
+            pass
 
 
 class SimButton(discord.ui.Button):
     def __init__(self, cog):
-        super().__init__(label="Sim", style=discord.ButtonStyle.success, custom_id=RUN_ID)
+        super().__init__(label="Sim", style=discord.ButtonStyle.secondary, custom_id=RUN_ID)
         self.cog = cog
 
     async def callback(self, interaction):
@@ -140,12 +184,12 @@ class PasteBest(PasteSim, title="Umbrinoth · Best Gear by DPS"):
 
     async def on_submit(self, interaction):
         await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None,
-                              best=True, choice=self.rotation.value)
+                              best=True)
 
 
 class BestButton(discord.ui.Button):
     def __init__(self, cog):
-        super().__init__(label="Umbrinoth · Best Gear", style=discord.ButtonStyle.primary, custom_id=BEST_ID)
+        super().__init__(label="Umbrinoth · Best Gear", style=discord.ButtonStyle.secondary, custom_id=BEST_ID)
         self.cog = cog
 
     async def callback(self, interaction):
@@ -186,12 +230,15 @@ class PrivateSims(commands.Cog):
         self.board_lock = asyncio.Lock()
         self.panel = Panel(self)
         self.seed_task = None
+        self.reviews = Watcher(bot, GUILD_ID, CHANNEL, trial_access)
 
     async def cog_load(self):
         self.bot.add_view(self.panel)
+        self.bot.add_view(self.reviews.view)
 
     async def cog_unload(self):
         self.panel.stop()
+        await self.reviews.close()
         if self.seed_task is not None:
             self.seed_task.cancel()
             await asyncio.gather(self.seed_task, return_exceptions=True)
@@ -204,6 +251,7 @@ class PrivateSims(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        self.reviews.start()
         for channel_id in (LIVE_CHANNEL, CHANNEL):
             try:
                 await self.refresh(channel_id)
@@ -303,7 +351,10 @@ class PrivateSims(commands.Cog):
             await interaction.response.send_message("Ogre is already simming.", ephemeral=True)
             return
         async with self.manual:
-            await interaction.response.defer(ephemeral=True, thinking=True)
+            if choice:
+                await interaction.response.edit_message(content="Running your sim…", view=None)
+            else:
+                await interaction.response.defer(ephemeral=True, thinking=True)
             edit = interaction.edit_original_response
             try:
                 async def decode(source):
@@ -312,8 +363,11 @@ class PrivateSims(commands.Cog):
                     if source.size > 100000:
                         raise ValueError
                     return json.loads(await source.read())
-                profile = await decode(equipped)
-                bag_data = await decode(bags) if bags else None
+                if choice:
+                    profile, bag_data = equipped, bags
+                else:
+                    profile = await decode(equipped)
+                    bag_data = await decode(bags) if bags else None
                 name = sim_board.character_name(profile)
                 klass, spec, key = sim_local.identity(profile)
                 if tank or (best and key in sim_local.TANKS):
@@ -331,6 +385,12 @@ class PrivateSims(commands.Cog):
                     return
                 await edit(content="Use the full level 60 Forever DPS or tank character export in the first box. "
                                    "Paste up to 40 bag items in the second box or leave it empty.")
+                return
+            if not choice and key in sim_local.CHOICES:
+                menu = RotationPicker(self, interaction, key, profile, bag_data, best)
+                encounter = "Umbrinoth" if best else "Patchwerk"
+                await edit(content=f"**{name} · {spec} · {encounter}**\nSelect your rotation (APL) to start.",
+                           view=menu, allowed_mentions=NONE)
                 return
             try:
                 async with self.busy:
