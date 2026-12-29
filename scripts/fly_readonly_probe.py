@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -282,6 +283,27 @@ def verify_sim_registry(record, token):
     print("Discord guild /simcheck and /sim registry:", status)
 
 
+def verify_raider_seed(record, token):
+    # The bot owns the background job. This bounded read-only check only
+    # observes aggregate counts and never starts, restarts or changes a sim.
+    path = f"/v1/apps/{APP}/machines/{record['machine']}/exec"
+    code = ("import sys;sys.path.insert(0,'/app');"
+            "from cogs.sim_probe import seed_progress;seed_progress()")
+    for attempt in range(7):
+        if attempt:
+            time.sleep(40)
+        response = api("POST", path, token,
+                       body={"command": ["python", "-c", code], "timeout": 8}, timeout=14)
+        match = re.fullmatch(r"(pending|complete) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5})",
+                             response.get("stdout", "").strip())
+        if response.get("exit_code") != 0 or not match:
+            print("Raider import status unavailable")
+            return
+        print("Raider import (state, mains, no export, skipped, scored, failed):", *match.groups(), flush=True)
+        if match[1] == "complete":
+            return
+
+
 def benchmark_trial(record, token):
     # One read-only trial on the resized machine. Never retry failed runs.
     path = f"/v1/apps/{APP}/machines/{record['machine']}"
@@ -321,6 +343,10 @@ def main():
             verify_sim_registry(record, token)
         except ReleaseUncertain:
             print("Discord simulation registry unavailable")
+        try:
+            verify_raider_seed(record, token)
+        except ReleaseUncertain:
+            print("Raider import status unavailable")
         if record.get("private_sim_resize"):
             try:
                 benchmark_trial(record, token)

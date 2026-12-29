@@ -82,7 +82,10 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertFalse(modal.bags.required)
         self.assertEqual(leaderboard([]), [""])
         self.assertIsInstance(cog.panel, discord.ui.LayoutView)
-        card = cog.panel.to_components()[0]
+        card, controls_row = cog.panel.to_components()
+        self.assertEqual(controls_row["type"], 1)
+        self.assertEqual(controls_row["components"][0]["label"], "Sim")
+        self.assertNotIn("hyped:patchwerk:run", str(card))
         self.assertEqual(card["accent_color"], 0xE9B95C)
         self.assertIn(TITLE, str(card))
         self.assertIn(ART, str(card))
@@ -241,3 +244,18 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             self.assertEqual(check_live_panel("101", {}), "verified")
             self.assertTrue(all(c.args[0].get_method() == "GET" for c in read.call_args_list))
             self.assertIn(f"/channels/{LIVE_CHANNEL}/messages/818", read.call_args_list[1].args[0].full_url)
+
+    async def test_manual_sim_waits_for_active_background_run(self):
+        import asyncio
+        from cogs.private_sims import LIVE_CHANNEL
+        from sims.smoke import profile
+        cog = self.bot.get_cog("PrivateSims")
+        ix = self.interaction(channel=LIVE_CHANNEL, owner=808)
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value={"error":"busy"}) as run:
+            async with cog.busy:
+                task = asyncio.create_task(cog.submit(ix, json.dumps(profile), None))
+                await asyncio.sleep(0)
+                ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+                run.assert_not_awaited()
+            await task
+            run.assert_awaited_once()
