@@ -31,9 +31,15 @@ func main() {
         os.Exit(2)
     }
     player := parties[0].Players[0]
-    patchwerk(base,player)
+    isTankSim := len(os.Args) == 2 && os.Args[1] == "umbrinoth"
+    applyPreset(base, player, isTankSim)
     for _, item := range player.GetEquipment().GetItems() {
         if item.GetId() != 0 && core.GetItemByID(item.GetId()) == nil { os.Exit(6) }
+    }
+    if isTankSim {
+        if req.BulkSettings != nil || len(base.Raid.Tanks) != 1 { os.Exit(2) }
+        runUmbrinoth(base, player)
+        return
     }
     const boardIterations = 3000
     const finalIterations = 2000

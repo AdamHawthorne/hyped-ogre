@@ -92,7 +92,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertNotIn("No scores", str(card))
         self.assertNotIn("Private test", str(card))
         controls = [c for c in cog.panel.walk_children() if c.is_dispatchable()]
-        self.assertEqual(controls, [cog.panel.launch])
+        self.assertEqual(controls, [cog.panel.launch, cog.panel.tank])
         self.assertEqual(cog.panel.launch.label, "Sim")
         self.assertEqual(cog.panel.launch.style, discord.ButtonStyle.success)
         for bag_data in (None, bags):
@@ -260,3 +260,44 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
                 run.assert_not_awaited()
             await task
             run.assert_awaited_once()
+
+    async def test_umbrinoth_is_an_equipped_only_private_tank_sim(self):
+        from cogs.private_sims import LIVE_CHANNEL, PasteTank
+        from sims.smoke import profile
+        cog = self.bot.get_cog("PrivateSims")
+        ix = self.interaction(channel=LIVE_CHANNEL, owner=987)
+        await cog.panel.tank.callback(ix)
+        modal = ix.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, PasteTank)
+        self.assertEqual(len(modal.children), 1)
+        data = dict(encounter="Umbrinoth", death=.52, tps=2336, dps=750.3,
+                    dtps=688.2, iterations=500, duration=493, variation=22, hps=828)
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value=data) as run, \
+                patch("cogs.sim_board.store") as store, patch.object(cog, "refresh") as refresh:
+            modal.equipped._value = json.dumps(dict(profile, consumables={}, buffs={}, healingModel={}))
+            await modal.on_submit(ix)
+            ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            run.assert_awaited_once()
+            self.assertTrue(run.await_args.kwargs["tank"])
+            payload = run.await_args.args[0]
+            self.assertNotIn("bulkSettings", payload)
+            player = payload["baseRequest"]["raid"]["parties"][0]["players"][0]
+            self.assertEqual(player["consumables"]["flaskId"], 13510)
+            self.assertNotIn("healingModel", player)
+            content = str(ix.edit_original_response.await_args.kwargs["view"].to_components())
+            for part in ("Big Snore", "Umbrinoth", "52.0%", "688.2", "2,336.0", "750.3", "828"):
+                self.assertIn(part, content)
+            store.assert_not_called()
+            refresh.assert_not_called()
+
+    async def test_umbrinoth_rejects_damage_and_unauthorised_submissions(self):
+        from sims.smoke import profile
+        cog = self.bot.get_cog("PrivateSims")
+        with patch("cogs.sim_local.run", new_callable=AsyncMock) as run:
+            denied = self.interaction(owner=505)
+            await cog.submit(denied, json.dumps(profile), None, tank=True)
+            denied.response.defer.assert_not_called()
+            ix = self.interaction()
+            await cog.submit(ix, json.dumps(dict(profile, spec="fury")), None, tank=True)
+            self.assertIn("Protection Warrior", ix.edit_original_response.await_args.kwargs["content"])
+            run.assert_not_awaited()

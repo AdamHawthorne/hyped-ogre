@@ -10,7 +10,7 @@ from collections import defaultdict
 import discord
 from discord import app_commands
 from discord.ext import commands
-from cogs import sim_local, sim_board, sim_seed
+from cogs import sim_local, sim_board, sim_seed, umbrinoth
 from cogs.emojis import markup
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
@@ -21,6 +21,7 @@ GOLD = 0xE9B95C
 TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
+TANK_ID = "hyped:umbrinoth:run"
 SUMMARY = (f"## {TITLE}\n"
            "-# Sim your gear and optional bag items using /wse export")
 MARKER = "Hyped Ogre · Patchwerk"
@@ -101,15 +102,38 @@ class SimButton(discord.ui.Button):
         await interaction.response.send_modal(PasteSim(self.cog))
 
 
+class PasteTank(discord.ui.Modal, title="Umbrinoth · Tank Sim"):
+    equipped = discord.ui.TextInput(
+        label="Equipped /wse export · tank only", style=discord.TextStyle.paragraph,
+        placeholder="Protection Warrior, Protection Paladin or Feral Bear", max_length=4000)
+
+    def __init__(self, cog):
+        super().__init__(timeout=600)
+        self.cog = cog
+
+    async def on_submit(self, interaction):
+        await self.cog.submit(interaction, self.equipped.value, None, tank=True)
+
+
+class TankButton(discord.ui.Button):
+    def __init__(self, cog):
+        super().__init__(label="Umbrinoth · Tank", style=discord.ButtonStyle.secondary, custom_id=TANK_ID)
+        self.cog = cog
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(PasteTank(self.cog))
+
+
 class Panel(discord.ui.LayoutView):
     def __init__(self, cog, body=""):
         super().__init__(timeout=None)
         self.launch = SimButton(cog)
+        self.tank = TankButton(cog)
         parts = [header(SUMMARY)]
         if body:
             parts.append(discord.ui.TextDisplay(body))
         self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
-        self.add_item(discord.ui.ActionRow(self.launch))
+        self.add_item(discord.ui.ActionRow(self.launch, self.tank))
 
     async def interaction_check(self, interaction):
         if sim_access(interaction):
@@ -242,7 +266,7 @@ class PrivateSims(commands.Cog):
                   bags: discord.Attachment | None = None):
         await self.submit(interaction, equipped, bags)
 
-    async def submit(self, interaction, equipped, bags):
+    async def submit(self, interaction, equipped, bags, *, tank=False):
         if not sim_access(interaction):
             await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
             return
@@ -263,22 +287,35 @@ class PrivateSims(commands.Cog):
                 bag_data = await decode(bags) if bags else None
                 name = sim_board.character_name(profile)
                 klass, spec, _ = sim_local.identity(profile)
-                payload = sim_local.request(profile, bag_data)
+                payload = umbrinoth.request(profile) if tank else sim_local.request(profile, bag_data)
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, discord.HTTPException):
+                if tank:
+                    await edit(content="Paste a full level 60 /wse export for Protection Warrior, Protection Paladin or Bear.")
+                    return
                 await edit(content="Use the full level 60 Forever DPS or tank character export in the first box. "
                                    "Paste up to 40 bag items in the second box or leave it empty.")
                 return
             try:
                 async with self.busy:
-                    result = await sim_local.run(payload)
+                    result = (await sim_local.run(payload, tank=True) if tank
+                              else await sim_local.run(payload))
                 if "error" in result:
+                    if tank:
+                        await edit(content="Umbrinoth could not finish within Ogre’s resource limits. Try again later.")
+                        return
                     await edit(content="Ogre couldn’t finish that sim. Try again with equipped gear only."
                                if live_access(interaction) else result["error"])
+                    return
+                if tank:
+                    content = umbrinoth.render(result)
+                    await edit(content=None, view=result_view(klass, name, spec, content, False),
+                               attachments=[], allowed_mentions=NONE)
                     return
                 content, report = sim_local.render(result, profile["gear"]["items"])
                 score = (klass, name, spec, result["dps"])
             except (ValueError, TypeError, KeyError, OSError, TimeoutError, AttributeError):
-                await edit(content="The sim did not finish. Try equipped gear alone or a smaller bag selection.")
+                await edit(content="The tank sim did not finish. Please try again later." if tank
+                           else "The sim did not finish. Try equipped gear alone or a smaller bag selection.")
                 return
             try:
                 await asyncio.to_thread(sim_board.store, interaction.channel_id, score=score,
