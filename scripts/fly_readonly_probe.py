@@ -195,7 +195,7 @@ def probe(machine_id, volume, tag, token):
     verified = re.fullmatch(
         r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?"
         r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable)(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?)?"
-        r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?",
+        r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?"
         r"(?: (verified|missing|wrong-guild|wrong-author|unexpected-layout|unavailable))?",
         result.get("stdout", "").strip(),
     )

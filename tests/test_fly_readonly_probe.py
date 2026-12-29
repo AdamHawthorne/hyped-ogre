@@ -11,6 +11,13 @@ M = {"id": "abc", "state": "started", "instance_id": "v1",
 OK = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK\n"}
 
 class ProbeTests(unittest.TestCase):
+    def test_live_sim_status_is_reported(self):
+        result = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK claimed 1/1 1/1 1/23/10 verified"}
+        with patch.object(probe, "api", side_effect=[M, result, M]), patch("builtins.print") as log:
+            probe.probe("abc", "vol_test", "tag", "synthetic")
+            log.assert_any_call("Live Gear Sim panel:", "verified")
+
+
     def test_probe_is_bounded_and_checks_same_version(self):
         with patch.object(probe, "api", side_effect=[M, OK, M]) as api:
             probe.probe("abc", "vol_test", "tag", "synthetic")
