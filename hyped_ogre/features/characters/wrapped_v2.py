@@ -37,7 +37,7 @@ POSITIVE = (
     ("Auction House MVP", raids.CONSUMES, "combat consumes incl. potions (2026)"),
 )
 FUNNY = (
-    ("Standing in Bad", raids.BAD, "damage from selected raid hazards (2026)"),
+    ("Swept Away", raids.SWEEPS, "Onyxia tail swipes taken (2026)"),
     ("The Critter Butcher", "Critters killed", "critters killed"),
     ("Permanently Thirsty", "Beverages consumed", "beverages consumed"),
     ("Spirit Healer's Favourite", "Total deaths", "deaths"),
@@ -150,7 +150,7 @@ AWARD_ICONS = {
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
     "Flight paths taken": ("MoveTo", "flight", "Hunter"),
-    raids.BAD: ("fire", "pepebadman"),
+    raids.SWEEPS: ("fire", "pepebadman"),
     raids.KILLS: ("Warrior", "Melee"),
     raids.POTIONS: ("alchemy", "drink"),
     raids.CONSUMES: ("Goblin", "alchemy"),
@@ -189,7 +189,7 @@ WINNER_LINES = {
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
     "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
-    raids.BAD: "Ogre checked. The floor is still on fire.",
+    raids.SWEEPS: "Ogre says the dragon has a front AND a back.",
     raids.KILLS: "Ogre counts bosses. Stops counting when fingers run out.",
     raids.POTIONS: "Ogre hears glass bottles every time you move.",
     raids.CONSUMES: "Auction House sends you a Winter Veil card.",
@@ -216,18 +216,64 @@ def faction_metric(metric):
     return base_metric(metric) in FACTION_DEATH_LABELS
 
 
+# Monetary counters are comparable within one label. No denomination is assumed.
+ECONOMY = {
+    "Most gold ever owned": ("The Goblin", "Ogre needs a bigger vault."),
+    "Total gold acquired": ("Filthy Rich", "Ogre volunteers to count it."),
+    "Average gold earned per day": ("Full-Time Farmer", "Ogre asks if you take weekends off."),
+    "Gold earned from auctions": ("Wolf of Orgrimmar", "Ogre checks your listings before breakfast."),
+    "Most expensive auction sold": ("Daylight Robbery", "Ogre hopes the buyer is okay."),
+    "Most expensive bid on auction": ("More Money Than Sense", "Ogre saw that bid. So did the bank."),
+    "Gold looted": ("Loose Change", "Ogre checks every pocket twice."),
+    "Gold from quest rewards": ("Honest Living", "Ogre has another errand for you."),
+    "Gold from vendors": ("Vendor Royalty", "Ogre kept the receipts."),
+    "Gold spent on talent tree respecs": ("Midlife Crisis", "Ogre liked your last spec too."),
+    "Gold spent on travel": ("Frequent Flyer", "Ogre says try walking."),
+    "Gold spent on postage": ("Special Delivery", "Ogre knows the postman by name."),
+    "Gold spent at barber shops": ("Fresh Trim", "Ogre liked the old haircut."),
+    "Gold spent on repairs": ("Armour Warranty", "Ogre thinks the blacksmith owes you a drink."),
+    "Auctions posted": ("Serial Entrepreneur", "Ogre found your stall. It fills the whole market."),
+    "Auction purchases": ("Shopping Addiction", "Ogre says your bags are full again."),
+}
+ECONOMY_KEYS = {name.casefold(): name for name in ECONOMY}
+
+
+def money(metric):
+    label = ECONOMY_KEYS.get(base_metric(metric))
+    return label if label not in ("Auctions posted", "Auction purchases") else None
+
+
+def reading(metric, value, unit):
+    if money(metric):
+        return unit
+    return f"**{value:,}** {unit}"
+
+
 def special_awards(snapshot):
     # Prefer a clearly named faction-specific counter if actually returned.
     # Never sum ambiguous counters or label all player deaths as faction deaths.
     exact = sorted({metric for row in snapshot.rows.values() for metric in row
                     if faction_metric(metric)}, key=str.casefold)
-    if len(exact) != 1:
-        return FUNNY
-    return tuple((title, exact[0], "opposite-faction deaths") if metric == PVP_DEATHS
-                 else (title, metric, unit) for title, metric, unit in FUNNY)
+    awards = FUNNY
+    if len(exact) == 1:
+        awards = tuple((title, exact[0], "opposite-faction deaths") if metric == PVP_DEATHS
+                       else (title, metric, unit) for title, metric, unit in FUNNY)
+    labels = {}
+    for row in snapshot.rows.values():
+        for metric in row:
+            key = base_metric(metric)
+            if key in ECONOMY_KEYS:
+                labels.setdefault(key, set()).add(metric)
+    for label, (title, _) in ECONOMY.items():
+        matches = labels.get(label.casefold(), set())
+        if len(matches) == 1:
+            awards += ((title, next(iter(matches)), label.lower()),)
+    return awards
 
 
 def winner_line(metric):
+    if base_metric(metric) in ECONOMY_KEYS:
+        return ECONOMY[ECONOMY_KEYS[base_metric(metric)]][1]
     return WINNER_LINES[PVP_DEATHS if faction_metric(metric) else metric]
 
 
@@ -272,7 +318,11 @@ def award_line(snapshot, award, icons):
         crown = icon(icons, "ogrecrown") if rank == 1 else ""
         # Keep the award block compact even for unusually long profile names.
         display = safe(name[:60])
-        if rank == 1:
+        if money(metric):
+            if rank == 1 and len(lines) == 1:
+                lines.append(f"*{money(metric)}*")
+            lines.append(f"`#{rank}` {crown}**{display}**")
+        elif rank == 1:
             lines.append(f"`#1` {crown}**{display}** · **{value:,}** {unit}")
         else:
             lines.append(f"`#{rank}` **{display}** · {value:,} {unit}")
@@ -289,8 +339,6 @@ def awards_pages(snapshot, *, guild=None):
     body = ""
     for award in POSITIVE + special_awards(snapshot):
         block = award_line(snapshot, award, icons)
-        if block and award[1] == raids.BAD:
-            block += "\n*Includes hits while rooted or caught in another player’s beam. More pulls mean more exposure.*"
         if not block:
             continue
         separator = "\n\n" if body else ""
@@ -406,7 +454,7 @@ def personal(snapshot, name, *, guild=None, portrait=None):
     if candidates:
         _, rank, title, metric, unit = candidates[0]
         lines.append(f"## {category_icon(icons, metric)}{title}\n"
-                     f"**{data[metric]:,}** {unit} · {rank_label(rank, icons)}"
+                     f"{reading(metric, data[metric], unit)} · {rank_label(rank, icons)}"
                      + (f"\n*{winner_line(metric)}*" if rank == 1 else ""))
         # Retain every curated first-place achievement even if there are more
         # than six. Other highlights fill up to six total where available.
@@ -415,13 +463,13 @@ def personal(snapshot, name, *, guild=None, portrait=None):
         if winners:
             lines.append("## More guild records")
             lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
-                         f"**{data[metric]:,}** {unit}\n*{winner_line(metric)}*"
+                         f"{reading(metric, data[metric], unit)}\n*{winner_line(metric)}*"
                          for _, rank, _, metric, unit in winners)
         remaining = others[:max(0, 5 - len(winners))]
         if remaining:
             lines.append("## Your standout stats")
             lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
-                         f"**{data[metric]:,}** {unit}"
+                         f"{reading(metric, data[metric], unit)}"
                          for _, rank, _, metric, unit in remaining)
     else:
         lines.append("## Your statistics")

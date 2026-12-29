@@ -101,3 +101,18 @@ class ProbeTests(unittest.TestCase):
                     with self.assertRaises(probe.ReleaseUncertain):
                         probe.probe("abc", "vol_test", "tag", "synthetic")
                     log.assert_not_called()
+
+    def test_sweep_probe_bounds_and_sanitizes_output(self):
+        compile(probe.SWEEP_CHECK, "<sweeps>", "exec")
+        with patch.object(probe.subprocess, "run") as run, patch.object(probe, "api") as api, patch("builtins.print") as log:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "previous version"
+            api.return_value = dict(exit_code=0, stdout="sweeps 7 4 12 5")
+            probe.verify_sweeps({"machine": "abc"}, "synthetic")
+            log.assert_called_with("Wrapped WCL (reports/players hit/total hits/highest):", "7 4 12 5")
+            api.return_value = dict(exit_code=0, stdout="sweeps private")
+            probe.verify_sweeps({"machine": "abc"}, "synthetic")
+            self.assertNotIn("private", str(log.call_args_list))
+            run.return_value.stdout = "SWEEPS = 'already installed'"
+            probe.verify_sweeps({"machine": "abc"}, "synthetic")
+            self.assertEqual(api.call_count, 2)
