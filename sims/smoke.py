@@ -184,7 +184,7 @@ def verify_umbrinoth():
         assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 112 * 1024
         # Exercise the same single-worker and memory guards used in Discord.
         sample_bags = bags if key == "protwar" else {"items":[{"id":18466},{"id":13209}]}
-        result = asyncio.run(run(umbrinoth.request(fixture, sample_bags), tank=True))
+        result = asyncio.run(run(umbrinoth.request(fixture, sample_bags), umbrinoth=True))
         assert "error" not in result, result
         assert result["iterations"] in (500,1000)
         if result["iterations"] == 500:
@@ -201,14 +201,14 @@ def verify_umbrinoth():
         assert len(message.encode("utf-16-le")) < 7200
         if key == "protwar":
             print("BEST_GEAR", message.replace("\n"," / "),flush=True)
-        assert 0 < len(finalists) <= 3 and search["failed"] == 0
+        assert 0 < len(finalists) <= 5 and search["failed"] == 0
         assert search["singles"] >= search["screened"] > 0
         assert search["combinations"] <= 57
         assert result["resources"]["peak"] < 112 and result["resources"]["ms"] < 60000
         scores = [(x["death"],x["dtps"],-x["tps"]) for x in finalists]
         assert scores == sorted(scores)
         if key == "protwar":
-            assert search["keepShield"] and search["combinations"] > 26 and len(finalists) == 3
+            assert search["keepShield"] and search["combinations"] > 26 and len(finalists) == 5
             assert all(x["items"][15]["id"] in (19321,278992) for x in finalists)
         available = {(item.get("id"),item.get("enchant",0)) for item in
                      fixture["gear"]["items"] + sample_bags["items"]}
@@ -228,29 +228,26 @@ def verify_best_gear():
     from cogs import umbrinoth
     with open("/presets.json") as source:
         presets = json.load(source)
-    for key in ("protwar", "sv_weave", "fire"):
-        fixture = profile.copy()
-        if key != "protwar":
-            sample = presets[key]
-            klass, spec = ("hunter", "survival") if key == "sv_weave" else ("mage", "fire")
-            fixture.update(spec=spec, race="Troll", gear=sample["equipment"], talents=sample["talentsString"])
-            fixture["class"] = klass
-            fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
-        sample_bags = {"items":[{"id":18466},{"id":13209}]}
-        payload = (umbrinoth.request if key == "protwar" else request)(fixture, sample_bags)
-        result = asyncio.run(run(payload, best=True))
+    for key in ("sv_weave", "fire"):
+        sample = presets[key]
+        klass, spec = ("hunter", "survival") if key == "sv_weave" else ("mage", "fire")
+        fixture = dict(profile,spec=spec,race="Troll",gear=sample["equipment"],talents=sample["talentsString"])
+        fixture["class"] = klass
+        fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+        sample_bags = {"items":[{"id":i} for i in (18466,13209,18404,16309,19325,11815,11810)]}
+        result = asyncio.run(run(request(fixture,sample_bags), umbrinoth=True))
         assert "error" not in result, result
         assert result["byDPS"] and result["iterations"] in (500, 1000)
         assert (result["targets"],result["duration"],result["variation"]) == (22,493,22)
-        assert result["hps"] == (828 if key == "protwar" else 0)
+        assert result["hps"] == 0
         search = result["search"]
         scores = [row["dps"] for row in search["finalists"]]
-        assert scores and scores == sorted(scores,reverse=True) and min(scores)>0
+        assert len(scores)==5 and scores == sorted(scores,reverse=True) and min(scores)>0
         assert result["dps"]>0 and search["failed"] == 0
         assert result["resources"]["peak"] < 112 and result["resources"]["ms"] < 60000
         message, report = umbrinoth.comparison(result, fixture["gear"]["items"])
         assert "DPS" in message and "Unknown item" not in report and "Patchwerk" not in report
-        assert ("survival" in message) == (key == "protwar")
+        assert "survival" not in message and "5 compared" in message
         print("UMBRINOTH_DPS_OK",key,result["rotation"],result["resources"],result["iterations"],
               result["dps"],scores,flush=True)
 

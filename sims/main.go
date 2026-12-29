@@ -31,22 +31,21 @@ func main() {
         os.Exit(2)
     }
     player := parties[0].Players[0]
-    isTankSim := len(os.Args) == 2 && os.Args[1] == "umbrinoth"
-    bestGear := len(os.Args) == 2 && os.Args[1] == "umbrinoth-dps"
+    umbrinoth := len(os.Args) == 2 && os.Args[1] == "umbrinoth"
     tankProfile := player.Name == "protwar" || player.Name == "protpal" || player.Name == "bear"
-    rotation := applyPreset(base, player, isTankSim || (bestGear && tankProfile))
+    rotation := applyPreset(base, player, umbrinoth && tankProfile)
     for _, item := range player.GetEquipment().GetItems() {
         if item.GetId() != 0 && core.GetItemByID(item.GetId()) == nil { os.Exit(6) }
     }
-    if isTankSim || bestGear {
-        if (isTankSim && !tankProfile) || (tankProfile && len(base.Raid.Tanks)!=1) ||
+    if umbrinoth {
+        if (tankProfile && len(base.Raid.Tanks)!=1) ||
             (!tankProfile && len(base.Raid.Tanks)!=0) || len(player.GetEquipment().GetItems()) != 17 ||
             len(req.GetBulkSettings().GetItems()) > 40 { os.Exit(2) }
         if !usableWeapons(player, player.Equipment) {
             json.NewEncoder(os.Stdout).Encode(map[string]string{"error":"requires-two-daggers"})
             return
         }
-        runUmbrinoth(base, player, req.BulkSettings, rotation, bestGear)
+        runUmbrinoth(base, player, req.BulkSettings, rotation, !tankProfile)
         return
     }
     const boardIterations = 3000

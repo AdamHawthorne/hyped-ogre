@@ -59,7 +59,8 @@ def render(result):
                 f"-# {result['iterations']:,} fights · {result['duration']} ± {result['variation']}s · "
                 f"APL · {result['rotation']} · Private result")
     return (
-        f"### Umbrinoth · {result['death']:.1%} simulated death rate\n"
+        f"### Umbrinoth · {1-result['death']:.1%} survival · Equipped\n"
+        f"-# {result['death']:.1%} simulated death rate\n"
         f"-# • Damage taken · **{result['dtps']:,.1f}/s**\n"
         f"-# • Threat · **{result['tps']:,.1f}/s**\n"
         f"-# • Damage dealt · **{result['dps']:,.1f} DPS**\n"
@@ -107,7 +108,7 @@ def comparison(result, equipped):
     if not search:
         return render(result), ""
     if not search["finalists"]:
-        reason = ("No alternative set finished the simulation." if search["failed"] else
+        reason = ("No alternative set finished the simulation." if search["failed"] or search.get("limited") else
                   "No compatible changes found. Check for duplicates or incompatible items.")
         return render(result) + "\n" + reason, ""
 
@@ -116,7 +117,8 @@ def comparison(result, equipped):
     by_dps = result.get("byDPS", False)
     def rank_key(row):
         return -row["dps"] if by_dps else (row["death"], row["dtps"], -row["tps"])
-    ranked = sorted([baseline, *search["finalists"]], key=rank_key)
+    alternatives = sorted(search["finalists"], key=rank_key)[:5]
+    ranked = sorted([baseline, *alternatives], key=rank_key)
     winner = ranked[0]
     best = "Equipped ranks first" if winner is baseline else "Best tested set"
     coverage = (f"{search['screened']}/{search['bagCount']} bag items tested · "
@@ -134,6 +136,7 @@ def comparison(result, equipped):
         rules = "Fewest deaths, then lower damage taken per second, then higher threat."
         lines = [f"### Umbrinoth · {best} · {1-winner['death']:.1%} survival",
                  f"-# Equipped · {1-result['death']:.1%} survival · {round(fights*result['death'])}/{fights} deaths"]
+        lines.append(f"-# {result['dtps']:,.1f} DTPS · {result['tps']:,.1f} TPS · {result['dps']:,.1f} DPS")
     lines.extend([f"-# {conditions}", f"-# {coverage}"])
     report = [heading, conditions, coverage, rules, f"APL · {result['rotation']}",
               f"Initial screening used {search['screenIterations']} fights per set.",
@@ -158,11 +161,15 @@ def comparison(result, equipped):
     else:
         note = "Small gaps may be simulation noise. Your raid’s healing and soaks will vary."
     report.append(note)
-    for rank, row in enumerate(ranked, 1):
+    # Equipped is always a reference, never one of the five bagged options.
+    lines.append(f"### Bagged sets · {len(alternatives)} compared")
+    _, worn = _gear(equipped, equipped, search["names"])
+    report.extend(["", *(line[3:] for line in lines[1:2 if by_dps else 3]), *worn])
+    for rank, row in enumerate(alternatives, 1):
         changes, full = _gear(row["items"], equipped, search["names"])
         if by_dps:
             delta = row["dps"] - result["dps"]
-            tag = "Equipped" if row is baseline else f"{delta:+,.1f} DPS"
+            tag = f"{delta:+,.1f} DPS"
             title = f"{rank}. {row['dps']:,.1f} DPS · {tag}"
             metrics = ""
             if result.get("hps"):
@@ -172,7 +179,7 @@ def comparison(result, equipped):
         else:
             deaths = round(fights*row["death"])
             delta = (result["death"] - row["death"]) * 100
-            tag = "Equipped" if row is baseline else f"{delta:+.1f} pp"
+            tag = f"{delta:+.1f} pp"
             title = f"{rank}. {1-row['death']:.1%} survival · {deaths} deaths · {tag}"
             metrics = f"{row['dtps']:,.1f} DTPS · {row['tps']:,.1f} TPS · {row['dps']:,.1f} DPS"
         lines.append(f"**{title}**")
@@ -180,7 +187,7 @@ def comparison(result, equipped):
             lines.append(f"-# {metrics}")
         if changes:
             filename = "umbrinoth-dps.txt" if by_dps else "umbrinoth-gear.txt"
-            lines.append("-# " + (changes if len(changes) <= 450 else f"See changes in {filename}"))
+            lines.append("-# " + (changes if len(changes.encode("utf-16-le")) <= 720 else f"See changes in {filename}"))
         report.extend(["", title, metrics, changes or "Equipped gear", *full])
     lines.extend([f"-# {note}", f"-# APL · {result['rotation']} · Private comparison"])
     return "\n".join(lines), "\n".join(report)

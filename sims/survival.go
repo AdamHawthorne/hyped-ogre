@@ -109,9 +109,14 @@ func searchGear(base *p.RaidSimRequest, player *p.Player, items []*p.ItemSpec,
     // Six distinct slots give 57 multi-slot subsets. Paired slots can
     // produce more placements, so keep a separate ceiling on candidates.
     const maxCombos = 57
+    const maxFinalists = 5
     batch := time.Since(start) // measured cost of 500 equipped fights
     combos, shortlist, recheck := maxCombos, 8, int32(150)
     budget := 3600
+    // Leave room for two additional confirmations on slower shared CPUs.
+    if batch > 2200*time.Millisecond {
+        budget, recheck = 2400, 100
+    }
     if batch > 3*time.Second {
         combos, shortlist, recheck, budget = 32, 7, 100, 1800
         search.Limited = true
@@ -129,7 +134,8 @@ func searchGear(base *p.RaidSimRequest, player *p.Player, items []*p.ItemSpec,
         orderSets(scored,byDPS)
         return scored
     }
-    screenUntil := min(29*time.Second, 53*time.Second-5*batch)
+    reserve := maxFinalists*batch
+    screenUntil := min(27*time.Second, max(2*batch, 53*time.Second-reserve-2*batch))
     ranked := evaluate(candidates,search.ScreenIterations,73001,screenUntil)
     search.Singles = len(ranked)
     tested := map[*p.ItemSpec]bool{}
@@ -155,11 +161,13 @@ func searchGear(base *p.RaidSimRequest, player *p.Player, items []*p.ItemSpec,
         ranked = append(ranked,extra...)
         orderSets(ranked,byDPS)
     }
-    if len(ranked)>3 {
-        confirmed := evaluate(ranked[:min(shortlist,len(ranked))],recheck,91001,53*time.Second-3*batch)
-        if len(confirmed)>0 { ranked = confirmed }
+    if len(ranked)>maxFinalists {
+        pool := ranked[:min(shortlist,len(ranked))]
+        confirmed := evaluate(pool,recheck,91001,53*time.Second-reserve)
+        // A partially checked shortlist must not displace untested contenders.
+        if len(confirmed)==len(pool) { ranked = confirmed }
     }
-    search.Finalists = evaluate(ranked[:min(3,len(ranked))],500,42,56*time.Second-batch)
+    search.Finalists = evaluate(ranked[:min(maxFinalists,len(ranked))],500,42,56*time.Second-batch)
     // Never compare different fight counts. Only commit a second independent
     // batch if every finalist and equipped completed it successfully.
     if len(search.Finalists)>0 {

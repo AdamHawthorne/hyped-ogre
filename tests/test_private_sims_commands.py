@@ -92,8 +92,9 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertNotIn("No scores", str(card))
         self.assertNotIn("Private test", str(card))
         controls = [c for c in cog.panel.walk_children() if c.is_dispatchable()]
-        self.assertEqual(controls, [cog.panel.launch, cog.panel.tank, cog.panel.best])
+        self.assertEqual(controls, [cog.panel.launch, cog.panel.umbrinoth])
         self.assertEqual(cog.panel.launch.label, "Sim")
+        self.assertEqual(cog.panel.umbrinoth.label, "Umbrinoth Sim")
         self.assertTrue(all(c.style == discord.ButtonStyle.secondary for c in controls))
         for bag_data in (None, bags):
             request_ix = self.interaction()
@@ -262,13 +263,13 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             run.assert_awaited_once()
 
     async def test_umbrinoth_empty_bags_are_an_equipped_only_private_tank_sim(self):
-        from cogs.private_sims import LIVE_CHANNEL, PasteTank
+        from cogs.private_sims import LIVE_CHANNEL, PasteUmbrinoth
         from sims.smoke import profile
         cog = self.bot.get_cog("PrivateSims")
         ix = self.interaction(channel=LIVE_CHANNEL, owner=987)
-        await cog.panel.tank.callback(ix)
+        await cog.panel.umbrinoth.callback(ix)
         modal = ix.response.send_modal.await_args.args[0]
-        self.assertIsInstance(modal, PasteTank)
+        self.assertIsInstance(modal, PasteUmbrinoth)
         self.assertEqual(len(modal.children), 2)
         self.assertFalse(modal.bags.required)
         data = dict(encounter="Umbrinoth", death=.52, tps=2336, dps=750.3,
@@ -279,7 +280,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await modal.on_submit(ix)
             ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             run.assert_awaited_once()
-            self.assertTrue(run.await_args.kwargs["tank"])
+            self.assertTrue(run.await_args.kwargs["umbrinoth"])
             payload = run.await_args.args[0]
             self.assertNotIn("bulkSettings", payload)
             player = payload["baseRequest"]["raid"]["parties"][0]["players"][0]
@@ -291,16 +292,16 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             store.assert_not_called()
             refresh.assert_not_called()
 
-    async def test_umbrinoth_rejects_damage_and_unauthorised_submissions(self):
+    async def test_umbrinoth_rejects_healer_and_unauthorised_submissions(self):
         from sims.smoke import profile
         cog = self.bot.get_cog("PrivateSims")
         with patch("cogs.sim_local.run", new_callable=AsyncMock) as run:
             denied = self.interaction(owner=505)
-            await cog.submit(denied, json.dumps(profile), None, tank=True)
+            await cog.submit(denied, json.dumps(profile), None, boss=True)
             denied.response.defer.assert_not_called()
             ix = self.interaction()
-            await cog.submit(ix, json.dumps(dict(profile, spec="fury")), None, tank=True)
-            self.assertIn("Protection Warrior", ix.edit_original_response.await_args.kwargs["content"])
+            await cog.submit(ix, json.dumps(dict(profile, spec="holy", **{"class":"priest"})), None, boss=True)
+            self.assertIn("DPS or tank", ix.edit_original_response.await_args.kwargs["content"])
             run.assert_not_awaited()
 
     async def test_rotation_menu_after_import_is_private_and_single_use(self):
@@ -309,7 +310,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         cog = self.bot.get_cog("PrivateSims")
         for best in (False, True):
             ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
-            await (cog.panel.best if best else cog.panel.launch).callback(ix)
+            await (cog.panel.umbrinoth if best else cog.panel.launch).callback(ix)
             modal = ix.response.send_modal.await_args.args[0]
             self.assertEqual(len(modal.children),2)
             modal.equipped._value = json.dumps(dict(profile, spec="Survival", **{"class":"hunter"},
@@ -336,7 +337,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
                 self.assertIsNone(menu.payload)
                 await menu.pick(pick)
                 run.assert_awaited_once()
-                self.assertEqual(run.await_args.kwargs["best"],best)
+                self.assertEqual(run.await_args.kwargs["umbrinoth"],best)
                 self.assertEqual(run.await_args.args[0]["bulkSettings"],bags)
                 base = run.await_args.args[0]["baseRequest"]
                 self.assertEqual(base["raid"]["parties"][0]["players"][0]["name"], "sv")
@@ -367,7 +368,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         from sims.smoke import profile, bags
         cog = self.bot.get_cog("PrivateSims")
         ix = self.interaction(channel=LIVE_CHANNEL, owner=808)
-        await cog.panel.tank.callback(ix)
+        await cog.panel.umbrinoth.callback(ix)
         modal = ix.response.send_modal.await_args.args[0]
         modal.equipped._value = json.dumps(profile)
         modal.bags._value = json.dumps(bags)
@@ -383,7 +384,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await modal.on_submit(ix)
             ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             self.assertEqual(run.await_args.args[0]["bulkSettings"], bags)
-            self.assertTrue(run.await_args.kwargs["tank"])
+            self.assertTrue(run.await_args.kwargs["umbrinoth"])
             response = ix.edit_original_response.await_args.kwargs
             view = str(response["view"].to_components())
             self.assertIn("attachment://umbrinoth-gear.txt", view)
@@ -400,21 +401,22 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             refresh.assert_not_called()
 
     async def test_best_gear_uses_private_encounter_and_spec_role(self):
-        from cogs.private_sims import LIVE_CHANNEL, PasteBest
+        from cogs.private_sims import LIVE_CHANNEL, PasteUmbrinoth
         from sims.smoke import profile, bags
         cog = self.bot.get_cog("PrivateSims")
-        for spec, tank in (("protection", True), ("fury", False)):
+        for klass, spec, tank in (("warrior","protection",True),("paladin","prot",True),
+                                  ("druid","bear",True),("warrior","fury",False),("druid","feral",False)):
             ix = self.interaction(channel=LIVE_CHANNEL, owner=808)
-            await cog.panel.best.callback(ix)
+            await cog.panel.umbrinoth.callback(ix)
             modal = ix.response.send_modal.await_args.args[0]
-            self.assertIsInstance(modal, PasteBest)
+            self.assertIsInstance(modal, PasteUmbrinoth)
             self.assertEqual(len(modal.children), 2)
             self.assertIn("private", modal.equipped.label)
-            modal.equipped._value = json.dumps(dict(profile, spec=spec))
+            modal.equipped._value = json.dumps(dict(profile, spec=spec, **{"class":klass}))
             modal.bags._value = json.dumps(bags)
             items = list(profile["gear"]["items"])
             items[0] = bags["items"][3]
-            data = dict(encounter="Umbrinoth", byDPS=True, iterations=1000, duration=493, variation=22,
+            data = dict(encounter="Umbrinoth", byDPS=not tank, iterations=1000, duration=493, variation=22,
                         hps=828 if tank else 0, rotation=spec, death=.1, dtps=650, tps=2100, dps=600,
                         search=dict(screened=1, bagCount=16, singles=1, combinations=0, failed=0,
                                     keepShield=tank, screenIterations=48, names={"278315":"Test Helm"},
@@ -423,16 +425,21 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
                     patch("cogs.sim_board.store") as store, patch.object(cog,"refresh") as refresh:
                 await modal.on_submit(ix)
                 ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-                self.assertTrue(run.await_args.kwargs["best"])
+                self.assertTrue(run.await_args.kwargs["umbrinoth"])
                 payload = run.await_args.args[0]
                 self.assertEqual(payload["bulkSettings"], bags)
                 self.assertEqual(bool(payload["baseRequest"]["raid"]["tanks"]), tank)
                 response = ix.edit_original_response.await_args.kwargs
                 view = str(response["view"].to_components())
-                self.assertIn("1. 850.0 DPS · +250.0 DPS", view)
+                if tank:
+                    self.assertIn("Equipped ranks first · 90.0% survival",view)
+                    self.assertIn("1. 40.0% survival",view)
+                    self.assertIn("750.0 DTPS",view)
+                else:
+                    self.assertIn("1. 850.0 DPS · +250.0 DPS", view)
                 self.assertIn("Head → Test Helm", view)
                 self.assertEqual("survival" in view, tank)
-                self.assertEqual(response["attachments"][0].filename, "umbrinoth-dps.txt")
+                self.assertEqual(response["attachments"][0].filename, "umbrinoth-gear.txt" if tank else "umbrinoth-dps.txt")
                 store.assert_not_called()
                 refresh.assert_not_called()
 
