@@ -1,4 +1,4 @@
-"""WoWSims Forever v1.0.164 tank presets, independent of the Patchwerk leaderboard."""
+"""WoWSims Forever v1.0.164 encounter comparisons, independent of the Patchwerk leaderboard."""
 from cogs import sim_local
 
 
@@ -54,6 +54,10 @@ def request(profile, bags=None):
 def render(result):
     if result["encounter"] != "Umbrinoth":
         raise ValueError("Wrong encounter")
+    if result.get("byDPS"):
+        return (f"### Umbrinoth · {result['dps']:,.1f} DPS · Equipped\n"
+                f"-# {result['iterations']:,} fights · {result['duration']} ± {result['variation']}s · "
+                f"APL · {result['rotation']} · Private result")
     return (
         f"### Umbrinoth · {result['death']:.1%} simulated death rate\n"
         f"-# • Damage taken · **{result['dtps']:,.1f}/s**\n"
@@ -75,7 +79,7 @@ def _gear(items, equipped, names):
     """Align retained rings and trinkets before describing replacements."""
     items = list(items)
     if len(items) != len(sim_local.SLOTS) or len(equipped) != len(items):
-        raise ValueError("Incomplete tank set")
+        raise ValueError("Incomplete gear set")
     for first in (10, 12):
         pair = items[first:first+2]
         old = [_fingerprint(x) for x in equipped[first:first+2]]
@@ -109,23 +113,36 @@ def comparison(result, equipped):
 
     fights = result["iterations"]
     baseline = dict(result, items=equipped)
-    ranked = sorted([baseline, *search["finalists"]],
-                    key=lambda row: (row["death"], row["dtps"], -row["tps"]))
+    by_dps = result.get("byDPS", False)
+    def rank_key(row):
+        return -row["dps"] if by_dps else (row["death"], row["dtps"], -row["tps"])
+    ranked = sorted([baseline, *search["finalists"]], key=rank_key)
     winner = ranked[0]
     best = "Equipped ranks first" if winner is baseline else "Best tested set"
     coverage = (f"{search['screened']}/{search['bagCount']} bag items tested · "
                 f"{search['singles']} single swaps + {search['combinations']} combinations")
-    conditions = (f"{fights:,} fights per final set · {result['duration']} ± {result['variation']}s · "
-                  f"{result['hps']:,.0f} reference HPS")
-    rules = "Fewest deaths, then lower damage taken per second, then higher threat."
-    lines = [f"### Umbrinoth · {best} · {1-winner['death']:.1%} survival",
-             f"-# Equipped · {1-result['death']:.1%} survival · {round(fights*result['death'])}/{fights} deaths",
-             f"-# {conditions}", f"-# {coverage}"]
-    report = ["Umbrinoth · Progression tank gear", conditions, coverage, rules,
-              f"APL · {result['rotation']}",
+    conditions = f"{fights:,} fights per final set · {result['duration']} ± {result['variation']}s"
+    if result.get("hps"):
+        conditions += f" · {result['hps']:,.0f} reference HPS"
+    if by_dps:
+        heading = "Umbrinoth · Best Gear by DPS"
+        rules = "Highest average DPS across the encounter, including adds."
+        lines = [f"### Umbrinoth · {best} · {winner['dps']:,.1f} DPS",
+                 f"-# Equipped · {result['dps']:,.1f} DPS · Ranked by damage including adds"]
+    else:
+        heading = "Umbrinoth · Progression tank gear"
+        rules = "Fewest deaths, then lower damage taken per second, then higher threat."
+        lines = [f"### Umbrinoth · {best} · {1-winner['death']:.1%} survival",
+                 f"-# Equipped · {1-result['death']:.1%} survival · {round(fights*result['death'])}/{fights} deaths"]
+    lines.extend([f"-# {conditions}", f"-# {coverage}"])
+    report = [heading, conditions, coverage, rules, f"APL · {result['rotation']}",
               f"Initial screening used {search['screenIterations']} fights per set.",
-              "The search samples combinations. Only the final sets below have confirmed scores.",
-              "Survival changes are percentage points compared with equipped gear."]
+              "The search samples combinations. Only the final sets below have confirmed scores."]
+    if not by_dps:
+        report.append("Survival changes are percentage points compared with equipped gear.")
+    if search.get("limited"):
+        lines.append("-# Ogre reduced the search to stay within the time limit.")
+        report.append(lines[-1][3:])
     if search["keepShield"]:
         report.append("Shield retained throughout the search.")
     if search["failed"]:
@@ -134,21 +151,36 @@ def comparison(result, equipped):
     # These are observed results under one healing model. Do not present
     # small differences as certainty, even when a tie-breaker picked a winner.
     gap = round(fights*ranked[1]["death"]) - round(fights*winner["death"])
-    if gap == 0:
+    if by_dps:
+        note = "Small DPS differences may be simulation noise."
+    elif gap == 0:
         note = "Top two tied on deaths. Lower damage taken wins, then higher threat."
     else:
         note = "Small gaps may be simulation noise. Your raid’s healing and soaks will vary."
     report.append(note)
     for rank, row in enumerate(ranked, 1):
         changes, full = _gear(row["items"], equipped, search["names"])
-        deaths = round(fights*row["death"])
-        delta = (result["death"] - row["death"]) * 100
-        tag = "Equipped" if row is baseline else f"{delta:+.1f} pp"
-        title = f"{rank}. {1-row['death']:.1%} survival · {deaths} deaths · {tag}"
-        metrics = f"{row['dtps']:,.1f} DTPS · {row['tps']:,.1f} TPS · {row['dps']:,.1f} DPS"
-        lines.extend([f"**{title}**", f"-# {metrics}"])
+        if by_dps:
+            delta = row["dps"] - result["dps"]
+            tag = "Equipped" if row is baseline else f"{delta:+,.1f} DPS"
+            title = f"{rank}. {row['dps']:,.1f} DPS · {tag}"
+            metrics = ""
+            if result.get("hps"):
+                metrics = f"{1-row['death']:.1%} survival · {row['dtps']:,.1f} DTPS · {row['tps']:,.1f} TPS"
+            if row.get("rotation") and row["rotation"] != result["rotation"]:
+                metrics = f"APL · {row['rotation']}"
+        else:
+            deaths = round(fights*row["death"])
+            delta = (result["death"] - row["death"]) * 100
+            tag = "Equipped" if row is baseline else f"{delta:+.1f} pp"
+            title = f"{rank}. {1-row['death']:.1%} survival · {deaths} deaths · {tag}"
+            metrics = f"{row['dtps']:,.1f} DTPS · {row['tps']:,.1f} TPS · {row['dps']:,.1f} DPS"
+        lines.append(f"**{title}**")
+        if metrics:
+            lines.append(f"-# {metrics}")
         if changes:
-            lines.append("-# " + (changes if len(changes) <= 450 else "See changes in umbrinoth-gear.txt"))
+            filename = "umbrinoth-dps.txt" if by_dps else "umbrinoth-gear.txt"
+            lines.append("-# " + (changes if len(changes) <= 450 else f"See changes in {filename}"))
         report.extend(["", title, metrics, changes or "Equipped gear", *full])
     lines.extend([f"-# {note}", f"-# APL · {result['rotation']} · Private comparison"])
     return "\n".join(lines), "\n".join(report)

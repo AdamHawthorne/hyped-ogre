@@ -198,7 +198,6 @@ func applyPreset(base *p.RaidSimRequest, player *p.Player, isTankSim bool) strin
 // Resolve the pinned UI's Barrow Deeps/Umbrinoth preset, not arbitrary imported
 // targets. The database supplies all waves, default strategies and tank healing.
 func configureUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
-    if player.Name != "protwar" && player.Name != "protpal" && player.Name != "bear" { os.Exit(2) }
     encounter := &p.Encounter{Duration: 493, DurationVariation: 22, ZoneId: 16871,
         ExecuteProportion_20: 0.2, ExecuteProportion_35: 0.35}
     for _, preset := range core.PresetEncounters {
@@ -206,11 +205,11 @@ func configureUmbrinoth(base *p.RaidSimRequest, player *p.Player) {
         for _, slot := range preset.Targets {
             encounter.Targets = append(encounter.Targets, core.GetPresetTargetWithPath(slot.Path).TunedConfig())
         }
-        player.HealingModel = preset.HealingModel
+        if preset.HealingModel == nil || preset.HealingModel.Hps != 828 { os.Exit(5) }
+        if len(base.Raid.Tanks) > 0 { player.HealingModel = preset.HealingModel }
         break
     }
-    if len(encounter.Targets) != 22 || encounter.Targets[0].Id != 259913 ||
-        player.HealingModel == nil || player.HealingModel.Hps != 828 { os.Exit(5) }
+    if len(encounter.Targets) != 22 || encounter.Targets[0].Id != 259913 { os.Exit(5) }
     base.Encounter = encounter
     base.SimOptions = &p.SimOptions{Iterations: 500, RandomSeed: 42}
 }

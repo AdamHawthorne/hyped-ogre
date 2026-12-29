@@ -186,10 +186,14 @@ def verify_umbrinoth():
         sample_bags = bags if key == "protwar" else {"items":[{"id":18466},{"id":13209}]}
         result = asyncio.run(run(umbrinoth.request(fixture, sample_bags), tank=True))
         assert "error" not in result, result
-        assert all(result[k] == row[k] for k in ("death","dtps","tps","dps","iterations")), result
+        assert result["iterations"] in (500,1000)
+        if result["iterations"] == 500:
+            assert all(result[k] == row[k] for k in ("death","dtps","tps","dps")), result
+            assert result["search"]["limited"]
+        assert result["byDPS"] is False
         search = result["search"]
         finalists = search["finalists"]
-        print("SURVIVAL_OK", key, result["resources"], search["screened"], search["singles"],
+        print("SURVIVAL_OK", key, result["resources"], result["iterations"], search["screened"], search["singles"],
               search["combinations"], search["screenIterations"], search["failed"],
               [(x["death"],round(x["dtps"],2)) for x in finalists],flush=True)
         message, report = umbrinoth.comparison(result, fixture["gear"]["items"])
@@ -199,12 +203,12 @@ def verify_umbrinoth():
             print("BEST_GEAR", message.replace("\n"," / "),flush=True)
         assert 0 < len(finalists) <= 3 and search["failed"] == 0
         assert search["singles"] >= search["screened"] > 0
-        assert search["combinations"] <= 26
+        assert search["combinations"] <= 57
         assert result["resources"]["peak"] < 112 and result["resources"]["ms"] < 60000
         scores = [(x["death"],x["dtps"],-x["tps"]) for x in finalists]
         assert scores == sorted(scores)
         if key == "protwar":
-            assert search["keepShield"] and search["combinations"] > 0 and len(finalists) == 3
+            assert search["keepShield"] and search["combinations"] > 26 and len(finalists) == 3
             assert all(x["items"][15]["id"] in (19321,278992) for x in finalists)
         available = {(item.get("id"),item.get("enchant",0)) for item in
                      fixture["gear"]["items"] + sample_bags["items"]}
@@ -218,3 +222,38 @@ def verify_umbrinoth():
 
 if __name__ == "__main__" and "--live" not in sys.argv:
     verify_umbrinoth()
+
+
+def verify_best_gear():
+    from cogs import umbrinoth
+    with open("/presets.json") as source:
+        presets = json.load(source)
+    for key in ("protwar", "sv_weave", "fire"):
+        fixture = profile.copy()
+        if key != "protwar":
+            sample = presets[key]
+            klass, spec = ("hunter", "survival") if key == "sv_weave" else ("mage", "fire")
+            fixture.update(spec=spec, race="Troll", gear=sample["equipment"], talents=sample["talentsString"])
+            fixture["class"] = klass
+            fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+        sample_bags = {"items":[{"id":18466},{"id":13209}]}
+        payload = (umbrinoth.request if key == "protwar" else request)(fixture, sample_bags)
+        result = asyncio.run(run(payload, best=True))
+        assert "error" not in result, result
+        assert result["byDPS"] and result["iterations"] in (500, 1000)
+        assert (result["targets"],result["duration"],result["variation"]) == (22,493,22)
+        assert result["hps"] == (828 if key == "protwar" else 0)
+        search = result["search"]
+        scores = [row["dps"] for row in search["finalists"]]
+        assert scores and scores == sorted(scores,reverse=True) and min(scores)>0
+        assert result["dps"]>0 and search["failed"] == 0
+        assert result["resources"]["peak"] < 112 and result["resources"]["ms"] < 60000
+        message, report = umbrinoth.comparison(result, fixture["gear"]["items"])
+        assert "DPS" in message and "Unknown item" not in report and "Patchwerk" not in report
+        assert ("survival" in message) == (key == "protwar")
+        print("UMBRINOTH_DPS_OK",key,result["rotation"],result["resources"],result["iterations"],
+              result["dps"],scores,flush=True)
+
+
+if __name__ == "__main__" and "--live" not in sys.argv:
+    verify_best_gear()

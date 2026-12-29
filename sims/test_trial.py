@@ -197,3 +197,21 @@ class UmbrinothGear(unittest.TestCase):
         gear[12:14] = [{"id":18466}, gear[12]]
         changes, _ = _gear(gear, self.worn, {"18466":"New Trinket"})
         self.assertEqual(changes, "Trinket 2 → New Trinket")
+
+    def test_damage_ranking_and_time_limited_comparison(self):
+        from cogs.umbrinoth import comparison
+        self.result.update(byDPS=True, hps=0)
+        self.result["search"]["limited"] = True
+        self.candidate("Fragile", .62, dps=980)
+        self.candidate("Robust", .34, dps=730)
+        msg, report = comparison(self.result, self.worn)
+        self.assertIn("1. 980.0 DPS · +229.7 DPS", msg)
+        self.assertIn("2. 750.3 DPS · Equipped", msg)
+        self.assertIn("500 fights per final set", msg)
+        self.assertIn("time limit", report)
+        self.assertNotIn("survival", msg)
+        self.assertNotIn("HPS", msg)
+        self.result.pop("search")
+        msg, report = comparison(self.result, self.worn)
+        self.assertIn("750.3 DPS · Equipped", msg)
+        self.assertFalse(report)

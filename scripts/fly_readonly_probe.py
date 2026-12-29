@@ -257,7 +257,8 @@ def status():
     nodes = list(walk(message.get("components", [])))
     controls = [(n.get("custom_id"), n.get("label"), n.get("style")) for n in nodes if n.get("custom_id")]
     if (message.get("author", {}).get("id") != str(app)
-            or controls != [("hyped:patchwerk:run", "Sim", 3), ("hyped:umbrinoth:run", "Umbrinoth · Tank", 2)]
+            or controls != [("hyped:patchwerk:run", "Sim", 3), ("hyped:umbrinoth:run", "Umbrinoth · Tank", 2),
+                            ("hyped:umbrinoth:best", "Umbrinoth · Best Gear", 1)]
             or not any(n.get("content", "").startswith("## Gear Sim using WoWSims") for n in nodes)
             or not any(n.get("accessory", {}).get("media", {}).get("url") ==
                        "https://i.vgy.me/oZlERl.png" for n in nodes)):
