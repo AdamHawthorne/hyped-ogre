@@ -22,6 +22,7 @@ TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
 TANK_ID = "hyped:umbrinoth:run"
+BEST_ID = "hyped:umbrinoth:best"
 SUMMARY = (f"## {TITLE}\n"
            "-# Sim your gear and optional bag items using /wse export")
 MARKER = "Hyped Ogre · Patchwerk"
@@ -133,16 +134,35 @@ class TankButton(discord.ui.Button):
         await interaction.response.send_modal(PasteTank(self.cog))
 
 
+class PasteBest(PasteSim, title="Umbrinoth · Best Gear by DPS"):
+    equipped = discord.ui.TextInput(label="Equipped /wse export · private DPS",
+        style=discord.TextStyle.paragraph, placeholder="Full DPS or tank character JSON", max_length=4000)
+
+    async def on_submit(self, interaction):
+        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None,
+                              best=True, choice=self.rotation.value)
+
+
+class BestButton(discord.ui.Button):
+    def __init__(self, cog):
+        super().__init__(label="Umbrinoth · Best Gear", style=discord.ButtonStyle.primary, custom_id=BEST_ID)
+        self.cog = cog
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(PasteBest(self.cog))
+
+
 class Panel(discord.ui.LayoutView):
     def __init__(self, cog, body=""):
         super().__init__(timeout=None)
         self.launch = SimButton(cog)
         self.tank = TankButton(cog)
+        self.best = BestButton(cog)
         parts = [header(SUMMARY)]
         if body:
             parts.append(discord.ui.TextDisplay(body))
         self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
-        self.add_item(discord.ui.ActionRow(self.launch, self.tank))
+        self.add_item(discord.ui.ActionRow(self.launch, self.tank, self.best))
 
     async def interaction_check(self, interaction):
         if sim_access(interaction):
@@ -275,7 +295,7 @@ class PrivateSims(commands.Cog):
                   bags: discord.Attachment | None = None):
         await self.submit(interaction, equipped, bags)
 
-    async def submit(self, interaction, equipped, bags, *, tank=False, choice=""):
+    async def submit(self, interaction, equipped, bags, *, tank=False, best=False, choice=""):
         if not sim_access(interaction):
             await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
             return
@@ -295,8 +315,12 @@ class PrivateSims(commands.Cog):
                 profile = await decode(equipped)
                 bag_data = await decode(bags) if bags else None
                 name = sim_board.character_name(profile)
-                klass, spec, _ = sim_local.identity(profile)
-                payload = umbrinoth.request(profile, bag_data) if tank else sim_local.request(profile, bag_data, choice=choice)
+                klass, spec, key = sim_local.identity(profile)
+                if tank or (best and key in sim_local.TANKS):
+                    sim_local.build_key(key, profile["talents"], choice)
+                    payload = umbrinoth.request(profile, bag_data)
+                else:
+                    payload = sim_local.request(profile, bag_data, choice=choice)
             except sim_local.RotationError as exc:
                 await edit(content=str(exc))
                 return
@@ -310,21 +334,20 @@ class PrivateSims(commands.Cog):
                 return
             try:
                 async with self.busy:
-                    result = (await sim_local.run(payload, tank=True) if tank
-                              else await sim_local.run(payload))
+                    result = await sim_local.run(payload, tank=tank, best=best)
                 if result.get("error") == "requires-two-daggers":
                     await edit(content="Mutilate requires a dagger in each hand. Equip both and paste a new /wse export.")
                     return
                 if "error" in result:
-                    if tank:
+                    if tank or best:
                         await edit(content="Umbrinoth could not finish within Ogre’s resource limits. Try again later.")
                         return
                     await edit(content="Ogre couldn’t finish that sim. Try again with equipped gear only."
                                if live_access(interaction) else result["error"])
                     return
-                if tank:
+                if tank or best:
                     content, report = umbrinoth.comparison(result, profile["gear"]["items"])
-                    filename = "umbrinoth-gear.txt"
+                    filename = "umbrinoth-dps.txt" if best else "umbrinoth-gear.txt"
                     card = result_view(klass, name, spec, content, bool(report), filename=filename)
                     files = [discord.File(io.BytesIO(report.encode()), filename=filename)] if report else []
                     await edit(content=None, view=card, attachments=files, allowed_mentions=NONE)
