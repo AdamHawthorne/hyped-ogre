@@ -294,7 +294,8 @@ def status():
     nodes = list(walk(message.get("components", [])))
     controls = [(n.get("custom_id"), n.get("label"), n.get("style")) for n in nodes if n.get("custom_id")]
     if (message.get("author", {}).get("id") != str(app)
-            or controls != [("hyped:patchwerk:run", "Sim", 2), ("hyped:umbrinoth:run", "Umbrinoth Sim", 2)]
+            or controls != [("hyped:patchwerk:run", "Sim", 2), ("hyped:umbrinoth:run", "Umbrinoth Sim", 2),
+                            ("hyped:patchwerk:remove", "Remove Sim", 4)]
             or not any(n.get("content", "").startswith("## Gear Sim using WoWSims") for n in nodes)
             or not any(n.get("accessory", {}).get("media", {}).get("url") ==
                        "https://i.vgy.me/oZlERl.png" for n in nodes)):
@@ -361,30 +362,18 @@ def verify_sim_registry(record, token):
     print("Discord guild /simcheck and /sim registry:", status)
 
 
-def verify_raider_seed(record, token):
-    # The bot owns the background job. This bounded read-only check only
-    # observes aggregate counts and never starts, restarts or changes a sim.
+def verify_sim_usage(record, token):
     path = f"/v1/apps/{APP}/machines/{record['machine']}/exec"
     code = ("import sys;sys.path.insert(0,'/app');"
-            "from cogs.sim_probe import seed_progress;seed_progress()")
-    for attempt in range(7):
-        if attempt:
-            time.sleep(40)
-        response = api("POST", path, token,
-                       body={"command": ["python", "-c", code], "timeout": 8}, timeout=14)
-        status, _, stats = response.get("stdout", "").strip().partition("\n")
-        match = re.fullmatch(r"(pending|complete) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5})",
-                             status)
-        if response.get("exit_code") != 0 or not match:
-            print("Raider import status unavailable")
-            return
-        print("Raider import (state, mains, no export, skipped, scored, failed):", *match.groups(), flush=True)
-        if re.fullmatch(r"usage(?: [0-9]{1,9}){13}", stats):
-            print("Gear Sim usage (prior board, current board, quick, top, skipped healer roles, "
-                  "skipped healing specs, batch peak MiB, min free MiB, total ms, available MiB, "
-                  "load x100, CPU percent, visible bullets):", *stats.split()[1:], flush=True)
-        if match[1] == "complete":
-            return
+            "from cogs.sim_probe import board_usage;board_usage()")
+    response = api("POST", path, token,
+                   body={"command": ["python", "-c", code], "timeout": 8}, timeout=14)
+    stats = response.get("stdout", "").strip()
+    if response.get("exit_code") == 0 and re.fullmatch(r"usage(?: [0-9]{1,9}){8}", stats):
+        print("Gear Sim usage (archived, member scores, quick, top, available MiB, "
+              "load x100, CPU percent, visible scores):", *stats.split()[1:], flush=True)
+    else:
+        print("Gear Sim usage unavailable")
 
 
 def benchmark_trial(record, token):
@@ -427,9 +416,9 @@ def main():
         except ReleaseUncertain:
             print("Discord simulation registry unavailable")
         try:
-            verify_raider_seed(record, token)
+            verify_sim_usage(record, token)
         except ReleaseUncertain:
-            print("Raider import status unavailable")
+            print("Gear Sim usage unavailable")
         try:
             verify_sweeps(record, token)
         except (ReleaseUncertain, OSError, subprocess.SubprocessError, ValueError):

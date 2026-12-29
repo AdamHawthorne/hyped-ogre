@@ -10,7 +10,7 @@ from collections import defaultdict
 import discord
 from discord import app_commands
 from discord.ext import commands
-from cogs import sim_local, sim_board, sim_seed, umbrinoth
+from cogs import sim_local, sim_board, umbrinoth
 from cogs.emojis import markup
 from cogs.sim_review import Watcher
 
@@ -23,8 +23,12 @@ TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
 UMBRINOTH_ID = "hyped:umbrinoth:run"
+REMOVE_ID = "hyped:patchwerk:remove"
 SUMMARY = (f"## {TITLE}\n"
-           "-# Sim your gear and optional bag items using /wse export")
+           "-# Sim your gear and optional bag items using /wse export\n"
+           "-# • **Patchwerk** · 180s · 3,000 iterations · Fixed raid buffs, debuffs and consumables. "
+           "Your best equipped DPS goes on the board.\n"
+           "-# • **Umbrinoth** · 493 ± 22s · Private results ranked by survival for tanks and DPS for other specs.")
 MARKER = "Hyped Ogre · Patchwerk"
 NONE = discord.AllowedMentions.none()
 
@@ -61,7 +65,7 @@ def leaderboard(rows):
             line = f"-# • **{name}** · {spec} · **{dps:,.1f} DPS**"
             block = f"{title}\n{line}" if rank == 1 else line
             body = (pages[-1] + "\n" + block).strip()
-            if len(body.encode("utf-16-le")) > 7300:
+            if len((SUMMARY + body).encode("utf-16-le")) > 7800:
                 pages.append(f"{title}\n{line}")
             else:
                 pages[-1] = body
@@ -173,16 +177,123 @@ class UmbrinothButton(discord.ui.Button):
         await interaction.response.send_modal(PasteUmbrinoth(self.cog))
 
 
+class RemoveSimView(discord.ui.View):
+    """A private, short-lived choice of the submitter's own current scores."""
+    def __init__(self, cog, interaction, rows):
+        super().__init__(timeout=120)
+        self.cog = cog
+        self.channel_id = interaction.channel_id
+        self.member_id = interaction.user.id
+        self.rows = rows
+        self.page = 0
+        self.selected = rows[0] if len(rows) == 1 else None
+        if self.selected:
+            self.remove_item(self.menu)
+        else:
+            self.fill_menu()
+        if len(rows) <= 25:
+            self.remove_item(self.more)
+        self.confirm.disabled = not self.selected
+
+    def fill_menu(self):
+        start = self.page * 25
+        self.menu.options = [discord.SelectOption(
+            label=f"{name} · {klass}", description=f"{spec} · {dps:,.1f} DPS",
+            value=str(entry)) for entry, _, name, klass, spec, dps in self.rows[start:start+25]]
+
+    def prompt(self):
+        if not self.selected:
+            return "Choose one of your characters to remove from the Patchwerk leaderboard."
+        _, _, name, klass, spec, dps = self.selected
+        return (f"Remove **{name}** · {klass} · {spec} · **{dps:,.1f} DPS** from the leaderboard?"
+                "\nYou can run Sim again to put this character back.")
+
+    async def interaction_check(self, interaction):
+        if (sim_access(interaction) and interaction.channel_id == self.channel_id
+                and interaction.user.id == self.member_id and not self.is_finished()):
+            return True
+        await interaction.response.send_message("Open your own Remove Sim menu.", ephemeral=True)
+        return False
+
+    @discord.ui.select(placeholder="Select your character", row=0)
+    async def menu(self, interaction, select):
+        self.selected = next((r for r in self.rows if str(r[0]) == select.values[0]), None)
+        self.confirm.disabled = not self.selected
+        await interaction.response.edit_message(content=self.prompt(), view=self, allowed_mentions=NONE)
+
+    @discord.ui.button(label="More characters", style=discord.ButtonStyle.secondary, row=1)
+    async def more(self, interaction, button):
+        self.page = (self.page + 1) % ((len(self.rows)+24)//25)
+        self.selected = None
+        self.confirm.disabled = True
+        self.fill_menu()
+        await interaction.response.edit_message(content=self.prompt(), view=self)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=1)
+    async def cancel(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(content="Your score is unchanged.", view=None)
+
+    @discord.ui.button(label="Remove Sim", style=discord.ButtonStyle.danger, row=1)
+    async def confirm(self, interaction, button):
+        if not self.selected or not await self.interaction_check(interaction):
+            return
+        entry, revision, name, *_ = self.selected
+        self.stop()
+        await interaction.response.defer()
+        try:
+            removed = await asyncio.to_thread(sim_board.remove, self.channel_id,
+                                              interaction.user.id, entry, revision)
+        except sqlite3.Error:
+            LOG.exception("Could not remove Gear Sim score")
+            message = "Could not remove this score. Try again shortly."
+        else:
+            if removed:
+                message = f"Removed **{name}** from the Patchwerk leaderboard."
+                try:
+                    await self.cog.refresh(self.channel_id)
+                except (ValueError, sqlite3.Error, OSError, discord.HTTPException):
+                    LOG.exception("Could not refresh Gear Sim after removal")
+                    message += " The board will catch up on its next refresh."
+            else:
+                message = "That score changed or was already removed. Open Remove Sim again."
+        await interaction.edit_original_response(content=message, view=None, allowed_mentions=NONE)
+
+
+class RemoveSimButton(discord.ui.Button):
+    def __init__(self, cog):
+        super().__init__(label="Remove Sim", style=discord.ButtonStyle.danger, custom_id=REMOVE_ID)
+        self.cog = cog
+
+    async def callback(self, interaction):
+        if not sim_access(interaction):
+            await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            rows = await asyncio.to_thread(sim_board.submissions, interaction.channel_id, interaction.user.id)
+        except sqlite3.Error:
+            LOG.exception("Could not load Gear Sim submissions")
+            await interaction.edit_original_response(content="Could not load your scores. Try again shortly.")
+            return
+        if not rows:
+            await interaction.edit_original_response(content="You have no Patchwerk scores on this board.")
+            return
+        view = RemoveSimView(self.cog, interaction, rows)
+        await interaction.edit_original_response(content=view.prompt(), view=view, allowed_mentions=NONE)
+
+
 class Panel(discord.ui.LayoutView):
     def __init__(self, cog, body=""):
         super().__init__(timeout=None)
         self.launch = SimButton(cog)
         self.umbrinoth = UmbrinothButton(cog)
+        self.remove_sim = RemoveSimButton(cog)
         parts = [header(SUMMARY)]
         if body:
             parts.append(discord.ui.TextDisplay(body))
         self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
-        self.add_item(discord.ui.ActionRow(self.launch, self.umbrinoth))
+        self.add_item(discord.ui.ActionRow(self.launch, self.umbrinoth, self.remove_sim))
 
     async def interaction_check(self, interaction):
         if sim_access(interaction):
@@ -205,7 +316,6 @@ class PrivateSims(commands.Cog):
         self.manual = asyncio.Lock()
         self.board_lock = asyncio.Lock()
         self.panel = Panel(self)
-        self.seed_task = None
         self.reviews = Watcher(bot, GUILD_ID, CHANNEL, trial_access)
 
     async def cog_load(self):
@@ -215,15 +325,6 @@ class PrivateSims(commands.Cog):
     async def cog_unload(self):
         self.panel.stop()
         await self.reviews.close()
-        if self.seed_task is not None:
-            self.seed_task.cancel()
-            await asyncio.gather(self.seed_task, return_exceptions=True)
-
-    async def populate_raiders(self):
-        try:
-            await sim_seed.populate(LIVE_CHANNEL, self.busy, self.refresh)
-        except (discord.HTTPException, OSError, sqlite3.Error, ValueError):
-            LOG.exception("Could not finish the Raider Gear Sim import")
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -231,8 +332,6 @@ class PrivateSims(commands.Cog):
         for channel_id in (LIVE_CHANNEL, CHANNEL):
             try:
                 await self.refresh(channel_id)
-                if channel_id == LIVE_CHANNEL and (self.seed_task is None or self.seed_task.done()):
-                    self.seed_task = asyncio.create_task(self.populate_raiders())
             except (discord.HTTPException, OSError, sqlite3.Error, ValueError):
                 LOG.exception("Could not restore Gear Sim panel in %s", channel_id)
 
@@ -391,8 +490,11 @@ class PrivateSims(commands.Cog):
                 return
             try:
                 await asyncio.to_thread(sim_board.store, interaction.channel_id, score=score,
-                                        manual="top" if bag_data is not None else "quick")
+                                        manual="top" if bag_data is not None else "quick",
+                                        submitter=interaction.user.id)
                 await self.refresh(interaction.channel_id)
+            except sim_board.ClaimedCharacter:
+                content += "\nAnother member has posted this character. Your result stays private."
             except (ValueError, OSError, sqlite3.Error, discord.HTTPException):
                 LOG.exception("Could not update Gear Sim board")
                 content += "\nCould not refresh the board. Your private results are below."

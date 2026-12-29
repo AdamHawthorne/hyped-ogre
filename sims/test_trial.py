@@ -70,7 +70,7 @@ class PrivateTrial(unittest.TestCase):
         from cogs import sim_board
         with tempfile.TemporaryDirectory() as path, patch.dict("os.environ", DB_PATH=path+"/bot.db"):
             with patch.object(sim_board, "RULES", "Patchwerk · v1.0.161 · 1"):
-                sim_board.store(123, message=456, score=("Warrior","Big Snore","Protection",550))
+                sim_board.store(123, message=456, manual="quick", submitter=1234, score=("Warrior","Big Snore","Protection",550))
             self.assertEqual(sim_board.store(123), (456, []))
             self.assertIn("3,000", sim_local.render({"dps":540, "usage":"test"}, [])[0])
 

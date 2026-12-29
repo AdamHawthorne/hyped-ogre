@@ -8,7 +8,7 @@ import urllib.request
 
 
 def check_live_panel(guild, headers):
-    from cogs.private_sims import LIVE_CHANNEL, SUMMARY, RUN_ID, UMBRINOTH_ID, ART
+    from cogs.private_sims import LIVE_CHANNEL, SUMMARY, RUN_ID, UMBRINOTH_ID, REMOVE_ID, ART
 
     def read(path):
         url = "https://discord.com/api/v10/" + path
@@ -31,11 +31,9 @@ def check_live_panel(guild, headers):
         return "unexpected-layout"
     if (intro["components"][0]["content"] != SUMMARY
             or intro["accessory"]["media"]["url"] != ART
-            or len(buttons) != 2 or buttons[1].get("label") != "Umbrinoth Sim"
-            or any(b.get("style") != 2 for b in buttons) or buttons[1].get("custom_id") != UMBRINOTH_ID
-            or buttons[1].get("disabled") or buttons[0].get("custom_id") != RUN_ID
-            or buttons[0].get("label") != "Sim"
-            or buttons[0].get("disabled")):
+            or [(b.get("custom_id"), b.get("label"), b.get("style")) for b in buttons] != [
+                (RUN_ID, "Sim", 2), (UMBRINOTH_ID, "Umbrinoth Sim", 2), (REMOVE_ID, "Remove Sim", 4)]
+            or any(b.get("disabled") for b in buttons)):
         return "unexpected-layout"
     if any(not line.startswith(("-# • ", "### ")) for part in card["components"][1:]
            for line in part.get("content", "").splitlines() if line):
@@ -49,39 +47,26 @@ def cpu_ticks():
     return sum(values[:3]) + sum(values[5:7]), sum(values)
 
 
-def seed_progress():
+def board_usage():
     from cogs.private_sims import LIVE_CHANNEL
     from cogs import sim_board, sim_local
     with sqlite3.connect("file:/data/patchwerk.db?mode=ro", uri=True, timeout=1) as db:
-        row = db.execute("SELECT state FROM raider_seed WHERE channel=?", (LIVE_CHANNEL,)).fetchone()
         panel = db.execute("SELECT message FROM panels WHERE channel=?", (LIVE_CHANNEL,)).fetchone()
-        previous = db.execute("SELECT COUNT(*) FROM scores WHERE channel=? AND rules=?",
-                              (LIVE_CHANNEL, "Patchwerk · v1.0.161 · 3")).fetchone()[0]
-    if row:
-        state = json.loads(row[0])
-        if state.get("rules") != sim_local.RULES:
-            return
-        print("complete" if state["complete"] else "pending", state["total"], state["missing"],
-              state["skipped"], state["scored"], state["failed"])
-        count, quick, top = sim_board.usage(LIVE_CHANNEL)
-        busy, total = cpu_ticks()
-        time.sleep(1)
-        end_busy, end_total = cpu_ticks()
-        # Independently count bullet rows in the live first card after refresh.
-        bullets = 0
-        if state["complete"] and panel:
-            try:
-                req = urllib.request.Request(
-                    f"https://discord.com/api/v10/channels/{LIVE_CHANNEL}/messages/{int(panel[0])}",
-                    headers={"Authorization":"Bot " + os.environ["DISCORD_TOKEN"],
-                             "User-Agent":"DiscordBot (https://github.com/AdamHawthorne/hyped-ogre, 1.0)"})
-                with urllib.request.urlopen(req, timeout=2) as response:
-                    parts = json.load(response)["components"][0]["components"]
-                bullets = sum(line.startswith("-# • ") for part in parts
-                              for line in part.get("content","").splitlines())
-            except (OSError, ValueError, KeyError, TypeError, IndexError):
-                pass
-        print("usage", previous, count, quick, top, state.get("roster_healers",0),
-              state.get("healing_specs",0), state.get("peak",0), state.get("available",0),
-              state.get("ms",0), sim_local.memory(), round(os.getloadavg()[0]*100),
-              round(100*(end_busy-busy)/max(1,end_total-total)), bullets)
+        previous = 0
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scores'").fetchone():
+            previous = db.execute("SELECT COUNT(*) FROM scores WHERE channel=? AND rules=?",
+                                  (LIVE_CHANNEL, sim_local.RULES)).fetchone()[0]
+    count, quick, top = sim_board.usage(LIVE_CHANNEL)
+    busy, total = cpu_ticks()
+    time.sleep(1)
+    end_busy, end_total = cpu_ticks()
+    req = urllib.request.Request(
+        f"https://discord.com/api/v10/channels/{LIVE_CHANNEL}/messages/{int(panel[0])}",
+        headers={"Authorization":"Bot " + os.environ["DISCORD_TOKEN"],
+                 "User-Agent":"DiscordBot (https://github.com/AdamHawthorne/hyped-ogre, 1.0)"})
+    with urllib.request.urlopen(req, timeout=2) as response:
+        parts = json.load(response)["components"][0]["components"]
+    bullets = sum(line.startswith("-# • ") for part in parts[1:]
+                  for line in part.get("content","").splitlines())
+    print("usage", previous, count, quick, top, sim_local.memory(), round(os.getloadavg()[0]*100),
+          round(100*(end_busy-busy)/max(1,end_total-total)), bullets)
