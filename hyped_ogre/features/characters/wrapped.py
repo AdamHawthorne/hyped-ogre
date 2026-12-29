@@ -297,21 +297,39 @@ class Wrapped(commands.Cog):
             snapshot = replace(snapshot, raid_rows=raid_rows)
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
-            pages = v2.awards_pages(snapshot, guild=interaction.guild)
-            message = await interaction.channel.send(
-                embed=pages[0], view=v2.Panel(self, count=len(pages)),
-                allowed_mentions=discord.AllowedMentions.none())
             try:
-                await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id, snapshot.stamp, raid_rows=snapshot.raid_rows)
-            except (OSError, v2.sqlite3.Error):
-                await message.delete()
+                posts, economy = v2.award_posts(snapshot, guild=interaction.guild)
+            except ValueError as exc:
+                raise Unavailable(str(exc)) from exc
+            sent = []
+            try:
+                for index, parts in enumerate(posts):
+                    if not v2.private_channel(interaction):
+                        raise Unavailable("Channel is no longer private.")
+                    message = await interaction.channel.send(
+                        embeds=parts, view=v2.Panel(self, count=1) if index else None,
+                        allowed_mentions=discord.AllowedMentions.none())
+                    sent.append(message)
+                await asyncio.to_thread(self.store.bind, sent[-1].id, interaction.channel_id,
+                                        snapshot.stamp, raid_rows=snapshot.raid_rows)
+            except (Unavailable, OSError, v2.sqlite3.Error, discord.HTTPException):
+                for message in reversed(sent):
+                    try:
+                        await message.delete()
+                    except discord.HTTPException:
+                        logging.getLogger(__name__).warning("Could not remove partial Wrapped post")
                 raise
         except (Unavailable, OSError, v2.sqlite3.Error, discord.HTTPException) as exc:
             logging.getLogger(__name__).warning("Wrapped preview did not publish: %s", type(exc).__name__)
             await interaction.edit_original_response(content=(
                 str(exc) if isinstance(exc, Unavailable) else "Could not publish the private preview."))
             return
-        await interaction.edit_original_response(content=f"Wrapped 2026 preview posted here. {raid_status}")
+        gold = (f"{economy} economy awards included." if economy else
+                "No qualifying gold or auction counters in this Blizzard snapshot.")
+        hits = sum(row.get(wrapped_raids.SWEEPS, 0) for row in raid_rows.values())
+        tail = f"Swept Away on post 2 ({hits:,} hits)." if hits else "No verified Tail Sweep hits available."
+        await interaction.edit_original_response(
+            content=f"Posted both Wrapped messages. {raid_status} {tail} {gold}")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
