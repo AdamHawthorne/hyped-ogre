@@ -94,7 +94,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         controls = [c for c in cog.panel.walk_children() if c.is_dispatchable()]
         self.assertEqual(controls, [cog.panel.launch, cog.panel.tank, cog.panel.best])
         self.assertEqual(cog.panel.launch.label, "Sim")
-        self.assertEqual(cog.panel.launch.style, discord.ButtonStyle.success)
+        self.assertTrue(all(c.style == discord.ButtonStyle.secondary for c in controls))
         for bag_data in (None, bags):
             request_ix = self.interaction()
             with patch("cogs.sim_local.run", new_callable=AsyncMock,
@@ -303,28 +303,64 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             self.assertIn("Protection Warrior", ix.edit_original_response.await_args.kwargs["content"])
             run.assert_not_awaited()
 
-    async def test_rotation_choice_reaches_engine_and_bad_choice_never_scores(self):
+    async def test_rotation_menu_after_import_is_private_and_single_use(self):
+        from cogs.private_sims import LIVE_CHANNEL, RotationPicker
+        from sims.smoke import profile, bags
+        cog = self.bot.get_cog("PrivateSims")
+        for best in (False, True):
+            ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
+            await (cog.panel.best if best else cog.panel.launch).callback(ix)
+            modal = ix.response.send_modal.await_args.args[0]
+            self.assertEqual(len(modal.children),2)
+            modal.equipped._value = json.dumps(dict(profile, spec="Survival", **{"class":"hunter"},
+                                                    talents="-00530501114-500230230050221051"))
+            modal.bags._value = json.dumps(bags)
+            with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value=dict(
+                    dps=800,rotation="Survival Turret",encounter="Umbrinoth",byDPS=True,
+                    iterations=500,duration=493,variation=22)) as run, patch("cogs.sim_board.store") as store, \
+                    patch.object(cog, "refresh", new_callable=AsyncMock):
+                await modal.on_submit(ix)
+                run.assert_not_awaited()
+                self.assertFalse(cog.manual.locked())
+                self.assertTrue(ix.response.defer.await_args.kwargs["ephemeral"])
+                menu = ix.edit_original_response.await_args.kwargs["view"]
+                self.assertIsInstance(menu, RotationPicker)
+                self.assertEqual([o.value for o in menu.menu.options],["auto","weave","turret","melee"])
+                pick = self.interaction(channel=LIVE_CHANNEL, owner=404)
+                menu.menu._values = ["shadow"]
+                await menu.pick(pick)
+                menu.menu._values = ["turret"]
+                await menu.pick(self.interaction(channel=LIVE_CHANNEL,owner=405))
+                run.assert_not_awaited()
+                await menu.menu.callback(pick)
+                self.assertIsNone(menu.payload)
+                await menu.pick(pick)
+                run.assert_awaited_once()
+                self.assertEqual(run.await_args.kwargs["best"],best)
+                self.assertEqual(run.await_args.args[0]["bulkSettings"],bags)
+                base = run.await_args.args[0]["baseRequest"]
+                self.assertEqual(base["raid"]["parties"][0]["players"][0]["name"], "sv")
+                self.assertIn("Survival Turret",str(pick.edit_original_response.await_args.kwargs["view"].to_components()))
+                self.assertEqual(store.call_count, int(not best))
+
+    async def test_mage_auto_and_menu_timeout(self):
         from cogs.private_sims import LIVE_CHANNEL
         from sims.smoke import profile
         cog = self.bot.get_cog("PrivateSims")
-        ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
-        await cog.panel.launch.callback(ix)
-        modal = ix.response.send_modal.await_args.args[0]
-        self.assertFalse(modal.rotation.required)
-        modal.equipped._value = json.dumps(dict(profile, spec="Survival", **{"class":"hunter"},
-                                                talents="-00530501114-500230230050221051"))
-        modal.rotation._value = "turret"
-        with patch("cogs.sim_local.run", new_callable=AsyncMock,
-                   return_value={"dps":800, "rotation":"Survival Turret"}) as run, \
-                patch("cogs.sim_board.store") as store, patch.object(cog, "refresh", new_callable=AsyncMock):
-            await modal.on_submit(ix)
-            base = run.await_args.args[0]["baseRequest"]
-            self.assertEqual(base["raid"]["parties"][0]["players"][0]["name"], "sv")
-            self.assertIn("Survival Turret", str(ix.edit_original_response.await_args.kwargs["view"].to_components()))
-            modal.rotation._value = "shadow"
-            await modal.on_submit(self.interaction(channel=LIVE_CHANNEL, owner=404))
+        ix = self.interaction(channel=LIVE_CHANNEL)
+        mage = dict(profile, spec="Fire", **{"class":"mage"})
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value={"error":"test"}) as run:
+            await cog.submit(ix, json.dumps(mage), None)
+            menu = ix.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual([o.value for o in menu.menu.options], ["auto", "fire", "ffb"])
+            await menu.on_timeout()
+            self.assertIsNone(menu.payload)
+            run.assert_not_awaited()
+            await cog.submit(ix, json.dumps(mage), None)
+            menu = ix.edit_original_response.await_args.kwargs["view"]
+            menu.menu._values = ["auto"]
+            await menu.pick(self.interaction(channel=LIVE_CHANNEL))
             run.assert_awaited_once()
-            store.assert_called_once()
 
     async def test_umbrinoth_bag_modal_returns_private_file_and_never_publishes(self):
         from cogs.private_sims import LIVE_CHANNEL
@@ -372,7 +408,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await cog.panel.best.callback(ix)
             modal = ix.response.send_modal.await_args.args[0]
             self.assertIsInstance(modal, PasteBest)
-            self.assertEqual(len(modal.children), 3)
+            self.assertEqual(len(modal.children), 2)
             self.assertIn("private", modal.equipped.label)
             modal.equipped._value = json.dumps(dict(profile, spec=spec))
             modal.bags._value = json.dumps(bags)
@@ -399,3 +435,57 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
                 self.assertEqual(response["attachments"][0].filename, "umbrinoth-dps.txt")
                 store.assert_not_called()
                 refresh.assert_not_called()
+
+    async def test_release_review_private_persistent_deduplicated_and_owner_only(self):
+        import tempfile
+        from unittest.mock import MagicMock
+        from cogs import sim_review, sim_updates
+        review = self.bot.get_cog("PrivateSims").reviews
+        self.assertTrue(review.view.is_persistent())
+        release = sim_updates.Release("v9.0.0","b"*40,"v9.0.0","Fix @everyone\n"+"x"*5000)
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id, channel.guild = 202,self.guild
+        posted = SimpleNamespace(id=45,author=SimpleNamespace(id=99),edit=AsyncMock())
+        channel.send = AsyncMock(return_value=posted)
+        channel.fetch_message = AsyncMock(return_value=posted)
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,DB_PATH=d+"/bot.db"), \
+                patch.object(self.bot,"get_channel",return_value=channel) as lookup, \
+                patch.object(self.bot._connection,"user",posted.author), \
+                patch.object(sim_updates,"latest",return_value=None) as latest, \
+                patch.object(sim_updates,"checks",return_value=("failed",42)) as checks:
+            await review.refresh()
+            lookup.assert_not_called()
+            latest.return_value = release
+            await review.refresh()
+            await review.refresh()
+            channel.send.assert_awaited_once()
+            lookup.assert_called_once_with(202)
+            details = channel.send.await_args.kwargs
+            self.assertTrue(details["view"].approve.disabled)
+            self.assertNotIn("@everyone",details["embed"].description)
+            self.assertLess(len(details["embed"]),6000)
+            checks.return_value = ("passed",43)
+            await review.refresh()
+            self.assertFalse(posted.edit.await_args.kwargs["view"].approve.disabled)
+            for bad in (self.interaction(owner=888),self.interaction(channel=404),self.interaction(guild=505)):
+                bad.message = posted
+                await review.decide(bad,"approve")
+                bad.response.send_message.assert_awaited_once()
+            ix = self.interaction()
+            ix.message = posted
+            latest.return_value = sim_updates.Release(release.tag,"c"*40,release.scores,"changed")
+            await review.decide(ix,"approve")
+            self.assertIn("outdated",ix.edit_original_response.await_args.kwargs["content"])
+            latest.return_value = release
+            checks.return_value = ("failed",44)
+            await review.decide(ix,"approve")
+            self.assertIsNone(sim_review.record(202,pin=release.pin)[2])
+            checks.return_value = ("passed",45)
+            await review.view.approve.callback(ix)
+            self.assertEqual(sim_review.record(202,pin=release.pin)[2],"approve")
+            self.assertIsNone(posted.edit.await_args.kwargs["view"])
+            self.assertIn("separate production merge",ix.edit_original_response.await_args.kwargs["content"])
+            await review.decide(ix,"skip")
+            self.assertEqual(sim_review.record(202,pin=release.pin)[2],"approve")
+            await review.refresh()
+            channel.send.assert_awaited_once()

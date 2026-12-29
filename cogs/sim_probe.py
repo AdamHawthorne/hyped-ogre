@@ -33,9 +33,9 @@ def check_live_panel(guild, headers):
             or intro["accessory"]["media"]["url"] != ART
             or len(buttons) != 3 or buttons[2].get("custom_id") != BEST_ID
             or buttons[2].get("disabled") or buttons[2].get("label") != "Umbrinoth · Best Gear"
-            or buttons[2].get("style") != 1 or buttons[1].get("custom_id") != TANK_ID
+            or any(b.get("style") != 2 for b in buttons) or buttons[1].get("custom_id") != TANK_ID
             or buttons[1].get("disabled") or buttons[0].get("custom_id") != RUN_ID
-            or buttons[0].get("style") != 3 or buttons[0].get("label") != "Sim"
+            or buttons[0].get("label") != "Sim"
             or buttons[0].get("disabled")):
         return "unexpected-layout"
     if any(not line.startswith(("-# • ", "### ")) for part in card["components"][1:]
