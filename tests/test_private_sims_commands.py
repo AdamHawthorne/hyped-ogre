@@ -158,8 +158,9 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertTrue(all(len(p.encode("utf-16-le")) <= 7300 for p in pages))
         self.assertTrue(all("Warrior" in p and "Mage" not in p for p in pages))
         self.assertEqual("".join(pages).count("Member"), 160)
-        self.assertIn("1. **Member159**", pages[0])
-        self.assertIn("160. **Member000**", pages[-1])
+        self.assertEqual(pages[0].splitlines()[1], "-# • **Member159** · Protection · **159.0 DPS**")
+        self.assertIn("• **Member000**", pages[-1].splitlines()[-1])
+        self.assertEqual("".join(pages).count("-# • "), 160)
 
     async def test_top_gear_file_and_compact_swaps(self):
         from cogs.private_sims import result_view
@@ -197,7 +198,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await cog.submit(ix, json.dumps(profile), json.dumps(bags))
             self.assertEqual(run.await_args.args[0]["bulkSettings"], bags)
             ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-            store.assert_called_once_with(LIVE_CHANNEL, score=("Warrior", "Big Snore", "Protection", 500))
+            store.assert_called_once_with(LIVE_CHANNEL, score=("Warrior", "Big Snore", "Protection", 500), manual="top")
             refresh.assert_awaited_once_with(LIVE_CHANNEL)
             await cog.submit(other, json.dumps(profile), None)
             run.assert_awaited_once()

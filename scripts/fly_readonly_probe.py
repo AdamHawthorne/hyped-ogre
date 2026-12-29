@@ -294,12 +294,17 @@ def verify_raider_seed(record, token):
             time.sleep(40)
         response = api("POST", path, token,
                        body={"command": ["python", "-c", code], "timeout": 8}, timeout=14)
+        status, _, stats = response.get("stdout", "").strip().partition("\n")
         match = re.fullmatch(r"(pending|complete) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5}) (\d{1,5})",
-                             response.get("stdout", "").strip())
+                             status)
         if response.get("exit_code") != 0 or not match:
             print("Raider import status unavailable")
             return
         print("Raider import (state, mains, no export, skipped, scored, failed):", *match.groups(), flush=True)
+        if re.fullmatch(r"usage(?: [0-9]{1,9}){13}", stats):
+            print("Gear Sim usage (prior board, current board, quick, top, skipped healer roles, "
+                  "skipped healing specs, batch peak MiB, min free MiB, total ms, available MiB, "
+                  "load x100, CPU percent, visible bullets):", *stats.split()[1:], flush=True)
         if match[1] == "complete":
             return
 

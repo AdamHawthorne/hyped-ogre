@@ -127,6 +127,7 @@ async def run(payload):
         "/usr/bin/nice", "-n", "15", "/engine", stdin=-1, stdout=-1, stderr=-3,
         env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"})
     peak = 0
+    minimum = free
     try:
         async with asyncio.timeout(60 if "bulkSettings" in payload else 30):
             proc.stdin.write(json.dumps(payload).encode())
@@ -138,7 +139,8 @@ async def run(payload):
                 except (FileNotFoundError, ProcessLookupError):
                     break
                 peak = max(peak, rss * os.sysconf("SC_PAGE_SIZE") // MIB)
-                if peak >= 112 or memory() < 64:
+                minimum = min(minimum, memory())
+                if peak >= 112 or minimum < 64:
                     return {"error": f"Stopped for memory pressure. Sampled peak {peak} MiB."}
                 await asyncio.sleep(.05)
             raw = await reader
@@ -152,6 +154,7 @@ async def run(payload):
                 pass
             await proc.wait()
     result = json.loads(raw)
+    result["resources"] = {"peak":peak, "available":minimum, "ms":round(1000*(time.monotonic()-start))}
     result["usage"] = f"{free} MiB available before · peak sample {peak} MiB · {time.monotonic()-start:.1f}s"
     return result
 
