@@ -49,7 +49,7 @@ class TwitchPanel(discord.ui.LayoutView):
             discord.ui.Section(
                 discord.ui.TextDisplay(
                     "## Streams:\n"
-                    "Give Ogre Twitch or YouTube channel. Me shout when live."
+                    "Give Ogre stream name. Me shout when live."
                 ),
                 accessory=discord.ui.Thumbnail(
                     OGRE_STREAM_ICON, description="Hyped Ogre livestream icon",
