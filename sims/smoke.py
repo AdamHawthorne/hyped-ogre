@@ -71,20 +71,53 @@ def verify_presets():
     from cogs.sim_local import PROFILES
     with open("/presets.json") as source:
         presets = json.load(source)
+    seen = set()
+    labels = {"bm":"Turret (Hawks) · Cat", "mm":"Turret · Raptor", "sv":"Survival Turret · Lone Wolf",
+              "sv_weave":"Melee Weave (Max) · Lone Wolf", "sv_melee":"Survival Melee · Raptor",
+              "demoShadow":"Demo (Shadow Brand)", "demonology":"Demo (Fire Brand)",
+              "affliction":"Affliction (Wrack)", "destruction":"Destruction",
+              "ffb":"Frostfire", "arcaneFire":"Arcane Fire", "shock":"Holy Shock",
+              "rogue":"Backstab + Slice and Dice", "cat":"Adaptive Cat", "bear":"Adaptive Bear",
+              "protwar":"Protection Warrior", "protpal":"Protection Paladin", "ret":"Retribution"}
+    def run_fixture(klass, spec, key, *, talents=None, expect=None, choice=""):
+        sample = presets[key]
+        fixture = dict(profile, spec=spec,
+                       race={"Mage":"Troll","Rogue":"Orc","Priest":"Undead","Warlock":"Orc",
+                             "Paladin":"BloodElf","Hunter":"Orc","Shaman":"Orc"}.get(klass,"Tauren"),
+                       gear=sample["equipment"], talents=talents or sample["talentsString"])
+        fixture["class"] = klass.lower()
+        fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+        req = request(fixture, choice=choice)
+        selected = req["baseRequest"]["raid"]["parties"][0]["players"][0]["name"]
+        print("Validating Patchwerk", klass, spec, key, selected, flush=True)
+        assert selected == (key if not choice else "sv"), (key,selected)
+        result = json.loads(subprocess.check_output(
+            ["/engine","check"], input=json.dumps(req).encode(), timeout=20,
+            env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
+        assert result["dps"] > 0 and result["rotation"] == (expect or labels.get(key,key.title())), result
+        print("APL_OK",key,result["rotation"],round(result["dps"],1),flush=True)
+        seen.add(key)
+        return result["dps"]
+
     for klass, specs in PROFILES.items():
-        for key in set(specs.values()):
-            print("Validating Patchwerk", klass, key, flush=True)
-            sample = presets[key]
-            fixture = dict(profile, spec=next(k for k,v in specs.items() if v == key),
-                           race={"Mage":"Troll","Rogue":"Orc","Priest":"Undead","Warlock":"Orc",
-                                 "Paladin":"BloodElf","Hunter":"Orc","Shaman":"Orc"}.get(klass,"Tauren"),
-                           gear=sample["equipment"], talents=sample["talentsString"])
-            fixture["class"] = klass.lower()
-            fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
-            result = json.loads(subprocess.check_output(
-                ["/engine","check"], input=json.dumps(request(fixture)).encode(), timeout=20,
-                env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
-            assert result["dps"] > 0, key
+        for spec, key in specs.items():
+            if key == "rogue" and spec != "Combat":
+                continue
+            run_fixture(klass, spec, key)
+    run_fixture("Rogue","Assassination","rogue",talents="00530311231251031-32030302020103-001",
+                expect="Mutilate + Slice and Dice")
+    run_fixture("Rogue","Subtlety","rogue",talents="005320012-320002-025210231321101151",
+                expect="Hemorrhage")
+    run_fixture("Mage","Arcane","arcaneFire")
+    run_fixture("Mage","Fire","ffb")
+    run_fixture("Mage","Frost","frost",talents="2032250100003--053500001121331251")
+    run_fixture("Warlock","Demonology","demoShadow")
+    run_fixture("Paladin","Retribution","shock")
+    run_fixture("Hunter","Survival","sv_melee")
+    weave = run_fixture("Hunter","Survival","sv_weave")
+    turret = run_fixture("Hunter","Survival","sv_weave",choice="turret",expect=labels["sv"])
+    assert weave > turret, (weave,turret)
+    assert seen == set(presets), set(presets) - seen
 
 
 if __name__ == "__main__" and "--live" not in sys.argv:

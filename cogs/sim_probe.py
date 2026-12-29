@@ -55,7 +55,7 @@ def seed_progress():
         row = db.execute("SELECT state FROM raider_seed WHERE channel=?", (LIVE_CHANNEL,)).fetchone()
         panel = db.execute("SELECT message FROM panels WHERE channel=?", (LIVE_CHANNEL,)).fetchone()
         previous = db.execute("SELECT COUNT(*) FROM scores WHERE channel=? AND rules=?",
-                              (LIVE_CHANNEL, "Patchwerk · v1.0.161 · 2")).fetchone()[0]
+                              (LIVE_CHANNEL, "Patchwerk · v1.0.161 · 3")).fetchone()[0]
     if row:
         state = json.loads(row[0])
         if state.get("rules") != sim_local.RULES:
