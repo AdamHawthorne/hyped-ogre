@@ -95,3 +95,17 @@ using an owner test command.
 
 Actual /played and guild chat message counts are not assumed from the API; a
 local, consented addon/chat export would be needed where they are unavailable.
+
+### Combat consumables in Wrapped 2026
+
+New private previews rank Potion Master (offensive, mana, healing and
+defensive potions) and Auction House MVP (those potions plus recognised
+runes, healthstones, mana gems, explosives, buffs and other combat items).
+These are observed uses, not gold spent or a preparedness score. The spell
+allowlist lives in combat_consumes.py. Only successful player casts inside
+completed boss pulls count, including wipes. Pre-pots, trash, item creation,
+persistent buffs from earlier casts and individual effect ticks do not count.
+Use the larger count per character and metric for overlapping copies of
+the same pull. Cast pages are filtered by ability ID and bounded. Incomplete
+cast coverage omits both new awards while retaining participation. The new
+counters use existing preview storage and do not alter previous snapshots.

@@ -9,7 +9,7 @@ ROSTER = {"Big Snore": {}, "Fu Ming": {}, "Missing Alt": {}}
 
 def report(code="abcdefgh", offset=0, players=None, kills=True):
     return {
-        "code": code, "startTime": r.YEAR_START + 1000000 + offset,
+        "code": code, "endTime": r.YEAR_START + 3000000 + offset, "startTime": r.YEAR_START + 1000000 + offset,
         "masterData": {"actors": [
             {"id": 1, "name": "Big Snore", "type": "Player"},
             {"id": 2, "name": "Fu-Ming", "type": "Player"},
@@ -68,6 +68,10 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
                 "has_more_pages": False, "data": [{"code": "abcdefgh"}, {"code": "ijklmnop"}]}}}},
             {"data": {"reportData": {"report": report()}}},
             {"data": {"reportData": {"report": report("ijklmnop", offset=1000)}}},
+            *[{"data": {"reportData": {"report": {"code": code, "events": {
+                "data": [{"type": "cast", "timestamp": 2000, "sourceID": 1,
+                          "abilityGameID": 17531}], "nextPageTimestamp": None}}}}}
+              for code in ("abcdefgh", "ijklmnop")],
         ])
         session.post.return_value.__aenter__.return_value = response
         with patch.object(r.aiohttp, "ClientSession") as factory:
@@ -75,7 +79,8 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             rows, status = await r.collect(ROSTER, client=client)
             self.assertEqual(rows["Big Snore"][r.KILLS], 1)
             self.assertIn("2 public guild reports", status)
-            self.assertEqual(session.post.call_count, 4)
+            self.assertEqual(session.post.call_count, 6)
+            self.assertEqual(rows["Big Snore"][r.POTIONS], 1)
             self.assertEqual(session.post.call_args_list[0].kwargs["json"]["variables"]["guild"], r.WCL_GUILD_ID)
             self.assertEqual(session.post.call_args_list[1].kwargs["json"]["variables"]["page"], 2)
 
@@ -88,6 +93,10 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             {"data": {"reportData": {"reports": {"current_page": 1,
                 "has_more_pages": False, "data": [{"code": "abcdefgh"}]}}}},
             {"data": {"reportData": {"report": None}}},
+            *[{"data": {"reportData": {"report": {"code": code, "events": {
+                "data": [{"type": "cast", "timestamp": 2000, "sourceID": 1,
+                          "abilityGameID": 17531}], "nextPageTimestamp": None}}}}}
+              for code in ("abcdefgh", "ijklmnop")],
         ])
         session.post.return_value.__aenter__.return_value = response
         with patch.object(r.aiohttp, "ClientSession") as factory:
@@ -96,3 +105,39 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows, {})
             self.assertIn("omitted", status)
         self.assertEqual((await r.collect(ROSTER, client=MagicMock(configured=False)))[0], {})
+
+    async def test_consumables_match_pulls_actors_and_duplicate_uploads(self):
+        a, b = report(), report("ijklmnop", offset=200)
+        a["endTime"] = a["startTime"] + 1800000
+
+        def cast(t, actor, spell, kind="cast"):
+            return dict(timestamp=t, sourceID=actor, abilityGameID=spell, type=kind)
+
+        def page(events, cursor=None):
+            return {"report": {"code": a["code"], "events": {
+                "data": events, "nextPageTimestamp": cursor}}}
+
+        query = AsyncMock(side_effect=[
+            page([cast(10, 1, 1251932), cast(15, 1, 1251932, "begincast"),
+                  cast(20, 1, 18385), cast(30, 3, 17531), cast(40, 1, 13241),
+                  cast(50, 2, 17534), cast(51, 2, 17534, "heal")], 60),
+            page([cast(360000, 1, 17531), cast(600010, 1, 27869),
+                  cast(600020, 2, 17531), cast(1050000, 1, 17531)])])
+        await r.fetch_casts(a, query)
+        self.assertEqual(query.await_args.args[1]["left"], 60)
+        self.assertNotIn(r.POTIONS, r.summarize([a, b], ROSTER)["Big Snore"])
+        b["item_casts"] = {(11, 1, 1251932)}
+        rows = r.summarize([a, b], ROSTER)
+        self.assertEqual(rows["Big Snore"][r.POTIONS], 1)
+        self.assertEqual(rows["Big Snore"][r.CONSUMES], 3)
+        self.assertEqual(rows["Fu Ming"][r.CONSUMES], 1)
+        self.assertNotIn("Missing Alt", rows)
+
+    async def test_bad_cursor_never_publishes_partial_casts(self):
+        a = report()
+        a["endTime"] = a["startTime"] + 10000
+        query = AsyncMock(return_value={"report": {"code": a["code"], "events": {
+            "data": [], "nextPageTimestamp": 0}}})
+        with self.assertRaises(r.WCLReportError):
+            await r.fetch_casts(a, query)
+        self.assertNotIn("item_casts", a)
