@@ -1,4 +1,4 @@
-"""Private #ogre Twitch pilot: signup, moderation and live-only notices."""
+"""Twitch and YouTube: signup, moderation and live-only notices."""
 import asyncio
 import logging
 import os
@@ -11,6 +11,8 @@ import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+from hyped_ogre.features.streams import youtube
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID", "0"))
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
@@ -30,12 +32,18 @@ def twitch_name(value):
     return value if re.fullmatch(r"[a-z0-9_]{4,25}", value) else None
 
 
+def stream_link(name, label=None):
+    if name.startswith("yt:"):
+        title = discord.utils.escape_mentions(discord.utils.escape_markdown((label or name[3:]).replace("[", "(").replace("]", ")")))
+        return f"[{title}](https://www.youtube.com/channel/{name[3:]}) · YouTube"
+    return f"[{name}](https://www.twitch.tv/{name}) · Twitch"
+
+
 class TwitchPanel(discord.ui.LayoutView):
     def __init__(self, cog=None, *, preview=True, streams=()):
         super().__init__(timeout=300 if preview else None)
         entries = [
-            f"• **[{name}](https://www.twitch.tv/{name})** · {status}"
-            for name, status in streams
+            f"• {link} · {status}" for link, status in streams
         ]
         self.add_item(discord.ui.Container(
             discord.ui.Section(
@@ -49,43 +57,41 @@ class TwitchPanel(discord.ui.LayoutView):
             ),
             discord.ui.TextDisplay(
                 "### Watching:\n"
-                + ("\n".join(entries) if entries else "-# No Twitch streams registered yet.")
+                + ("\n".join(entries) if entries else "-# No streams registered yet.")
             ),
             accent_color=ACCENT,
         ))
-        self.add_item(discord.ui.ActionRow(TwitchRegisterButton(cog)))
+        self.add_item(discord.ui.ActionRow(TwitchRegisterButton(cog), YouTubeButton(cog)))
 
 
 class TwitchLiveNotice(discord.ui.LayoutView):
-    """Live Twitch notice using real metadata when available."""
-    def __init__(self, *, name, title, game, avatar_url=None, stream_thumbnail=None):
+    """Live stream notice using real metadata when available."""
+    def __init__(self, *, name, title, game, avatar_url=None, stream_thumbnail=None, video_id=None):
         super().__init__(timeout=None)
+        platform = "YouTube" if video_id else "Twitch"
+        url = (f"https://www.youtube.com/watch?v={video_id}" if video_id
+               else f"https://www.twitch.tv/{name}")
+        link = "YouTube Live" if video_id else f"twitch.tv/{name}"
+        playing = "" if video_id else f"**Playing:** {discord.utils.escape_mentions(discord.utils.escape_markdown(game or 'Unknown'))}\n"
         content = discord.ui.TextDisplay(
             "## Ogre spot stream!\n"
-            f"**{discord.utils.escape_markdown(name)}** streaming on Twitch!\n\n"
-            f"**Playing:** {discord.utils.escape_mentions(discord.utils.escape_markdown(game or 'Unknown'))}\n"
-            f"**Stream:** {discord.utils.escape_markdown(title or 'Live on Twitch')}\n\n"
-            f"[twitch.tv/{name}](https://www.twitch.tv/{name})\n"
-            ""
+            f"**{discord.utils.escape_mentions(discord.utils.escape_markdown(name))}** streaming on {platform}!\n\n"
+            f"{playing}**Stream:** {discord.utils.escape_mentions(discord.utils.escape_markdown(title or 'Live on ' + platform))}\n\n"
+            f"[{link}]({url})"
         )
-        if avatar_url and avatar_url.startswith("https://"):
-            self.add_item(discord.ui.Container(
-                discord.ui.Section(content, accessory=discord.ui.Thumbnail(avatar_url)),
-                accent_color=0x9146FF,
-            ))
-        else:
-            self.add_item(discord.ui.Container(
-                discord.ui.Section(content, accessory=discord.ui.Thumbnail(OGRE_STREAM_ICON)),
-                accent_color=0x9146FF,
-            ))
+        icon = avatar_url if avatar_url and avatar_url.startswith("https://") else OGRE_STREAM_ICON
+        self.add_item(discord.ui.Container(
+            discord.ui.Section(content, accessory=discord.ui.Thumbnail(icon)),
+            accent_color=0xFF0033 if video_id else 0x9146FF,
+        ))
         # Show the stream picture above the Watch button.
         if stream_thumbnail and stream_thumbnail.startswith("https://"):
             self.children[0].add_item(discord.ui.MediaGallery(
-                discord.MediaGalleryItem(media=stream_thumbnail, description="Live Twitch stream thumbnail"),
+                discord.MediaGalleryItem(media=stream_thumbnail, description=f"Live {platform} stream thumbnail"),
             ))
         self.children[0].add_item(discord.ui.ActionRow(discord.ui.Button(
             label="Watch stream", style=discord.ButtonStyle.link,
-            url=f"https://www.twitch.tv/{name}",
+            url=url,
         )))
 
 class TwitchRegistration(discord.ui.Modal, title="Register Twitch streamer"):
@@ -113,6 +119,31 @@ class TwitchRegisterButton(discord.ui.Button):
             await interaction.response.send_message("Use the Streams panel in the public streams channel.", ephemeral=True)
             return
         await interaction.response.send_modal(TwitchRegistration(self.cog))
+
+
+class YouTubeRegistration(discord.ui.Modal, title="Register YouTube channel"):
+    streamer = discord.ui.TextInput(label="YouTube @handle, channel ID or URL",
+                                    placeholder="youtube.com/@YourChannel", max_length=256)
+
+    def __init__(self, cog):
+        super().__init__()
+        self.cog = cog
+
+    async def on_submit(self, interaction):
+        await self.cog.register(interaction, self.streamer.value, is_youtube=True)
+
+
+class YouTubeButton(discord.ui.Button):
+    def __init__(self, cog):
+        super().__init__(label="YouTube", style=discord.ButtonStyle.secondary,
+                         custom_id="hyped_streams_youtube_v1", disabled=cog is None)
+        self.cog = cog
+
+    async def callback(self, interaction):
+        if interaction.guild_id != GUILD_ID or interaction.channel_id != PUBLIC_CHANNEL_ID:
+            await interaction.response.send_message("Use the public Streams panel.", ephemeral=True)
+            return
+        await interaction.response.send_modal(YouTubeRegistration(self.cog))
 
 
 class RemoveTwitchButton(discord.ui.Button):
@@ -144,19 +175,27 @@ class RemoveTwitchView(discord.ui.View):
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
 class StreamsCog(commands.GroupCog, group_name="streams",
-                 group_description="Hyped Twitch private pilot"):
+                 group_description="Hyped Twitch and YouTube streams"):
     def __init__(self, bot):
         self.bot = bot
         self.task = None
+        self.youtube_key = os.getenv("YOUTUBE_API_KEY", "").strip()
+        self.youtube_offset = 0
+        self.notice_lock = asyncio.Lock()
         self.token = None
         self.token_expires = 0
-        self.client_id = os.getenv("TWITCH_CLIENT_ID", "")
-        self.client_secret = os.getenv("TWITCH_CLIENT_SECRET", "")
+        self.client_id = os.getenv("STREAMS_CLIENT_ID", "")
+        self.client_secret = os.getenv("STREAMS_CLIENT_SECRET", "")
         os.makedirs(os.path.dirname(os.path.abspath(STREAM_DB)), exist_ok=True)
         with self.database() as con:
             con.execute("""CREATE TABLE IF NOT EXISTS subscriptions (
                 name TEXT PRIMARY KEY, submitter INTEGER NOT NULL,
                 last_live INTEGER, message_id INTEGER, was_live INTEGER NOT NULL DEFAULT 0
+            )""")
+
+            con.execute("""CREATE TABLE IF NOT EXISTS youtube_channels (
+                name TEXT PRIMARY KEY, label TEXT NOT NULL, avatar TEXT, uploads TEXT NOT NULL,
+                video_id TEXT
             )""")
 
     @contextmanager
@@ -192,27 +231,59 @@ class StreamsCog(commands.GroupCog, group_name="streams",
     async def log_channel(self):
         return self.bot.get_channel(PREVIEW_CHANNEL_ID) or await self.bot.fetch_channel(PREVIEW_CHANNEL_ID)
 
+    def panel_entries(self):
+        with self.database() as con:
+            labels = dict(con.execute("SELECT name,label FROM youtube_channels"))
+        entries = []
+        for name, _, last, _, live in self.rows():
+            status = "Live" if live else (f"Last live: <t:{last}:R>" if last else "Offline")
+            if name.startswith("yt:") and not self.youtube_key:
+                status = "Tracking paused"
+            entries.append((stream_link(name, labels.get(name)), status))
+        return entries
+
     async def refresh_panel(self):
         with self.database() as con:
             con.execute("CREATE TABLE IF NOT EXISTS stream_settings (key TEXT PRIMARY KEY, value TEXT)")
             setting = con.execute("SELECT value FROM stream_settings WHERE key='panel_id'").fetchone()
         if not setting:
             return
-        streams = [(name, 'Live' if live else (f'Last live: <t:{last}:R>' if last else 'Offline'))
-                   for name, _, last, _, live in self.rows()]
+        streams = self.panel_entries()
         try:
             await (await self.channel()).get_partial_message(int(setting[0])).edit(
                 view=TwitchPanel(self, preview=False, streams=streams))
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            logging.exception('TWITCH PANEL REFRESH FAILED')
-    async def register(self, interaction, text):
+            logging.exception('STREAMS PANEL REFRESH FAILED')
+
+    async def register(self, interaction, text, *, is_youtube=False):
         if interaction.guild_id != GUILD_ID or interaction.channel_id != PUBLIC_CHANNEL_ID:
             await interaction.response.send_message('Use the public Streams channel to register.', ephemeral=True)
             return
-        name = twitch_name(text)
-        if not name:
-            await interaction.response.send_message("Use a Twitch channel name or twitch.tv link.", ephemeral=True)
-            return
+        metadata = None
+        if is_youtube:
+            query = youtube.channel_filter(text)
+            if not query or not self.youtube_key:
+                msg = ("Use a YouTube @handle or channel link, not a video." if not query else
+                       "YouTube tracking needs a YouTube Data API key. Please contact leadership.")
+                await interaction.response.send_message(msg, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            reply = interaction.followup.send
+            try:
+                metadata = await youtube.resolve(self.youtube_key, query)
+            except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, AttributeError, ValueError):
+                await reply("Ogre couldn't check YouTube. Try again later.", ephemeral=True)
+                return
+            if not metadata:
+                await reply("No YouTube channel found. Check the handle or channel URL.", ephemeral=True)
+                return
+            name, label, _, _ = metadata
+        else:
+            reply = interaction.response.send_message
+            name = label = twitch_name(text)
+            if not name:
+                await reply("Use a Twitch channel name or twitch.tv link.", ephemeral=True)
+                return
         with self.database() as con:
             count = con.execute("SELECT COUNT(*) FROM subscriptions WHERE submitter=?", (interaction.user.id,)).fetchone()[0]
             existing = con.execute("SELECT 1 FROM subscriptions WHERE name=?", (name,)).fetchone()
@@ -222,25 +293,33 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                 outcome = "Ogre already watching three streamers for you."
             else:
                 con.execute("INSERT INTO subscriptions(name,submitter) VALUES(?,?)", (name, interaction.user.id))
+                if metadata:
+                    con.execute("INSERT INTO youtube_channels(name,label,avatar,uploads) VALUES(?,?,?,?)", metadata)
                 outcome = None
         if outcome:
-            await interaction.response.send_message(outcome, ephemeral=True)
+            await reply(outcome, ephemeral=True)
             return
         self.bot.add_view(RemoveTwitchView(self, name))
-        ready = bool(self.client_id and self.client_secret)
-        acknowledgement = (f"Ogre watching **{name}** now. ✅" if ready else
+        ready = is_youtube or bool(self.client_id and self.client_secret)
+        link = stream_link(name, label)
+        acknowledgement = (f"Ogre watching {link} now." if ready else
                            f"Registered **{name}**. Twitch API keys needed before live alerts work.")
-        await interaction.response.send_message(acknowledgement, ephemeral=True)
+        await reply(acknowledgement, ephemeral=True)
+        await self.refresh_panel()
         await (await self.log_channel()).send(
-            f"**Twitch added** · [{name}](https://twitch.tv/{name}) · submitted by <@{interaction.user.id}>",
+            f"**{'YouTube' if is_youtube else 'Twitch'} added** · {link} · submitted by <@{interaction.user.id}>",
             view=RemoveTwitchView(self, name),
             allowed_mentions=discord.AllowedMentions.none(),
         )
-        await self.refresh_panel()
 
     async def remove_streamer(self, name):
+        async with self.notice_lock:
+            await self._remove(name)
+
+    async def _remove(self, name):
         with self.database() as con:
             row = con.execute("SELECT message_id FROM subscriptions WHERE name=?", (name,)).fetchone()
+            con.execute("DELETE FROM youtube_channels WHERE name=?", (name,))
             con.execute("DELETE FROM subscriptions WHERE name=?", (name,))
         if row and row[0]:
             try:
@@ -264,7 +343,7 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                     auth = await response.json()
                 self.token = auth["access_token"]
                 self.token_expires = time.time() + auth["expires_in"]
-            names = [row[0] for row in self.rows()]
+            names = [row[0] for row in self.rows() if not row[0].startswith("yt:")]
             if not names:
                 return {}
             result = {}
@@ -290,14 +369,41 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                         result[key]["profile_image_url"] = user.get("profile_image_url")
             return result
 
+    async def youtube_data(self):
+        if not self.youtube_key:
+            return {}
+        with self.database() as con:
+            rows = con.execute("SELECT name,label,avatar,uploads,video_id FROM youtube_channels ORDER BY name").fetchall()
+        if not rows:
+            return {}
+        # Six channels x two units x 720 cycles = at most 8640 units per day.
+        start = self.youtube_offset % len(rows)
+        batch = (rows[start:] + rows[:start])[:6]
+        self.youtube_offset = (start + len(batch)) % len(rows)
+        return await youtube.poll(self.youtube_key, batch)
+
     async def reconcile(self):
+        async def sync(fetch, is_youtube):
+            try:
+                data = await fetch()
+                if data is None:
+                    return
+                async with self.notice_lock:
+                    await self.apply_notices(data, is_youtube)
+            except Exception:
+                logging.exception("Stream sync failed for %s", fetch.__name__)
+        await asyncio.gather(sync(self.twitch_data, False), sync(self.youtube_data, True))
+
+    async def apply_notices(self, live, is_youtube):
         changed = False
-        live = await self.twitch_data()
-        if live is None:
-            return
-        channel = await self.channel()
+        channel = None
         for name, submitter, last_live, message_id, was_live in self.rows():
+            if name.startswith("yt:") != is_youtube or (is_youtube and name not in live):
+                continue
             info = live.get(name)
+            if not info and not (message_id or was_live):
+                continue
+            channel = channel or await self.channel()
             if info:
                 thumbnail = (info.get('thumbnail_url') or '').replace('{width}', '640').replace('{height}', '360')
                 if thumbnail:
@@ -308,7 +414,8 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                         params.append(('ogre_refresh', str(int(time.time() // 120))))
                         thumbnail = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), ''))
                 notice = TwitchLiveNotice(
-                    name=name, title=info.get('title') or '', game=info.get('game_name') or '',
+                    name=info.get('label', name), video_id=info.get('video_id'),
+                    title=info.get('title') or '', game=info.get('game_name') or '',
                     avatar_url=info.get('profile_image_url'), stream_thumbnail=thumbnail,
                 )
                 if message_id:
@@ -317,7 +424,7 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                     except discord.NotFound:
                         message_id = None
                     except (discord.Forbidden, discord.HTTPException):
-                        logging.exception('TWITCH LIVE NOTICE EDIT FAILED streamer=%s', name)
+                        logging.exception('STREAM LIVE NOTICE EDIT FAILED streamer=%s', name)
                         continue
                 if not message_id:
                     message = await channel.send(
@@ -326,6 +433,8 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                     message_id = message.id
                     changed = True
                 with self.database() as con:
+                    if is_youtube:
+                        con.execute("UPDATE youtube_channels SET video_id=? WHERE name=?", (info["video_id"], name))
                     con.execute(
                         'UPDATE subscriptions SET was_live=1, message_id=?, last_live=? WHERE name=?',
                         (message_id, int(time.time()), name),
@@ -339,6 +448,8 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                     except (discord.Forbidden, discord.HTTPException):
                         continue
                 with self.database() as con:
+                    if is_youtube:
+                        con.execute("UPDATE youtube_channels SET video_id=NULL WHERE name=?", (name,))
                     con.execute(
                         "UPDATE subscriptions SET was_live=0, message_id=NULL WHERE name=?", (name,)
                     )
@@ -349,13 +460,14 @@ class StreamsCog(commands.GroupCog, group_name="streams",
 
     async def watch_loop(self):
         await self.bot.wait_until_ready()
+        await self.refresh_panel()
         while not self.bot.is_closed():
             try:
                 await self.reconcile()
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logging.exception("TWITCH PRIVATE PILOT SYNC FAILED")
+                logging.exception("STREAMS SYNC FAILED")
             await asyncio.sleep(120)
 
     async def _permission(self, interaction, *, private=False):
@@ -368,17 +480,12 @@ class StreamsCog(commands.GroupCog, group_name="streams",
             await interaction.response.send_message(f"Run this command in {destination}.", ephemeral=True)
             return False
         return True
-    @app_commands.command(name="setup", description="Post Twitch registration in public Streams")
+    @app_commands.command(name="setup", description="Post Twitch and YouTube registration in public Streams")
     async def setup_panel(self, interaction: discord.Interaction):
         if not await self._permission(interaction):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        streams = []
-        for name, _, last_live, _, was_live in self.rows():
-            status = "Live" if was_live else (
-                f"Last live: <t:{last_live}:R>" if last_live else "Offline"
-            )
-            streams.append((name, status))
+        streams = self.panel_entries()
         try:
             message = await (await self.channel()).send(
                 view=TwitchPanel(self, preview=False, streams=streams),
@@ -388,7 +495,7 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                 con.execute("CREATE TABLE IF NOT EXISTS stream_settings (key TEXT PRIMARY KEY, value TEXT)")
                 con.execute("INSERT OR REPLACE INTO stream_settings(key,value) VALUES('panel_id',?)", (str(message.id),))
             await interaction.followup.send(
-                f"Ogre posted the Twitch sign-up panel: {message.jump_url}",
+                f"Ogre posted the Streams sign-up panel: {message.jump_url}",
                 ephemeral=True,
             )
         except (discord.Forbidden, discord.HTTPException):
@@ -411,7 +518,7 @@ class StreamsCog(commands.GroupCog, group_name="streams",
                 avatar = info.get("profile_image_url")
                 thumbnail = (info.get("thumbnail_url") or "").replace("{width}", "640").replace("{height}", "360")
         except Exception:
-            logging.exception("TWITCH PRIVATE LIVE PREVIEW LOOKUP FAILED")
+            logging.exception("STREAMS PRIVATE LIVE PREVIEW LOOKUP FAILED")
         await interaction.followup.send(
             view=TwitchLiveNotice(name=name, title=title, game=game, avatar_url=avatar, stream_thumbnail=thumbnail),
             ephemeral=True,
