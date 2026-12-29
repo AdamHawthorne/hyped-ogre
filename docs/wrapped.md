@@ -78,15 +78,14 @@ highlights; their original Blizzard counters remain available in Full Statistics
 The Wayfarer and Home Sweet Home use Blizzard's existing flight and hearth counters.
 
 The owner preview optionally reads public 2026 Hyped Warcraft Logs guild reports
-using the existing WCL credentials and guild ID. Raid Veteran, Iron Gamer and
-Progression Gamer count raid-sized completed boss encounters (kills, hours of
-boss-pull duration, and all attempts including wipes) for current roster names
+using the existing WCL credentials and guild ID. Raid Veteran counts kills. Full statistics retains hours and attempts
+(including wipes) from completed raid boss encounters for current roster names
 matched exactly by character slug. They are participation counters, not actual
 /played, active DPS time or all raid time. The per-character overlapping same-boss
 pull deduplication prevents ordinary duplicate uploads; separate raid groups
 remain independent. Only public guild reports are discoverable, so unlogged,
 private or unrelated reports cannot count. Discovery is paginated and bounded;
-a failed or incomplete retrieval omits all three raid awards and reports status
+a failed or incomplete retrieval omits raid awards and reports status
 only to the invoking owner. The matched aggregates are stored per preview,
 separate from the lifetime snapshots and weekly baseline. Existing previews
 remain usable and preserve their original aggregate data. No new weekly or
@@ -109,3 +108,18 @@ Use the larger count per character and metric for overlapping copies of
 the same pull. Cast pages are filtered by ability ID and bounded. Incomplete
 cast coverage omits both new awards while retaining participation. The new
 counters use existing preview storage and do not alter previous snapshots.
+
+### Standing in Bad
+
+Ranks cumulative damage received from selected hazards on completed raid
+pulls, including wipes. Tracks Onyxia’s Tail Sweep and Breath, Hyjal’s Rain
+of Arrows and Hurricane, and Sonya’s Shadow Barrage, Shadow Pool and Mark
+of the Raven. Excludes tank kicks, melee, raid-wide pulses and unlisted spells.
+This measures exposure. Roots, other players’ movement and attendance can all
+affect totals. The value uses Warcraft Logs damage amount on the target.
+Overlapping uploads use the larger total per character and pull. Incomplete
+damage coverage suppresses this award independently of consumable counts.
+
+The read-only release check can report which predefined English statistics
+are present in the latest daily Wrapped snapshot. No player names, values
+or arbitrary API strings are returned. Currency units are not inferred.

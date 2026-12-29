@@ -72,6 +72,11 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
                 "data": [{"type": "cast", "timestamp": 2000, "sourceID": 1,
                           "abilityGameID": 17531}], "nextPageTimestamp": None}}}}}
               for code in ("abcdefgh", "ijklmnop")],
+            *[{"data": {"reportData": {"report": {"code": code, "events": {
+                "data": [{"type": "damage", "timestamp": 2000, "sourceID": 1,
+                          "targetID": 2, "abilityGameID": 1305343, "amount": 800, "overkill": 100}],
+                "nextPageTimestamp": None}}}}}
+              for code in ("abcdefgh", "ijklmnop")],
         ])
         session.post.return_value.__aenter__.return_value = response
         with patch.object(r.aiohttp, "ClientSession") as factory:
@@ -79,7 +84,10 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             rows, status = await r.collect(ROSTER, client=client)
             self.assertEqual(rows["Big Snore"][r.KILLS], 1)
             self.assertIn("2 public guild reports", status)
-            self.assertEqual(session.post.call_count, 6)
+            self.assertEqual(session.post.call_count, 8)
+            self.assertEqual(rows["Fu Ming"][r.BAD], 800)
+            self.assertEqual(rows["Big Snore"][r.BAD], 0)
+            self.assertIn("DamageTaken", session.post.call_args.kwargs["json"]["query"])
             self.assertEqual(rows["Big Snore"][r.POTIONS], 1)
             self.assertEqual(session.post.call_args_list[0].kwargs["json"]["variables"]["guild"], r.WCL_GUILD_ID)
             self.assertEqual(session.post.call_args_list[1].kwargs["json"]["variables"]["page"], 2)
@@ -141,3 +149,18 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(r.WCLReportError):
             await r.fetch_casts(a, query)
         self.assertNotIn("item_casts", a)
+
+    async def test_damage_filters_and_partial_coverage(self):
+        a = report()
+        def hit(stamp, actor, spell):
+            return dict(timestamp=stamp, type="damage", targetID=actor,
+                        abilityGameID=spell, amount=25)
+        page = {"data": [hit(10, 1, 1292753), hit(10, 1, 1305053),
+                         hit(10, 3, 1305053), hit(400000, 1, 1305053),
+                         hit(650000, 1, 1310753), hit(650000, 2, 1310753)],
+                "nextPageTimestamp": None}
+        query = AsyncMock(return_value={"report": {"code": a["code"], "events": page}})
+        await r.fetch_events(a, query, damage=True)
+        self.assertEqual(r.summarize([a], ROSTER)["Big Snore"][r.BAD], 50)
+        self.assertEqual(r.summarize([a], ROSTER)["Fu Ming"][r.BAD], 0)
+        self.assertNotIn(r.BAD, r.summarize([a, report()], ROSTER)["Big Snore"])

@@ -87,3 +87,17 @@ class ProbeTests(unittest.TestCase):
         with patch.object(probe, "api", side_effect=[M, OK, {**M, "instance_id": "v2"}]):
             with self.assertRaises(probe.ReleaseUncertain):
                 probe.probe("abc", "vol_test", "tag", "synthetic")
+
+    def test_wrapped_coverage_only_accepts_fixed_flags(self):
+        prefix = "READ_ONLY_PROBE_OK pending 0/0 0/0 1/1/1 verified wrapped="
+        flags = "1" + "0" * (len(probe.WRAPPED_LABELS) - 1)
+        for value in (flags, "private"):
+            reply = {"exit_code": 0, "stdout": prefix + value}
+            with patch.object(probe, "api", side_effect=[M, reply, M]), patch("builtins.print") as log:
+                if value == flags:
+                    probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_any_call("Wrapped counter present:", "Auction purchases")
+                else:
+                    with self.assertRaises(probe.ReleaseUncertain):
+                        probe.probe("abc", "vol_test", "tag", "synthetic")
+                    log.assert_not_called()

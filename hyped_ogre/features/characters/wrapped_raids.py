@@ -34,24 +34,34 @@ DETAIL = """query WrappedParticipants($code: String!) {
 }"""
 
 
+BAD = "Selected hazard damage taken (2026)"
+# Spell IDs from Forever combat logs. Exposure does not assign fault.
+HAZARDS = {
+    15847: "Tail Sweep", 1297588: "Breath",  # Onyxia, not Flame Breath
+    1272606: "Rain of Arrows", 1289130: "Hurricane",  # Hyjal
+    1305053: "Shadow Barrage", 1305343: "Shadow Pool", 1310753: "Mark of the Raven",
+}
 CASTS = """query WrappedCasts($code: String!, $left: Float!, $right: Float!, $filter: String!) {
   reportData { report(code: $code, allowUnlisted: false) {
     code events(dataType: Casts, startTime: $left, endTime: $right,
                 filterExpression: $filter, limit: 10000) { data nextPageTimestamp }
   } }
 }"""
+DAMAGE = CASTS.replace("WrappedCasts", "WrappedHazards").replace("dataType: Casts", "dataType: DamageTaken")
+HAZARD_FILTER = "ability.id in (" + ",".join(map(str, sorted(HAZARDS))) + ")"
 FILTER = "ability.id in (" + ",".join(map(str, sorted(CONSUME_IDS))) + ")"
 
 
-async def fetch_casts(report, query):
+async def fetch_events(report, query, *, damage=False):
     """Read only tracked spells, in bounded pages. Never persist raw events."""
     code = report["code"]
     left, right = 0, report["endTime"] - report["startTime"]
     if not numeric(right) or right <= 0:
         raise WCLReportError("Missing report duration.")
-    events = set()
+    events = [] if damage else set()
+    document, expression = (DAMAGE, HAZARD_FILTER) if damage else (CASTS, FILTER)
     for _ in range(MAX_PAGES):
-        data = await query(CASTS, {"code": code, "left": left, "right": right, "filter": FILTER})
+        data = await query(document, {"code": code, "left": left, "right": right, "filter": expression})
         source = data.get("report")
         if not isinstance(source, dict) or source.get("code") != code:
             raise WCLReportError("Missing cast report.")
@@ -61,21 +71,32 @@ async def fetch_casts(report, query):
         for event in page["data"]:
             if not isinstance(event, dict):
                 raise WCLReportError("Invalid cast.")
-            if event.get("type") != "cast":
+            if event["type"] != ("damage" if damage else "cast"):
                 continue
-            stamp, actor, spell = event["timestamp"], event["sourceID"], event["abilityGameID"]
+            stamp, actor, spell = event["timestamp"], event["targetID" if damage else "sourceID"], event["abilityGameID"]
             if not numeric(stamp) or type(actor) is not int or type(spell) is not int:
                 raise WCLReportError("Invalid cast data.")
-            if spell in CONSUME_IDS:
+            if damage:
+                # WCL amount already excludes overkill and absorbed damage.
+                if spell in HAZARDS:
+                    amount = event["amount"]
+                    if not numeric(amount) or amount < 0:
+                        raise WCLReportError("Invalid damage.")
+                    events.append((stamp, actor, amount))
+            elif spell in CONSUME_IDS:
                 events.add((stamp, actor, spell))
         cursor = page["nextPageTimestamp"]
         if cursor is None:
-            report["item_casts"] = events
+            report["hazard_damage" if damage else "item_casts"] = events
             return
         if not numeric(cursor) or not left < cursor <= right:
             raise WCLReportError("Invalid cast cursor.")
         left = cursor
     raise WCLReportError("Cast page limit reached.")
+
+
+async def fetch_casts(report, query):
+    await fetch_events(report, query)
 
 
 def participant_slug(name):
@@ -98,6 +119,7 @@ def summarize(reports, roster):
         if slug:
             matches.setdefault(slug, []).append(name)
     pulls = {}
+    include_damage = all("hazard_damage" in r for r in reports if isinstance(r, dict))
     include_items = all("item_casts" in report for report in reports if isinstance(report, dict))
     for report in reports:
         if not isinstance(report, dict) or not numeric(report.get("startTime")):
@@ -142,29 +164,37 @@ def summarize(reports, roster):
                         pair = counts.setdefault(actors[actor], [0, 0])
                         pair[0] += spell in POTION_IDS
                         pair[1] += 1
+            damage = {}
+            if include_damage:
+                for stamp, actor, amount in report["hazard_damage"]:
+                    if actor in actors and actor in players and left <= stamp < right:
+                        name = actors[actor]
+                        damage[name] = damage.get(name, 0) + amount
             left, right = start + left, start + right
             if not YEAR_START <= left < YEAR_END or right > YEAR_END:
                 continue
             for name in {actors[p] for p in players if p in actors}:
-                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0))))
+                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0)), damage.get(name, 0)))
     result = {}
     for (name, _), attempts in pulls.items():
         # Same participant + same encounter + substantially overlapping
         # absolute time = duplicate, even when a second log has different roster.
         unique = []
-        for left, right, kill, pots, uses in sorted(attempts):
+        for left, right, kill, pots, uses, taken in sorted(attempts):
             if unique:
-                a, b, won, prev_pots, prev_uses = unique[-1]
+                a, b, won, prev_pots, prev_uses, prev_taken = unique[-1]
                 overlap = min(b, right) - max(a, left)
                 if overlap > 0 and overlap >= 0.5 * min(b-a, right-left):
                     unique[-1] = (min(a, left), max(b, right), won or kill,
-                                  max(pots, prev_pots), max(uses, prev_uses))
+                                  max(pots, prev_pots), max(uses, prev_uses), max(taken, prev_taken))
                     continue
-            unique.append((left, right, kill, pots, uses))
+            unique.append((left, right, kill, pots, uses, taken))
         totals = result.setdefault(name, {KILLS: 0, PULLS: 0, HOURS: 0})
         totals[KILLS] += sum(row[2] for row in unique)
         totals[PULLS] += len(unique)
         totals[HOURS] += sum(b-a for a, b, *_ in unique)
+        if include_damage:
+            totals[BAD] = totals.get(BAD, 0) + sum(row[5] for row in unique)
         if include_items:
             for metric, index in ((POTIONS, 3), (CONSUMES, 4)):
                 totals[metric] = totals.get(metric, 0) + sum(row[index] for row in unique)
@@ -238,17 +268,18 @@ async def collect(roster, *, client=None):
             if not rows:
                 return {}, "No matching logged raid participants found."
             status = f"Warcraft Logs: {len(codes)} public guild reports checked."
-            try:
+            for damage, label in ((False, "Consumable awards"), (True, "Standing in Bad")):
                 for start in range(0, len(reports), 4):
                     results = await asyncio.gather(
-                        *(fetch_casts(report, query) for report in reports[start:start+4]),
-                        return_exceptions=True)
+                        *(fetch_events(report, query, damage=damage)
+                          for report in reports[start:start+4]), return_exceptions=True)
                     if any(isinstance(result, BaseException) for result in results):
-                        raise WCLReportError("Incomplete consumable coverage.")
-                return summarize(reports, roster), status
-            except (WCLReportError, aiohttp.ClientError, ValueError, TypeError, KeyError, TimeoutError):
-                return rows, status + " Consumable awards omitted due to incomplete cast data."
+                        status += f" {label} omitted due to incomplete data."
+                        break
+                else:
+                    rows = summarize(reports, roster)
+            return rows, status
     except (WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError):
         if rows:
-            return rows, "Warcraft Logs participation loaded. Consumable awards timed out."
+            return rows, "Warcraft Logs participation loaded. Additional awards timed out."
         return {}, "Warcraft Logs incomplete or unavailable; raid awards omitted."
