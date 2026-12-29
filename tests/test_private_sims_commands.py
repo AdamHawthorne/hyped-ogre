@@ -261,7 +261,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await task
             run.assert_awaited_once()
 
-    async def test_umbrinoth_is_an_equipped_only_private_tank_sim(self):
+    async def test_umbrinoth_empty_bags_are_an_equipped_only_private_tank_sim(self):
         from cogs.private_sims import LIVE_CHANNEL, PasteTank
         from sims.smoke import profile
         cog = self.bot.get_cog("PrivateSims")
@@ -269,7 +269,8 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         await cog.panel.tank.callback(ix)
         modal = ix.response.send_modal.await_args.args[0]
         self.assertIsInstance(modal, PasteTank)
-        self.assertEqual(len(modal.children), 1)
+        self.assertEqual(len(modal.children), 2)
+        self.assertFalse(modal.bags.required)
         data = dict(encounter="Umbrinoth", death=.52, tps=2336, dps=750.3,
                     dtps=688.2, iterations=500, duration=493, variation=22, hps=828)
         with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value=data) as run, \
@@ -324,3 +325,40 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await modal.on_submit(self.interaction(channel=LIVE_CHANNEL, owner=404))
             run.assert_awaited_once()
             store.assert_called_once()
+
+    async def test_umbrinoth_bag_modal_returns_private_file_and_never_publishes(self):
+        from cogs.private_sims import LIVE_CHANNEL
+        from sims.smoke import profile, bags
+        cog = self.bot.get_cog("PrivateSims")
+        ix = self.interaction(channel=LIVE_CHANNEL, owner=808)
+        await cog.panel.tank.callback(ix)
+        modal = ix.response.send_modal.await_args.args[0]
+        modal.equipped._value = json.dumps(profile)
+        modal.bags._value = json.dumps(bags)
+        items = list(profile["gear"]["items"])
+        items[0] = bags["items"][3]
+        data = dict(encounter="Umbrinoth", iterations=500, duration=493, variation=22, hps=828,
+                    rotation="Protection Warrior", death=.52, dtps=688, tps=2336, dps=750,
+                    search=dict(screened=1, bagCount=16, singles=1, combinations=0, failed=0,
+                                keepShield=True, screenIterations=50, names={"278315":"Test Helm"},
+                                finalists=[dict(items=items,death=.45,dtps=655,tps=2200,dps=712)]))
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value=data) as run, \
+                patch("cogs.sim_board.store") as store, patch.object(cog,"refresh") as refresh:
+            await modal.on_submit(ix)
+            ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            self.assertEqual(run.await_args.args[0]["bulkSettings"], bags)
+            self.assertTrue(run.await_args.kwargs["tank"])
+            response = ix.edit_original_response.await_args.kwargs
+            view = str(response["view"].to_components())
+            self.assertIn("attachment://umbrinoth-gear.txt", view)
+            self.assertIn("55.0% survival", view)
+            self.assertIn("Head → Test Helm", view)
+            self.assertEqual(response["attachments"][0].filename, "umbrinoth-gear.txt")
+            self.assertIn("Test Helm", response["attachments"][0].fp.read().decode())
+            malformed = self.interaction(channel=LIVE_CHANNEL,owner=808)
+            modal.bags._value = "not json"
+            await modal.on_submit(malformed)
+            self.assertIn("40 bag items", malformed.edit_original_response.await_args.kwargs["content"])
+            run.assert_awaited_once()
+            store.assert_not_called()
+            refresh.assert_not_called()

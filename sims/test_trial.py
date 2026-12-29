@@ -129,3 +129,71 @@ class RotationRules(unittest.TestCase):
             self.assertIn("Backstab", text)
             self.assertIn("Sinister Strike", text)
             self.assertIn("v1.0.164", text)
+
+
+class UmbrinothGear(unittest.TestCase):
+    def setUp(self):
+        from sims.smoke import profile
+        self.worn = profile["gear"]["items"]
+        self.result = dict(encounter="Umbrinoth", iterations=500, hps=828, duration=493, variation=22,
+                           rotation="Protection Warrior", death=.52, dtps=688.2, dps=750.3, tps=2336,
+                           search=dict(screened=7, bagCount=9, singles=10, combinations=12, failed=0,
+                                       names={}, keepShield=True, finalists=[], screenIterations=44))
+
+    def candidate(self, name, death, dtps=670, tps=2300, dps=750):
+        items = list(self.worn)
+        search = self.result["search"]
+        item_id = len(search["finalists"]) + 1
+        items[0] = {"id":item_id}
+        search["names"][str(item_id)] = name
+        search["finalists"].append(dict(items=items, death=death, dtps=dtps, tps=tps, dps=dps))
+
+    def test_survival_first_then_damage_taken_then_threat(self):
+        from cogs.umbrinoth import comparison
+        self.candidate("Fragile", .62, dtps=400, dps=5000)
+        self.candidate("Robust", .34, dtps=690, tps=2000)
+        self.candidate("Strong", .34, dtps=690, tps=2400)
+        msg, report = comparison(self.result, self.worn)
+        self.assertIn("Best tested set · 66.0% survival", msg)
+        self.assertIn("+18.0 pp", msg)
+        self.assertLess(msg.index("Strong"), msg.index("Robust"))
+        self.assertLess(msg.index("Robust"), msg.index("Fragile"))
+        self.assertIn("3. 48.0% survival · 260 deaths · Equipped", msg)
+        self.assertIn("Top two tied", msg)
+        self.assertEqual(report.count("Ranged · "), 4)
+        self.assertIn("Head → Strong", report)
+        self.assertNotIn("MiB", msg + report)
+        self.assertLess(len(msg.encode("utf-16-le")), 7000)
+
+    def test_keep_current_when_alternatives_are_worse(self):
+        from cogs.umbrinoth import comparison
+        self.candidate("Weaker", .52, dtps=704, tps=6000)
+        self.candidate("Same", .52, dtps=688.2, tps=2336)
+        msg, _ = comparison(self.result, self.worn)
+        self.assertIn("Equipped ranks first", msg)
+        self.assertIn("1. 48.0% survival · 260 deaths · Equipped", msg)
+        self.assertLess(msg.index("Same"),msg.index("Weaker"))
+
+    def test_bag_validation_and_same_base_request(self):
+        from cogs.umbrinoth import request
+        from sims.smoke import bags, profile
+        data = request(profile, bags)
+        self.assertEqual(data.pop("bulkSettings"), bags)
+        self.assertEqual(data, request(profile))
+        for bad in ({"items":[{"id":1}]*41},{"items":[{"id":-1}]},{"items":"broken"},{}):
+            with self.assertRaises((KeyError,ValueError)):
+                request(profile,bad)
+        with self.assertRaises(ValueError):
+            request(dict(profile,spec="fury"),bags)
+
+    def test_no_usable_bags_and_pair_alignment(self):
+        from cogs.umbrinoth import comparison, _gear
+        msg, report = comparison(self.result,self.worn)
+        self.assertIn("No compatible changes",msg)
+        self.assertEqual(report,"")
+        self.result["search"]["failed"] = 2
+        self.assertIn("No alternative set finished", comparison(self.result,self.worn)[0])
+        gear = list(self.worn)
+        gear[12:14] = [{"id":18466}, gear[12]]
+        changes, _ = _gear(gear, self.worn, {"18466":"New Trinket"})
+        self.assertEqual(changes, "Trinket 2 → New Trinket")

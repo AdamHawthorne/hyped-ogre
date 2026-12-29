@@ -192,6 +192,11 @@ def verify_umbrinoth():
         print("SURVIVAL_OK", key, result["resources"], search["screened"], search["singles"],
               search["combinations"], search["screenIterations"], search["failed"],
               [(x["death"],round(x["dtps"],2)) for x in finalists],flush=True)
+        message, report = umbrinoth.comparison(result, fixture["gear"]["items"])
+        assert "Unknown item" not in report and "survival" in message
+        assert len(message.encode("utf-16-le")) < 7200
+        if key == "protwar":
+            print("BEST_GEAR", message.replace("\n"," / "),flush=True)
         assert 0 < len(finalists) <= 3 and search["failed"] == 0
         assert search["singles"] >= search["screened"] > 0
         assert search["combinations"] <= 26
