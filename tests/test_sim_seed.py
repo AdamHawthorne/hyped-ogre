@@ -73,7 +73,7 @@ class RaiderImport(IsolatedAsyncioTestCase):
             self.assertNotIn("bulkSettings",run.await_args.args[0])
         self.refresh.assert_awaited_once_with(99)
         self.assertEqual([r[-1] for r in sim_board.store(99)[1]], [610,480])
-        self.assertEqual(sim_seed.checkpoint(99),dict(complete=True,pending=[],total=3,missing=1,skipped=1,scored=1,failed=0))
+        self.assertEqual(sim_seed.checkpoint(99),dict(rules=sim_seed.sim_local.RULES,complete=True,pending=[],total=3,missing=1,skipped=1,scored=1,failed=0))
 
     async def test_worker_serialises_and_rechecks_rank(self):
         self.add(1,"Big Snore")
@@ -107,3 +107,12 @@ class RaiderImport(IsolatedAsyncioTestCase):
             await self.run_batch()
             self.assertEqual(run.await_count,3)
             self.assertEqual([r[1] for r in sim_board.store(99)[1]], ["Big Snore","Other Warrior"])
+
+    async def test_previous_rules_do_not_suppress_new_raider_sims(self):
+        self.add(1, "Big Snore")
+        sim_seed.checkpoint(99, {"complete":True, "pending":[]})
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value={"dps":501}) as run:
+            await self.run_batch()
+            await self.run_batch()
+            run.assert_awaited_once()
+            self.assertEqual(sim_board.store(99)[1], [("Warrior","Big Snore","Protection",501)])

@@ -53,10 +53,14 @@ def checkpoint(channel, state=None):
         if state is None:
             row = db.execute("SELECT state FROM raider_seed WHERE channel=?", (channel,)).fetchone()
             if row:
-                return json.loads(row[0])
+                saved = json.loads(row[0])
+                # Pre-elixir checkpoints have no rules key. Never reuse old
+                # completion markers when the leaderboard starts a new model.
+                if saved.get("rules") == sim_local.RULES:
+                    return saved
             rows = raiders()
             pending = [[r["character_id"], r["export_id"]] for r in rows if r["export_id"]]
-            state = dict(pending=pending, total=len(rows), missing=len(rows)-len(pending),
+            state = dict(rules=sim_local.RULES, pending=pending, total=len(rows), missing=len(rows)-len(pending),
                          skipped=0, scored=0, failed=0, complete=False)
         db.execute("INSERT OR REPLACE INTO raider_seed VALUES (?,?)", (channel, json.dumps(state)))
         return state

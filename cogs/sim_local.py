@@ -22,7 +22,10 @@ def memory():
 
 # Only these fields from an addon export may reach the engine. Presets, raid
 # settings, consumables and the encounter always come from the pinned release.
-RULES = "Patchwerk · v1.0.161 · 2"
+RULES = "Patchwerk · v1.0.161 · 3"
+# WoWSims Forever v1.0.161: Nature Power and Fire Power. Apply the same
+# school bonuses to hybrid damage and item effects as to caster abilities.
+SCHOOL_ELIXIRS = (250343, 6373)
 PROFILES = {
     "Druid": {"Balance":"balance", "Feral":"cat", "Guardian":"bear"},
     "Hunter": {"Beast Mastery":"hunter", "Marksmanship":"hunter", "Survival":"hunter"},
@@ -59,9 +62,9 @@ def identity(profile):
 
 def consumes(key):
     if key in CASTERS:
-        return dict(flaskId=13512, foodId=13933, elixirIds=[13454,250341],
+        return dict(flaskId=13512, foodId=13933, elixirIds=[13454,250341,*SCHOOL_ELIXIRS],
                     mhImbueId=20750, resourcePotId=13444, offensivePotId=250937)
-    setup = dict(flaskId=274274, foodId=20452, elixirIds=[13452], extraIds=[12451,12460],
+    setup = dict(flaskId=274274, foodId=20452, elixirIds=[13452,*SCHOOL_ELIXIRS], extraIds=[12451,12460],
                  mhImbueId=18262, ohImbueId=18262, offensivePotId=250943)
     if key == "rogue":
         setup.update(mhWeaponImbueId=8928, ohWeaponImbueId=8985)

@@ -73,3 +73,13 @@ class PrivateTrial(unittest.TestCase):
                 sim_board.store(123, message=456, score=("Warrior","Big Snore","Protection",550))
             self.assertEqual(sim_board.store(123), (456, []))
             self.assertIn("3,000", sim_local.render({"dps":540, "usage":"test"}, [])[0])
+
+    def test_school_elixirs_cover_all_presets_without_changing_food(self):
+        for specs in sim_local.PROFILES.values():
+            for key in specs.values():
+                with self.subTest(key=key):
+                    setup = sim_local.consumes(key)
+                    caster = key in sim_local.CASTERS
+                    self.assertEqual(setup["foodId"], 13933 if caster else 20452)
+                    existing = [13454, 250341] if caster else [13452]
+                    self.assertEqual(setup["elixirIds"], [*existing, 250343, 6373])
