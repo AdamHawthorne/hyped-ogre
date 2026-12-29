@@ -158,7 +158,7 @@ class UmbrinothGear(unittest.TestCase):
         self.assertIn("+18.0 pp", msg)
         self.assertLess(msg.index("Strong"), msg.index("Robust"))
         self.assertLess(msg.index("Robust"), msg.index("Fragile"))
-        self.assertIn("3. 48.0% survival · 260 deaths · Equipped", msg)
+        self.assertIn("Equipped · 48.0% survival · 260/500 deaths", msg)
         self.assertIn("Top two tied", msg)
         self.assertEqual(report.count("Ranged · "), 4)
         self.assertIn("Head → Strong", report)
@@ -171,7 +171,7 @@ class UmbrinothGear(unittest.TestCase):
         self.candidate("Same", .52, dtps=688.2, tps=2336)
         msg, _ = comparison(self.result, self.worn)
         self.assertIn("Equipped ranks first", msg)
-        self.assertIn("1. 48.0% survival · 260 deaths · Equipped", msg)
+        self.assertIn("Equipped · 48.0% survival · 260/500 deaths", msg)
         self.assertLess(msg.index("Same"),msg.index("Weaker"))
 
     def test_bag_validation_and_same_base_request(self):
@@ -206,7 +206,7 @@ class UmbrinothGear(unittest.TestCase):
         self.candidate("Robust", .34, dps=730)
         msg, report = comparison(self.result, self.worn)
         self.assertIn("1. 980.0 DPS · +229.7 DPS", msg)
-        self.assertIn("2. 750.3 DPS · Equipped", msg)
+        self.assertIn("Equipped · 750.3 DPS", msg)
         self.assertIn("500 fights per final set", msg)
         self.assertIn("time limit", report)
         self.assertNotIn("survival", msg)
@@ -215,3 +215,18 @@ class UmbrinothGear(unittest.TestCase):
         msg, report = comparison(self.result, self.worn)
         self.assertIn("750.3 DPS · Equipped", msg)
         self.assertFalse(report)
+
+    def test_five_alternatives_in_addition_to_better_equipped(self):
+        from cogs.umbrinoth import comparison
+        for n in range(5):
+            self.candidate("Helm "+str(n), .6+n/100, dps=680-n)
+        for damage in (False,True):
+            self.result.update(byDPS=damage,hps=0 if damage else 828)
+            msg,report = comparison(self.result,self.worn)
+            self.assertIn("Equipped ranks first",msg)
+            self.assertIn("5 compared",msg)
+            self.assertEqual(msg.count("Head → Helm"),5)
+            self.assertIn("**5. ",msg)
+            self.assertNotIn("**6. ",msg)
+            self.assertEqual(report.count("Ranged · "),6)
+            self.assertLess(len(msg.encode("utf-16-le")),7200)

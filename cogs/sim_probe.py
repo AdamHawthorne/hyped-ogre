@@ -8,7 +8,7 @@ import urllib.request
 
 
 def check_live_panel(guild, headers):
-    from cogs.private_sims import LIVE_CHANNEL, SUMMARY, RUN_ID, TANK_ID, BEST_ID, ART
+    from cogs.private_sims import LIVE_CHANNEL, SUMMARY, RUN_ID, UMBRINOTH_ID, ART
 
     def read(path):
         url = "https://discord.com/api/v10/" + path
@@ -31,9 +31,8 @@ def check_live_panel(guild, headers):
         return "unexpected-layout"
     if (intro["components"][0]["content"] != SUMMARY
             or intro["accessory"]["media"]["url"] != ART
-            or len(buttons) != 3 or buttons[2].get("custom_id") != BEST_ID
-            or buttons[2].get("disabled") or buttons[2].get("label") != "Umbrinoth · Best Gear"
-            or any(b.get("style") != 2 for b in buttons) or buttons[1].get("custom_id") != TANK_ID
+            or len(buttons) != 2 or buttons[1].get("label") != "Umbrinoth Sim"
+            or any(b.get("style") != 2 for b in buttons) or buttons[1].get("custom_id") != UMBRINOTH_ID
             or buttons[1].get("disabled") or buttons[0].get("custom_id") != RUN_ID
             or buttons[0].get("label") != "Sim"
             or buttons[0].get("disabled")):
