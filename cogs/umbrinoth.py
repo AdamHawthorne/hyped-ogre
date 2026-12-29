@@ -49,3 +49,17 @@ def request(profile):
                 explosiveId=18588, mhImbueId=20750, extraIds=[10646,12460],
                 elixirIds=[21546,13454,250335,250341,13445,250350,13452], defensivePotId=13455)
     return payload
+
+
+def render(result):
+    if result["encounter"] != "Umbrinoth":
+        raise ValueError("Wrong encounter")
+    return (
+        f"### Umbrinoth · {result['death']:.1%} simulated death rate\n"
+        f"-# • Damage taken · **{result['dtps']:,.1f}/s**\n"
+        f"-# • Threat · **{result['tps']:,.1f}/s**\n"
+        f"-# • Damage dealt · **{result['dps']:,.1f} DPS**\n"
+        f"-# {result['iterations']:,} fights · {result['duration']} ± {result['variation']}s · "
+        f"{result['hps']:,.0f} reference HPS\n"
+        "-# Modelled healing, soaks and adds · Equipped gear only · Private result"
+    )

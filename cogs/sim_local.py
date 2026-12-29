@@ -118,13 +118,13 @@ def request(profile, bags=None):
     return payload
 
 
-async def run(payload):
+async def run(payload, *, tank=False):
     start = time.monotonic()
     free = memory()
     if free < 128:
         return {"error": f"Skipped with {free} MiB available. Trial requires 128 MiB."}
     proc = await asyncio.create_subprocess_exec(
-        "/usr/bin/nice", "-n", "15", "/engine", stdin=-1, stdout=-1, stderr=-3,
+        "/usr/bin/nice", "-n", "15", "/engine", *(["umbrinoth"] if tank else []), stdin=-1, stdout=-1, stderr=-3,
         env={"GOMAXPROCS": "1", "GOMEMLIMIT": "64MiB"})
     peak = 0
     minimum = free
