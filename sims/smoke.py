@@ -182,6 +182,38 @@ def verify_umbrinoth():
         assert (row["targets"],row["duration"],row["variation"],row["hps"]) == (22,493,22,828)
         assert row["dps"] > 0 and row["dtps"] > 0 and row["tps"] > 0 and 0 <= row["death"] <= 1
         assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 112 * 1024
+        # Exercise the same single-worker and memory guards used in Discord.
+        sample_bags = bags if key == "protwar" else {"items":[{"id":18466},{"id":13209}]}
+        result = asyncio.run(run(umbrinoth.request(fixture, sample_bags), tank=True))
+        assert "error" not in result, result
+        assert all(result[k] == row[k] for k in ("death","dtps","tps","dps","iterations")), result
+        search = result["search"]
+        finalists = search["finalists"]
+        print("SURVIVAL_OK", key, result["resources"], search["screened"], search["singles"],
+              search["combinations"], search["screenIterations"], search["failed"],
+              [(x["death"],round(x["dtps"],2)) for x in finalists],flush=True)
+        message, report = umbrinoth.comparison(result, fixture["gear"]["items"])
+        assert "Unknown item" not in report and "survival" in message
+        assert len(message.encode("utf-16-le")) < 7200
+        if key == "protwar":
+            print("BEST_GEAR", message.replace("\n"," / "),flush=True)
+        assert 0 < len(finalists) <= 3 and search["failed"] == 0
+        assert search["singles"] >= search["screened"] > 0
+        assert search["combinations"] <= 26
+        assert result["resources"]["peak"] < 112 and result["resources"]["ms"] < 60000
+        scores = [(x["death"],x["dtps"],-x["tps"]) for x in finalists]
+        assert scores == sorted(scores)
+        if key == "protwar":
+            assert search["keepShield"] and search["combinations"] > 0 and len(finalists) == 3
+            assert all(x["items"][15]["id"] in (19321,278992) for x in finalists)
+        available = {(item.get("id"),item.get("enchant",0)) for item in
+                     fixture["gear"]["items"] + sample_bags["items"]}
+        for x in finalists:
+            assert 0 <= x["death"] <= 1 and x["dtps"] > 0 and x["tps"] > 0
+            for item in x["items"]:
+                if item.get("id"):
+                    assert (item["id"],item.get("enchant",0)) in available, item
+                    assert search["names"][str(item["id"])]
 
 
 if __name__ == "__main__" and "--live" not in sys.argv:

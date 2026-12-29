@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y protobuf-compiler make && go install go
 WORKDIR /src
 RUN git clone --depth 1 --branch v1.0.164 https://github.com/wowsims/forever.git . && test "$(git rev-parse HEAD)" = af82f5636f70f6e505d255b19d88f8f8a6f3e776
 RUN make sim/core/proto/api.pb.go
-COPY sims/main.go sims/presets.go ./cmd/ogre/
+COPY sims/main.go sims/presets.go sims/survival.go ./cmd/ogre/
 RUN CGO_ENABLED=0 go build -tags=with_db -o /engine ./cmd/ogre
 RUN /engine catalog
 

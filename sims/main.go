@@ -37,8 +37,8 @@ func main() {
         if item.GetId() != 0 && core.GetItemByID(item.GetId()) == nil { os.Exit(6) }
     }
     if isTankSim {
-        if req.BulkSettings != nil || len(base.Raid.Tanks) != 1 { os.Exit(2) }
-        runUmbrinoth(base, player)
+        if len(base.Raid.Tanks) != 1 || len(player.GetEquipment().GetItems()) != 17 || len(req.GetBulkSettings().GetItems()) > 40 { os.Exit(2) }
+        runUmbrinoth(base, player, req.BulkSettings)
         return
     }
     const boardIterations = 3000

@@ -2,11 +2,11 @@
 from cogs import sim_local
 
 
-def request(profile):
+def request(profile, bags=None):
     _, _, key = sim_local.identity(profile)
     if key not in sim_local.TANKS:
         raise ValueError("Tank export required")
-    payload = sim_local.request(profile)
+    payload = sim_local.request(profile, bags)
     base = payload["baseRequest"]
     raid = base["raid"]
     party = raid["parties"][0]
@@ -64,3 +64,91 @@ def render(result):
         "-# Modelled healing, soaks and adds · Equipped gear only · Private result"
         + (f"\n-# APL · {result['rotation']}" if result.get("rotation") else "")
     )
+
+
+def _fingerprint(item):
+    item = item or {}
+    return tuple(item.get(field, 0) for field in ("id", "randomSuffix", "enchant"))
+
+
+def _gear(items, equipped, names):
+    """Align retained rings and trinkets before describing replacements."""
+    items = list(items)
+    if len(items) != len(sim_local.SLOTS) or len(equipped) != len(items):
+        raise ValueError("Incomplete tank set")
+    for first in (10, 12):
+        pair = items[first:first+2]
+        old = [_fingerprint(x) for x in equipped[first:first+2]]
+        def matches(order):
+            return sum(_fingerprint(x) == y for x, y in zip(order, old))
+        if matches(pair[::-1]) > matches(pair):
+            items[first:first+2] = pair[::-1]
+    changes, full = [], []
+    for slot, item, worn in zip(sim_local.SLOTS, items, equipped):
+        current, previous = _fingerprint(item), _fingerprint(worn)
+        name = names.get(str(current[0]), "Unknown item") if current[0] else "Empty"
+        full.append(f"{slot} · {name}")
+        if current == previous:
+            continue
+        if current[0] == previous[0]:
+            name += " (suffix changed)" if current[1] != previous[1] else " (enchant changed)"
+        changes.append(f"{slot} → {name}")
+    return " · ".join(changes), full
+
+
+def comparison(result, equipped):
+    if result["encounter"] != "Umbrinoth":
+        raise ValueError("Wrong encounter")
+    search = result.get("search")
+    if not search:
+        return render(result), ""
+    if not search["finalists"]:
+        reason = ("No alternative set finished the simulation." if search["failed"] else
+                  "No compatible changes found. Check for duplicates or incompatible items.")
+        return render(result) + "\n" + reason, ""
+
+    fights = result["iterations"]
+    baseline = dict(result, items=equipped)
+    ranked = sorted([baseline, *search["finalists"]],
+                    key=lambda row: (row["death"], row["dtps"], -row["tps"]))
+    winner = ranked[0]
+    best = "Equipped ranks first" if winner is baseline else "Best tested set"
+    coverage = (f"{search['screened']}/{search['bagCount']} bag items tested · "
+                f"{search['singles']} single swaps + {search['combinations']} combinations")
+    conditions = (f"{fights:,} fights per final set · {result['duration']} ± {result['variation']}s · "
+                  f"{result['hps']:,.0f} reference HPS")
+    rules = "Fewest deaths, then lower damage taken per second, then higher threat."
+    lines = [f"### Umbrinoth · {best} · {1-winner['death']:.1%} survival",
+             f"-# Equipped · {1-result['death']:.1%} survival · {round(fights*result['death'])}/{fights} deaths",
+             f"-# {conditions}", f"-# {coverage}"]
+    report = ["Umbrinoth · Progression tank gear", conditions, coverage, rules,
+              f"APL · {result['rotation']}",
+              f"Initial screening used {search['screenIterations']} fights per set.",
+              "The search samples combinations. Only the final sets below have confirmed scores.",
+              "Survival changes are percentage points compared with equipped gear."]
+    if search["keepShield"]:
+        report.append("Shield retained throughout the search.")
+    if search["failed"]:
+        lines.append(f"-# {search['failed']} simulations excluded after errors.")
+        report.append(lines[-1][3:])
+    # These are observed results under one healing model. Do not present
+    # small differences as certainty, even when a tie-breaker picked a winner.
+    gap = round(fights*ranked[1]["death"]) - round(fights*winner["death"])
+    if gap == 0:
+        note = "Top two tied on deaths. Lower damage taken wins, then higher threat."
+    else:
+        note = "Small gaps may be simulation noise. Your raid’s healing and soaks will vary."
+    report.append(note)
+    for rank, row in enumerate(ranked, 1):
+        changes, full = _gear(row["items"], equipped, search["names"])
+        deaths = round(fights*row["death"])
+        delta = (result["death"] - row["death"]) * 100
+        tag = "Equipped" if row is baseline else f"{delta:+.1f} pp"
+        title = f"{rank}. {1-row['death']:.1%} survival · {deaths} deaths · {tag}"
+        metrics = f"{row['dtps']:,.1f} DTPS · {row['tps']:,.1f} TPS · {row['dps']:,.1f} DPS"
+        lines.extend([f"**{title}**", f"-# {metrics}"])
+        if changes:
+            lines.append("-# " + (changes if len(changes) <= 450 else "See changes in umbrinoth-gear.txt"))
+        report.extend(["", title, metrics, changes or "Equipped gear", *full])
+    lines.extend([f"-# {note}", f"-# APL · {result['rotation']} · Private comparison"])
+    return "\n".join(lines), "\n".join(report)

@@ -67,13 +67,13 @@ def leaderboard(rows):
     return pages
 
 
-def result_view(klass, name, spec, content, has_file):
+def result_view(klass, name, spec, content, has_file, *, filename="top-gear.txt"):
     headline, _, body = content.partition("\n")
     parts = [header(f"## {markup(klass)} {name} · {spec}\n{headline}")]
     if body:
         parts.append(discord.ui.TextDisplay(body))
     if has_file:
-        parts.append(discord.ui.File("attachment://top-gear.txt"))
+        parts.append(discord.ui.File(f"attachment://{filename}"))
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.Container(*parts, accent_color=GOLD))
     return view
@@ -111,13 +111,17 @@ class PasteTank(discord.ui.Modal, title="Umbrinoth · Tank Sim"):
     equipped = discord.ui.TextInput(
         label="Equipped /wse export · tank only", style=discord.TextStyle.paragraph,
         placeholder="Protection Warrior, Protection Paladin or Feral Bear", max_length=4000)
+    bags = discord.ui.TextInput(
+        label="Bagged gear (optional)", style=discord.TextStyle.paragraph,
+        placeholder="Paste up to 40 bag items as JSON to compare survival. Leave blank for equipped gear only.",
+        required=False, max_length=4000)
 
     def __init__(self, cog):
         super().__init__(timeout=600)
         self.cog = cog
 
     async def on_submit(self, interaction):
-        await self.cog.submit(interaction, self.equipped.value, None, tank=True)
+        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None, tank=True)
 
 
 class TankButton(discord.ui.Button):
@@ -292,13 +296,14 @@ class PrivateSims(commands.Cog):
                 bag_data = await decode(bags) if bags else None
                 name = sim_board.character_name(profile)
                 klass, spec, _ = sim_local.identity(profile)
-                payload = umbrinoth.request(profile) if tank else sim_local.request(profile, bag_data, choice=choice)
+                payload = umbrinoth.request(profile, bag_data) if tank else sim_local.request(profile, bag_data, choice=choice)
             except sim_local.RotationError as exc:
                 await edit(content=str(exc))
                 return
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, discord.HTTPException):
                 if tank:
-                    await edit(content="Paste a full level 60 /wse export for Protection Warrior, Protection Paladin or Bear.")
+                    await edit(content="Paste a full level 60 /wse export for Protection Warrior, Protection Paladin or Bear. "
+                                       "Use up to 40 bag items in the second box or leave it empty.")
                     return
                 await edit(content="Use the full level 60 Forever DPS or tank character export in the first box. "
                                    "Paste up to 40 bag items in the second box or leave it empty.")
@@ -318,14 +323,16 @@ class PrivateSims(commands.Cog):
                                if live_access(interaction) else result["error"])
                     return
                 if tank:
-                    content = umbrinoth.render(result)
-                    await edit(content=None, view=result_view(klass, name, spec, content, False),
-                               attachments=[], allowed_mentions=NONE)
+                    content, report = umbrinoth.comparison(result, profile["gear"]["items"])
+                    filename = "umbrinoth-gear.txt"
+                    card = result_view(klass, name, spec, content, bool(report), filename=filename)
+                    files = [discord.File(io.BytesIO(report.encode()), filename=filename)] if report else []
+                    await edit(content=None, view=card, attachments=files, allowed_mentions=NONE)
                     return
                 content, report = sim_local.render(result, profile["gear"]["items"])
                 score = (klass, name, spec, result["dps"])
             except (ValueError, TypeError, KeyError, OSError, TimeoutError, AttributeError):
-                await edit(content="The tank sim did not finish. Please try again later." if tank
+                await edit(content="The tank sim did not finish. Try fewer bag items or equipped gear only." if tank
                            else "The sim did not finish. Try equipped gear alone or a smaller bag selection.")
                 return
             try:
