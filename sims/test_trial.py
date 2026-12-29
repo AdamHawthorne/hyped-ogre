@@ -47,3 +47,28 @@ class PrivateTrial(unittest.TestCase):
         self.assertIn("Off hand → Empty", message)
         self.assertNotIn("12345", message + report)
         self.assertIn("+12.0", message)
+
+    def test_comparisons_use_final_baseline_and_preserve_top_five(self):
+        old = [{"id": 1}] * 17
+        rows = [{"dpsMetrics": {"avg": x}, "gear": {"items": [{"id": 2}] + old[1:]}}
+                for x in range(206, 211)]
+        result = {"names": {"1":"Old", "2":"New"}, "usage":"test", "dps":201,
+                  "screened":15, "bagCount":16, "singles":19, "combinations":26,
+                  "ranking": {"baseline": {"dpsMetrics":{"avg":200}}, "topResults":rows}}
+        message, report = sim_local.render(result, old)
+        self.assertIn("201.0 DPS · 3,000", message)
+        self.assertIn("2,000 iterations each vs equipped 200.0", message)
+        self.assertIn("15/16", message)
+        self.assertIn("19 swaps + 26 combinations", message)
+        self.assertIn("1. 210.0 DPS (+10.0 · +5.00%)", message)
+        self.assertIn("5. 206.0 DPS (+6.0 · +3.00%)", report)
+        self.assertLessEqual(len(message), 4096)
+
+    def test_new_scores_do_not_mix_with_old_rules(self):
+        import tempfile
+        from cogs import sim_board
+        with tempfile.TemporaryDirectory() as path, patch.dict("os.environ", DB_PATH=path+"/bot.db"):
+            with patch.object(sim_board, "RULES", "Patchwerk · v1.0.161 · 1"):
+                sim_board.store(123, message=456, score=("Warrior","Big Snore","Protection",550))
+            self.assertEqual(sim_board.store(123), (456, []))
+            self.assertIn("3,000", sim_local.render({"dps":540, "usage":"test"}, [])[0])

@@ -1,4 +1,4 @@
-"""Bounded local trial for one level-60 protection warrior."""
+"""Bounded local trial for level-60 Forever characters."""
 import asyncio
 import json
 import os
@@ -22,7 +22,7 @@ def memory():
 
 # Only these fields from an addon export may reach the engine. Presets, raid
 # settings, consumables and the encounter always come from the pinned release.
-RULES = "Patchwerk · v1.0.161 · 1"
+RULES = "Patchwerk · v1.0.161 · 2"
 PROFILES = {
     "Druid": {"Balance":"balance", "Feral":"cat", "Guardian":"bear"},
     "Hunter": {"Beast Mastery":"hunter", "Marksmanship":"hunter", "Survival":"hunter"},
@@ -162,12 +162,12 @@ def render(result, equipped):
     ranking = result.get("ranking")
     baseline = ranking["baseline"]["dpsMetrics"]["avg"] if ranking else result["dps"]
     title = "Top Gear" if ranking else "Quick Sim"
-    lines = [f"**{title}** · Equipped {result.get('dps', baseline):,.1f} DPS", result["usage"],
+    lines = [f"**{title}** · Equipped {result.get('dps', baseline):,.1f} DPS · 3,000 iterations", result["usage"],
              "Patchwerk · 180s · fixed buffs and consumables"]
     if not ranking:
         if result.get("noChanges"):
-            lines.append("No alternative sets found in the supplied items.")
-        return "\n".join(lines + ["1,000 iterations"]), ""
+            lines.append("No compatible alternative sets found. Check for duplicates or unknown items.")
+        return "\n".join(lines), ""
     names = result["names"]
 
     def label(item):
@@ -176,7 +176,10 @@ def render(result, equipped):
         return names.get(str(item["id"])) or "Unknown item"
 
     rows = sorted(ranking["topResults"], key=lambda r: -r["dpsMetrics"]["avg"])
-    lines.append(f"Sample of {len(rows)} sets · 250 iterations each vs {baseline:,.1f} DPS")
+    if "screened" in result:
+        lines.append(f"{result['screened']}/{result['bagCount']} bag items produced distinct swaps · "
+                     f"{result['singles']} swaps + {result['combinations']} combinations screened")
+    lines.append(f"**Top {len(rows)} tested** · 2,000 iterations each vs equipped {baseline:,.1f} DPS")
     report = lines.copy()
     for rank, row in enumerate(rows, 1):
         dps = row["dpsMetrics"]["avg"]
@@ -189,13 +192,16 @@ def render(result, equipped):
             full.append(f"{slot}: {current}")
             if item.get("id") != old.get("id"):
                 changes.append(f"{slot} → {current}")
+            elif item.get("randomSuffix", 0) != old.get("randomSuffix", 0):
+                changes.append(f"{slot} → {current} (suffix changed)")
             elif item.get("enchant", 0) != old.get("enchant", 0):
                 changes.append(f"{slot} → {current} (enchant changed)")
-        score = f"{rank}. {dps:,.1f} DPS ({dps-baseline:+,.1f})"
+        percent = f" · {(dps / baseline - 1):+.2%}" if baseline > 0 else ""
+        score = f"{rank}. {dps:,.1f} DPS ({dps-baseline:+,.1f}{percent})"
         swaps = " · ".join(changes) or "Equipped"
         report.extend(["", score, swaps, *full])
         lines.append(f"**{score}** · {swaps}")
-    while len("\n".join(lines)) > 1890:
+    while len("\n".join(lines)) > 3850:
         lines.pop()
     lines.append("Full sets and changes in top-gear.txt")
     return "\n".join(lines), "\n".join(report)
