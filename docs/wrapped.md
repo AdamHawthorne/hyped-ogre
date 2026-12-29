@@ -109,17 +109,20 @@ the same pull. Cast pages are filtered by ability ID and bounded. Incomplete
 cast coverage omits both new awards while retaining participation. The new
 counters use existing preview storage and do not alter previous snapshots.
 
-### Standing in Bad
+### Swept Away and economy awards
 
-Ranks cumulative damage received from selected hazards on completed raid
-pulls, including wipes. Tracks Onyxia’s Tail Sweep and Breath, Hyjal’s Rain
-of Arrows and Hurricane, and Sonya’s Shadow Barrage, Shadow Pool and Mark
-of the Raven. Excludes tank kicks, melee, raid-wide pulses and unlisted spells.
-This measures exposure. Roots, other players’ movement and attendance can all
-affect totals. The value uses Warcraft Logs damage amount on the target.
-Overlapping uploads use the larger total per character and pull. Incomplete
-damage coverage suppresses this award independently of consumable counts.
+New owner previews count Onyxia Tail Sweep (15847) connections per character,
+including absorbed hits reported by WCL. No credits for pets, misses, immunities,
+other bosses or casts without a hit. The same character and timestamp count once.
+The higher count wins for overlapping uploads of the same pull. Other raids
+skip this event query. Existing damage readings are never converted to hits.
 
-The read-only release check can report which predefined English statistics
-are present in the latest daily Wrapped snapshot. No player names, values
-or arbitrary API strings are returned. Currency units are not inferred.
+Economy awards appear for uniquely matched, positive Blizzard lifetime
+statistics. They include peak holdings, total and daily earnings, loot, quests,
+vendors, auctions and spending. Money rankings show the category and placement
+without guessing the unit. Auction purchases and listings show counts. Missing
+statistics and ambiguous IDs produce no award. Auction House MVP remains the
+combat consumables award.
+
+The introduction release checks WCL coverage read-only using the latest daily
+roster. Only aggregate report and hit counts are returned.

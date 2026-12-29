@@ -137,6 +137,29 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             await picker.choose(it)
             fetch.assert_not_called()
 
+    def test_economy_discovery_and_currency_safety(self):
+        metric = "Gold earned from auctions [919]"
+        rows = {"Big Snore": {metric: 12123456, "Auctions posted [100]": 31},
+                "Fu Ming": {metric: 12123456}}
+        snap = w.Snapshot(rows, int(time.time()))
+        body = "\n".join(e.description for e in v.awards_pages(snap))
+        self.assertIn("Wolf of Orgrimmar", body)
+        self.assertIn("31** auctions posted", body)
+        self.assertIn("gold earned from auctions", v.personal(snap, "Fu Ming").description)
+        self.assertNotIn("12,123,456", body)
+        self.assertNotIn("The Goblin", body)
+        rows["Fu Ming"]["Gold earned from auctions [999]"] = 1
+        self.assertNotIn("Wolf of Orgrimmar", v.awards_pages(snap)[0].description)
+
+    def test_all_economy_awards_fit(self):
+        row = {m: 1000 for _, m, _ in v.AWARDS}
+        row.update(dict.fromkeys(v.ECONOMY, 1000))
+        snap = w.Snapshot({"Big Snore": row}, int(time.time()))
+        card = v.personal(snap, "Big Snore")
+        self.assertLessEqual(len(card.description), 4096)
+        for label in v.ECONOMY:
+            self.assertIn(v.winner_line(label), card.description)
+
     def test_removed_awards_keep_underlying_statistics(self):
         self.snapshot.rows["Big Snore"].update({
             "Health potions consumed": 1234, "Deaths from drowning": 56,
@@ -157,7 +180,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
     def test_preview_raid_records_separate_from_lifetime_and_restart_safe(self):
         from hyped_ogre.features.characters import wrapped_raids as raids
         self.store.save(self.snapshot, daily=True)
-        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5, raids.BAD: 8100}}
+        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5, raids.SWEEPS: 8}}
         self.store.bind(1, 2, self.snapshot.stamp, raid_rows=rows)
         self.store.bind(3, 2, self.snapshot.stamp)
         rebooted = v.Store(self.store.path)
@@ -167,10 +190,10 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(raids.KILLS, enriched.rows["Big Snore"])
         self.assertEqual(enriched.ranking(raids.KILLS), [("Big Snore", 5)])
         awards = "\n".join(page.description for page in v.awards_pages(enriched))
-        for title in ("Raid Veteran", "Standing in Bad"):
+        for title in ("Raid Veteran", "Swept Away"):
             self.assertIn(title, awards)
         card = v.personal(enriched, "Big Snore").description
-        self.assertIn("8,100** damage from selected raid hazards", card)
+        self.assertIn("8** Onyxia tail swipes taken", card)
         for title in ("Iron Gamer", "Progression Gamer"):
             self.assertNotIn(title, awards + card)
         self.assertIn(raids.HOURS, v.metrics(enriched))

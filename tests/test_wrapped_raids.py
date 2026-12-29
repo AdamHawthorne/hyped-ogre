@@ -17,10 +17,10 @@ def report(code="abcdefgh", offset=0, players=None, kills=True):
             {"id": 4, "name": "Other Guild", "type": "Player"},
         ]},
         "fights": [
-            {"encounterID": 11, "startTime": 0, "endTime": 360000,
+            {"encounterID": 1084, "startTime": 0, "endTime": 360000,
              "kill": kills, "inProgress": False, "size": 20,
              "friendlyPlayers": players or [1, 2, 3, 4]},
-            {"encounterID": 11, "startTime": 600000, "endTime": 960000,
+            {"encounterID": 1084, "startTime": 600000, "endTime": 960000,
              "kill": False, "inProgress": False, "size": 20,
              "friendlyPlayers": [1]},
             {"encounterID": 12, "startTime": 1000000, "endTime": 1100000,
@@ -69,13 +69,13 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             {"data": {"reportData": {"report": report()}}},
             {"data": {"reportData": {"report": report("ijklmnop", offset=1000)}}},
             *[{"data": {"reportData": {"report": {"code": code, "events": {
-                "data": [{"type": "cast", "timestamp": 2000, "sourceID": 1,
-                          "abilityGameID": 17531}], "nextPageTimestamp": None}}}}}
+                "data": [{"type": "damage", "timestamp": 2000, "sourceID": 1,
+                          "targetID": 2, "abilityGameID": 15847, "amount": 800, "overkill": 100}],
+                "nextPageTimestamp": None}}}}}
               for code in ("abcdefgh", "ijklmnop")],
             *[{"data": {"reportData": {"report": {"code": code, "events": {
-                "data": [{"type": "damage", "timestamp": 2000, "sourceID": 1,
-                          "targetID": 2, "abilityGameID": 1305343, "amount": 800, "overkill": 100}],
-                "nextPageTimestamp": None}}}}}
+                "data": [{"type": "cast", "timestamp": 2000, "sourceID": 1,
+                          "abilityGameID": 17531}], "nextPageTimestamp": None}}}}}
               for code in ("abcdefgh", "ijklmnop")],
         ])
         session.post.return_value.__aenter__.return_value = response
@@ -85,9 +85,9 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows["Big Snore"][r.KILLS], 1)
             self.assertIn("2 public guild reports", status)
             self.assertEqual(session.post.call_count, 8)
-            self.assertEqual(rows["Fu Ming"][r.BAD], 800)
-            self.assertEqual(rows["Big Snore"][r.BAD], 0)
-            self.assertIn("DamageTaken", session.post.call_args.kwargs["json"]["query"])
+            self.assertEqual(rows["Fu Ming"][r.SWEEPS], 1)
+            self.assertEqual(rows["Big Snore"][r.SWEEPS], 0)
+            self.assertIn("DamageTaken", session.post.call_args_list[4].kwargs["json"]["query"])
             self.assertEqual(rows["Big Snore"][r.POTIONS], 1)
             self.assertEqual(session.post.call_args_list[0].kwargs["json"]["variables"]["guild"], r.WCL_GUILD_ID)
             self.assertEqual(session.post.call_args_list[1].kwargs["json"]["variables"]["page"], 2)
@@ -155,12 +155,23 @@ class RaidAwardsTests(unittest.IsolatedAsyncioTestCase):
         def hit(stamp, actor, spell):
             return dict(timestamp=stamp, type="damage", targetID=actor,
                         abilityGameID=spell, amount=25)
-        page = {"data": [hit(10, 1, 1292753), hit(10, 1, 1305053),
-                         hit(10, 3, 1305053), hit(400000, 1, 1305053),
-                         hit(650000, 1, 1310753), hit(650000, 2, 1310753)],
+        page = {"data": [hit(10, 1, 1292753), hit(10, 1, 15847), hit(10, 1, 15847),
+                         hit(10, 3, 15847), hit(400000, 1, 15847),
+                         hit(650000, 1, 15847), hit(650000, 2, 15847),
+                         dict(hit(11, 1, 15847), amount=0, absorbed=400),
+                         dict(hit(12, 1, 15847), amount=0, hitType=10),
+                         hit(13, 1, 1310753)],
                 "nextPageTimestamp": None}
         query = AsyncMock(return_value={"report": {"code": a["code"], "events": page}})
         await r.fetch_events(a, query, damage=True)
-        self.assertEqual(r.summarize([a], ROSTER)["Big Snore"][r.BAD], 50)
-        self.assertEqual(r.summarize([a], ROSTER)["Fu Ming"][r.BAD], 0)
-        self.assertNotIn(r.BAD, r.summarize([a, report()], ROSTER)["Big Snore"])
+        self.assertEqual(r.summarize([a], ROSTER)["Big Snore"][r.SWEEPS], 3)
+        self.assertEqual(r.summarize([a], ROSTER)["Fu Ming"][r.SWEEPS], 0)
+        self.assertNotIn(r.SWEEPS, r.summarize([a, report()], ROSTER)["Big Snore"])
+
+    def test_other_encounters_never_score_tail_hits(self):
+        a = report()
+        a["tail_hits"] = {(10, 1), (500, 2)}
+        a["fights"][0]["encounterID"] = 3490
+        self.assertEqual(r.summarize([a], ROSTER)["Big Snore"][r.SWEEPS], 0)
+        a["fights"][0]["name"] = "Onyxia"
+        self.assertEqual(r.summarize([a, a], ROSTER)["Big Snore"][r.SWEEPS], 1)

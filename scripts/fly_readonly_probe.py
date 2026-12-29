@@ -308,6 +308,47 @@ except Exception:
 '''
 
 
+# One read-only check on introduction of Swept Away. Release logs only contain
+# numeric aggregate coverage, never report codes, player names or credentials.
+SWEEP_CHECK = r"""
+import asyncio, json, pathlib, re, sqlite3, sys
+sys.path.insert(0, "/app")
+from hyped_ogre.features.characters import wrapped_raids as raids
+
+async def check():
+    path = pathlib.Path("/data/wrapped.db")
+    if path.is_symlink() or not path.is_file():
+        return
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
+        row = con.execute("SELECT payload FROM snapshots WHERE daily=1 ORDER BY stamp DESC LIMIT 1").fetchone()
+    if not row:
+        return
+    roster = list(json.loads(row[0])["rows"])
+    rows, status = await raids.collect(roster, sweeps_only=True)
+    match = re.fullmatch(r"Warcraft Logs: (\d+) public guild reports checked\.", status)
+    if match and rows and all(raids.SWEEPS in v for v in rows.values()):
+        counts = [v[raids.SWEEPS] for v in rows.values()]
+        print("sweeps", match[1], sum(n > 0 for n in counts), sum(counts), max(counts))
+
+asyncio.run(asyncio.wait_for(check(), timeout=40))
+"""
+
+
+def verify_sweeps(record, token):
+    prev = subprocess.run(
+        ["git", "show", "HEAD^:hyped_ogre/features/characters/wrapped_raids.py"],
+        capture_output=True, timeout=3, text=True)
+    if prev.returncode or "SWEEPS =" in prev.stdout:
+        return
+    result = api("POST", f"/v1/apps/{APP}/machines/{record['machine']}/exec", token,
+                 body={"command": ["python", "-c", SWEEP_CHECK], "timeout": 48}, timeout=55)
+    value = result.get("stdout", "").strip()
+    if result.get("exit_code") == 0 and re.fullmatch(r"sweeps(?: [0-9]{1,7}){4}", value):
+        print("Wrapped WCL (reports/players hit/total hits/highest):", value[7:])
+    else:
+        print("Wrapped WCL coverage unavailable")
+
+
 def verify_sim_registry(record, token):
     path = f"/v1/apps/{APP}/machines/{record['machine']}"
     result = api("POST", path + "/exec", token,
@@ -389,6 +430,10 @@ def main():
             verify_raider_seed(record, token)
         except ReleaseUncertain:
             print("Raider import status unavailable")
+        try:
+            verify_sweeps(record, token)
+        except (ReleaseUncertain, OSError, subprocess.SubprocessError, ValueError):
+            print("Wrapped WCL coverage unavailable")
         if record.get("private_sim_resize"):
             try:
                 benchmark_trial(record, token)

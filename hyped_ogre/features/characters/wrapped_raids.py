@@ -28,27 +28,23 @@ INDEX = """query WrappedReports($guild: Int!, $start: Float!, $end: Float!, $pag
 DETAIL = """query WrappedParticipants($code: String!) {
   reportData { report(code: $code, allowUnlisted: false) {
     code startTime endTime
-    fights { encounterID startTime endTime kill inProgress size friendlyPlayers }
+    fights { name encounterID startTime endTime kill inProgress size friendlyPlayers }
     masterData { actors { id name type } }
   } }
 }"""
 
 
-BAD = "Selected hazard damage taken (2026)"
-# Spell IDs from Forever combat logs. Exposure does not assign fault.
-HAZARDS = {
-    15847: "Tail Sweep", 1297588: "Breath",  # Onyxia, not Flame Breath
-    1272606: "Rain of Arrows", 1289130: "Hurricane",  # Hyjal
-    1305053: "Shadow Barrage", 1305343: "Shadow Pool", 1310753: "Mark of the Raven",
-}
+SWEEPS = "Onyxia Tail Sweep hits (2026)"
+TAIL = 15847
 CASTS = """query WrappedCasts($code: String!, $left: Float!, $right: Float!, $filter: String!) {
   reportData { report(code: $code, allowUnlisted: false) {
     code events(dataType: Casts, startTime: $left, endTime: $right,
                 filterExpression: $filter, limit: 10000) { data nextPageTimestamp }
   } }
 }"""
-DAMAGE = CASTS.replace("WrappedCasts", "WrappedHazards").replace("dataType: Casts", "dataType: DamageTaken")
-HAZARD_FILTER = "ability.id in (" + ",".join(map(str, sorted(HAZARDS))) + ")"
+DAMAGE = CASTS.replace("WrappedCasts", "WrappedSweeps").replace("dataType: Casts", "dataType: DamageTaken")
+TAIL_FILTER = f"ability.id = {TAIL}"
+
 FILTER = "ability.id in (" + ",".join(map(str, sorted(CONSUME_IDS))) + ")"
 
 
@@ -58,8 +54,8 @@ async def fetch_events(report, query, *, damage=False):
     left, right = 0, report["endTime"] - report["startTime"]
     if not numeric(right) or right <= 0:
         raise WCLReportError("Missing report duration.")
-    events = [] if damage else set()
-    document, expression = (DAMAGE, HAZARD_FILTER) if damage else (CASTS, FILTER)
+    events = set()
+    document, expression = (DAMAGE, TAIL_FILTER) if damage else (CASTS, FILTER)
     for _ in range(MAX_PAGES):
         data = await query(document, {"code": code, "left": left, "right": right, "filter": expression})
         source = data.get("report")
@@ -77,17 +73,18 @@ async def fetch_events(report, query, *, damage=False):
             if not numeric(stamp) or type(actor) is not int or type(spell) is not int:
                 raise WCLReportError("Invalid cast data.")
             if damage:
-                # WCL amount already excludes overkill and absorbed damage.
-                if spell in HAZARDS:
-                    amount = event["amount"]
-                    if not numeric(amount) or amount < 0:
-                        raise WCLReportError("Invalid damage.")
-                    events.append((stamp, actor, amount))
+                if spell == TAIL:
+                    # One connection per target and timestamp, even across page boundaries.
+                    amount, absorbed = event.get("amount", 0), event.get("absorbed", 0)
+                    if not numeric(amount) or not numeric(absorbed):
+                        raise WCLReportError("Invalid Tail Sweep event.")
+                    if amount > 0 or absorbed > 0 or event.get("overkill", 0) > 0:
+                        events.add((stamp, actor))
             elif spell in CONSUME_IDS:
                 events.add((stamp, actor, spell))
         cursor = page["nextPageTimestamp"]
         if cursor is None:
-            report["hazard_damage" if damage else "item_casts"] = events
+            report["tail_hits" if damage else "item_casts"] = events
             return
         if not numeric(cursor) or not left < cursor <= right:
             raise WCLReportError("Invalid cast cursor.")
@@ -101,6 +98,10 @@ async def fetch_casts(report, query):
 
 def participant_slug(name):
     return armory.slug(name) or armory.slug(str(name or "").replace("-", " "))
+
+
+def onyxia(fight):
+    return fight.get("encounterID") == 1084 or str(fight.get("name", "")).casefold() == "onyxia"
 
 
 def numeric(value):
@@ -119,7 +120,7 @@ def summarize(reports, roster):
         if slug:
             matches.setdefault(slug, []).append(name)
     pulls = {}
-    include_damage = all("hazard_damage" in r for r in reports if isinstance(r, dict))
+    include_sweeps = all("tail_hits" in r for r in reports if isinstance(r, dict))
     include_items = all("item_casts" in report for report in reports if isinstance(report, dict))
     for report in reports:
         if not isinstance(report, dict) or not numeric(report.get("startTime")):
@@ -164,17 +165,17 @@ def summarize(reports, roster):
                         pair = counts.setdefault(actors[actor], [0, 0])
                         pair[0] += spell in POTION_IDS
                         pair[1] += 1
-            damage = {}
-            if include_damage:
-                for stamp, actor, amount in report["hazard_damage"]:
+            hits = {}
+            if include_sweeps and onyxia(fight):
+                for stamp, actor in report["tail_hits"]:
                     if actor in actors and actor in players and left <= stamp < right:
                         name = actors[actor]
-                        damage[name] = damage.get(name, 0) + amount
+                        hits[name] = hits.get(name, 0) + 1
             left, right = start + left, start + right
             if not YEAR_START <= left < YEAR_END or right > YEAR_END:
                 continue
             for name in {actors[p] for p in players if p in actors}:
-                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0)), damage.get(name, 0)))
+                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0)), hits.get(name, 0)))
     result = {}
     for (name, _), attempts in pulls.items():
         # Same participant + same encounter + substantially overlapping
@@ -193,8 +194,8 @@ def summarize(reports, roster):
         totals[KILLS] += sum(row[2] for row in unique)
         totals[PULLS] += len(unique)
         totals[HOURS] += sum(b-a for a, b, *_ in unique)
-        if include_damage:
-            totals[BAD] = totals.get(BAD, 0) + sum(row[5] for row in unique)
+        if include_sweeps:
+            totals[SWEEPS] = totals.get(SWEEPS, 0) + sum(row[5] for row in unique)
         if include_items:
             for metric, index in ((POTIONS, 3), (CONSUMES, 4)):
                 totals[metric] = totals.get(metric, 0) + sum(row[index] for row in unique)
@@ -203,7 +204,7 @@ def summarize(reports, roster):
     return result
 
 
-async def collect(roster, *, client=None):
+async def collect(roster, *, client=None, sweeps_only=False):
     """All-or-nothing pilot: incomplete discovery or detail fetch omits raid awards."""
     client = client or WarcraftLogsClient(os.getenv("WCL_CLIENT_ID", ""),
                                          os.getenv("WCL_CLIENT_SECRET", ""))
@@ -268,11 +269,19 @@ async def collect(roster, *, client=None):
             if not rows:
                 return {}, "No matching logged raid participants found."
             status = f"Warcraft Logs: {len(codes)} public guild reports checked."
-            for damage, label in ((False, "Consumable awards"), (True, "Standing in Bad")):
-                for start in range(0, len(reports), 4):
+            for damage, label in ((True, "Swept Away"), (False, "Consumable awards")):
+                if not damage and sweeps_only:
+                    break
+                selected = []
+                for report in reports:
+                    if damage and not any(onyxia(f) for f in report["fights"]):
+                        report["tail_hits"] = set()
+                    else:
+                        selected.append(report)
+                for start in range(0, len(selected), 4):
                     results = await asyncio.gather(
                         *(fetch_events(report, query, damage=damage)
-                          for report in reports[start:start+4]), return_exceptions=True)
+                          for report in selected[start:start+4]), return_exceptions=True)
                     if any(isinstance(result, BaseException) for result in results):
                         status += f" {label} omitted due to incomplete data."
                         break
