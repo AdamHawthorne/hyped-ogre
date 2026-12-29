@@ -19,13 +19,16 @@ For a year-end comparison, keep dated exports and compare only matching characte
 Run `/wrappedtest` as the configured `OWNER_ID` in a Hyped text channel
 where the default @everyone role cannot view the channel. Choose the channel
 carefully: any member with access can see the awards and share their personal
-card there. This command makes one new preview post; it does not alter other
+card there. This command makes two new preview posts; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
 
 - The gold awards embed uses the supplied right-side thumbnail. Positive
   records form one complete list, each with up to three positive reported
-  values and shared ranks on ties. Next/Previous appear only when needed; each
-  page is an intact embed bound to the original snapshot. Walking Honour Point
+  values and shared ranks on ties. The first post covers guild and raid records.
+  The second starts with Swept Away when available and carries My Wrapped.
+  Neither uses paging. Economy awards are distributed between the posts.
+  Only the owner receives coverage details. Loot Goblin has been retired.
+  Epic items looted remains in Full Statistics. Walking Honour Point
   prefers an explicit opposing-faction counter, otherwise uses labelled PvP
   deaths. Available guild emoji are resolved at render time. No separate
   All Awards or Leaderboards buttons; the original /wrapped command remains.
@@ -92,8 +95,9 @@ remain usable and preserve their original aggregate data. No new weekly or
 public board is published. Live WCL schema/identity coverage must be verified
 using an owner test command.
 
-Actual /played and guild chat message counts are not assumed from the API; a
-local, consented addon/chat export would be needed where they are unavailable.
+The owner can run `/channelstats` for a private top five in #in-game-chat.
+It counts Discord authors across available history, including bots. It does
+not parse character names from relayed text or produce a file.
 
 ### Combat consumables in Wrapped 2026
 

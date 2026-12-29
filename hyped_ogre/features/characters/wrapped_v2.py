@@ -28,7 +28,6 @@ POSITIVE = (
     ("The Warlord", "Total Honorable Kills", "honourable kills"),
     ("Dungeon Master", "Total 5-player dungeons entered", "dungeon entries"),
     ("The Adventurer", "Quests completed", "quests completed"),
-    ("Loot Goblin", "Epic items looted", "epics looted"),
     ("Master Angler", "Fish caught", "fish caught"),
     ("Duel Master", "Duels won", "duels won"),
     ("The Wayfarer", "Flight paths taken", "flights taken"),
@@ -146,7 +145,6 @@ AWARD_ICONS = {
     "Total Honorable Kills": ("horde", "pvp", "Melee"),
     "Total 5-player dungeons entered": ("dungeon", "Tank"),
     "Quests completed": ("quest", "questcomplete", "MoveTo"),
-    "Epic items looted": ("epic", "loot", "ogrecoin"),
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
     "Flight paths taken": ("MoveTo", "flight", "Hunter"),
@@ -185,7 +183,6 @@ WINNER_LINES = {
     "Total Honorable Kills": "Ogre approves. Make Alliance run faster than you.",
     "Total 5-player dungeons entered": "Ogre checking if you actually live in dungeon.",
     "Quests completed": "Big quest log. Bigger gaming. Ogre impressed.",
-    "Epic items looted": "Shiny purple things! Ogre demands inspection. For science.",
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
     "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
@@ -332,6 +329,39 @@ def award_line(snapshot, award, icons):
     return "\n".join(lines)
 
 
+def award_posts(snapshot, *, guild=None):
+    """Two static messages. Keep whole awards together and controls at the bottom."""
+    special = special_awards(snapshot)
+    for icons in (guild_icons(guild), {}):
+        groups = [[], []]
+        economy = 0
+        for award in POSITIVE + special:
+            block = award_line(snapshot, award, icons)
+            if not block:
+                continue
+            if base_metric(award[1]) in ECONOMY_KEYS:
+                economy += 1
+                target = min(groups, key=lambda g: sum(map(len, g)))
+            else:
+                target = groups[int(award not in POSITIVE)]
+            target.append(block)
+        posts = []
+        for title, blocks in zip(("Hyped Awards", "Hyped Special Awards"), groups):
+            bodies = []
+            for block in blocks or ["No qualifying award values reported."]:
+                if not bodies or len(bodies[-1]) + 2 + len(block) > 3900:
+                    bodies.append(block)
+                else:
+                    bodies[-1] += "\n\n" + block
+            parts = [embed(title if not i else title + " (continued)", body)
+                     for i, body in enumerate(bodies)]
+            parts[0].set_thumbnail(url=IMAGE)
+            posts.append(parts)
+        if all(len(parts) <= 10 and sum(map(len, parts)) <= 5900 for parts in posts):
+            return posts, economy
+    raise ValueError("Awards exceed Discord's two-message limit.")
+
+
 def awards_pages(snapshot, *, guild=None):
     """One ordered list, split only between complete award blocks."""
     icons = guild_icons(guild)
@@ -473,9 +503,9 @@ def personal(snapshot, name, *, guild=None, portrait=None):
                          for _, rank, _, metric, unit in remaining)
     else:
         lines.append("## Your statistics")
-        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in list(data.items())[:5])
-        if not data:
-            lines.append("No reported values.")
+        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in [(m, v) for m, v in data.items() if m != "Epic items looted"][:5])
+        if len(lines) == 2:
+            lines.append("See Full Statistics for available counters.")
     card = embed("Hyped Wrapped 2026", "\n\n".join(lines))
     if portrait:
         card.set_thumbnail(url=portrait)

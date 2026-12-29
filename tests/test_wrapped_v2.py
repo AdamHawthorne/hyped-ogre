@@ -162,11 +162,11 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
 
     def test_removed_awards_keep_underlying_statistics(self):
         self.snapshot.rows["Big Snore"].update({
-            "Health potions consumed": 1234, "Deaths from drowning": 56,
+            "Epic items looted": 999, "Health potions consumed": 1234, "Deaths from drowning": 56,
             "Flight paths taken": 42, "Number of times hearthed": 25})
         awards = "\n".join(page.description for page in v.awards_pages(self.snapshot))
         card = v.personal(self.snapshot, "Big Snore").description
-        for text in ("Always Prepared", "Swimming Lessons", "health potions used", "drownings"):
+        for text in ("Loot Goblin", "epics looted", "Always Prepared", "Swimming Lessons", "health potions used", "drownings"):
             self.assertNotIn(text, awards)
             self.assertNotIn(text, card)
         self.assertIn("The Wayfarer", awards)
@@ -371,9 +371,14 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 it.user.id = 34
                 await cmd.callback(cog, it)
                 collect.assert_awaited_once_with(self.snapshot.rows)
-                it.channel.send.assert_awaited_once()
+                self.assertEqual(it.channel.send.await_count, 2)
+                first, second = it.channel.send.await_args_list
+                self.assertIsNone(first.kwargs["view"])
+                self.assertEqual(first.kwargs["embeds"][0].title, "Hyped Awards")
+                self.assertIn("Critter Butcher", second.kwargs["embeds"][0].description)
+                self.assertIn("No qualifying gold", it.edit_original_response.await_args.kwargs["content"])
                 sent = it.channel.send.await_args.kwargs
-                self.assertEqual(sent["embed"].title, "Hyped Awards")
+                self.assertEqual(sent["embeds"][0].title, "Hyped Special Awards")
                 self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
                 with patch.object(v, "registered_names", return_value=["Big Snore"]), \
@@ -384,17 +389,39 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(call.kwargs["embed"].thumbnail.url, self.PORTRAIT)
                     personal = call.kwargs["view"]
                     # No public share just from viewing.
-                    self.assertEqual(it.channel.send.await_count, 1)
-                    await personal.share.callback(it)
                     self.assertEqual(it.channel.send.await_count, 2)
+                    await personal.share.callback(it)
+                    self.assertEqual(it.channel.send.await_count, 3)
                     self.assertEqual(it.channel.send.await_args.kwargs["embed"].thumbnail.url, self.PORTRAIT)
                     fetch.assert_awaited_once_with(self.snapshot, "Big Snore")
                     await personal.share.callback(it)
-                    self.assertEqual(it.channel.send.await_count, 2)
+                    self.assertEqual(it.channel.send.await_count, 3)
                 with patch.object(v, "registered_names", return_value=[]):
                     other = v.PersonalView(it, self.snapshot, "Fu Ming")
                     await other.share.callback(it)
-                    self.assertEqual(it.channel.send.await_count, 2)
+                    self.assertEqual(it.channel.send.await_count, 3)
+
+    def test_two_static_posts_with_every_category(self):
+        row = dict.fromkeys(v.ECONOMY, 10000)
+        row.update({m: 100 for _, m, _ in v.AWARDS})
+        snap = w.Snapshot({name: row for name in ("Big Snore", "Fu Ming", "Another Player")}, 1)
+        posts, count = v.award_posts(snap)
+        self.assertEqual(count, len(v.ECONOMY))
+        self.assertEqual(len(posts), 2)
+        self.assertIn("Swept Away", posts[1][0].description)
+        for parts in posts:
+            self.assertLessEqual(sum(map(len, parts)), 6000)
+            self.assertTrue(all(len(part.description) <= 4096 for part in parts))
+
+    async def test_second_post_failure_removes_first(self):
+        it = self.interaction()
+        first = SimpleNamespace(id=7, delete=AsyncMock())
+        it.channel.send.side_effect = [first, OSError()]
+        cog = SimpleNamespace(current=AsyncMock(return_value=self.snapshot), store=self.store)
+        with patch.dict(os.environ, {"OWNER_ID": "12"}), patch.object(v, "private_channel", return_value=True), \
+                patch.object(w.wrapped_raids, "collect", AsyncMock(return_value=({}, "No reports."))):
+            await w.Wrapped.wrappedtest.callback(cog, it)
+        first.delete.assert_awaited_once()
 
     async def test_public_channel_rejected(self):
         cog = w.Wrapped()
