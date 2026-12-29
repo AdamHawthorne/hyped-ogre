@@ -8,6 +8,7 @@ import re
 import aiohttp
 
 from . import armory
+from .combat_consumes import CONSUMES, CONSUME_IDS, POTIONS, POTION_IDS
 from ..raids.logs import API_HOST, WarcraftLogsClient, WCLReportError
 
 # Same verified guild ID as the existing raid logs integration.
@@ -33,6 +34,50 @@ DETAIL = """query WrappedParticipants($code: String!) {
 }"""
 
 
+CASTS = """query WrappedCasts($code: String!, $left: Float!, $right: Float!, $filter: String!) {
+  reportData { report(code: $code, allowUnlisted: false) {
+    code events(dataType: Casts, startTime: $left, endTime: $right,
+                filterExpression: $filter, limit: 10000) { data nextPageTimestamp }
+  } }
+}"""
+FILTER = "ability.id in (" + ",".join(map(str, sorted(CONSUME_IDS))) + ")"
+
+
+async def fetch_casts(report, query):
+    """Read only tracked spells, in bounded pages. Never persist raw events."""
+    code = report["code"]
+    left, right = 0, report["endTime"] - report["startTime"]
+    if not numeric(right) or right <= 0:
+        raise WCLReportError("Missing report duration.")
+    events = set()
+    for _ in range(MAX_PAGES):
+        data = await query(CASTS, {"code": code, "left": left, "right": right, "filter": FILTER})
+        source = data.get("report")
+        if not isinstance(source, dict) or source.get("code") != code:
+            raise WCLReportError("Missing cast report.")
+        page = source.get("events")
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            raise WCLReportError("Missing cast events.")
+        for event in page["data"]:
+            if not isinstance(event, dict):
+                raise WCLReportError("Invalid cast.")
+            if event.get("type") != "cast":
+                continue
+            stamp, actor, spell = event["timestamp"], event["sourceID"], event["abilityGameID"]
+            if not numeric(stamp) or type(actor) is not int or type(spell) is not int:
+                raise WCLReportError("Invalid cast data.")
+            if spell in CONSUME_IDS:
+                events.add((stamp, actor, spell))
+        cursor = page["nextPageTimestamp"]
+        if cursor is None:
+            report["item_casts"] = events
+            return
+        if not numeric(cursor) or not left < cursor <= right:
+            raise WCLReportError("Invalid cast cursor.")
+        left = cursor
+    raise WCLReportError("Cast page limit reached.")
+
+
 def participant_slug(name):
     return armory.slug(name) or armory.slug(str(name or "").replace("-", " "))
 
@@ -53,6 +98,7 @@ def summarize(reports, roster):
         if slug:
             matches.setdefault(slug, []).append(name)
     pulls = {}
+    include_items = all("item_casts" in report for report in reports if isinstance(report, dict))
     for report in reports:
         if not isinstance(report, dict) or not numeric(report.get("startTime")):
             raise WCLReportError("Malformed report timestamp.")
@@ -89,28 +135,39 @@ def summarize(reports, roster):
             if (not numeric(left) or not numeric(right)
                     or right <= left or not isinstance(players, list) or type(kill) is not bool):
                 raise WCLReportError("Missing completed fight data.")
+            counts = {}
+            if include_items:
+                for stamp, actor, spell in report["item_casts"]:
+                    if actor in actors and actor in players and left <= stamp < right:
+                        pair = counts.setdefault(actors[actor], [0, 0])
+                        pair[0] += spell in POTION_IDS
+                        pair[1] += 1
             left, right = start + left, start + right
             if not YEAR_START <= left < YEAR_END or right > YEAR_END:
                 continue
             for name in {actors[p] for p in players if p in actors}:
-                pulls.setdefault((name, encounter), []).append((left, right, kill))
+                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0))))
     result = {}
     for (name, _), attempts in pulls.items():
         # Same participant + same encounter + substantially overlapping
         # absolute time = duplicate, even when a second log has different roster.
         unique = []
-        for left, right, kill in sorted(attempts):
+        for left, right, kill, pots, uses in sorted(attempts):
             if unique:
-                a, b, won = unique[-1]
+                a, b, won, prev_pots, prev_uses = unique[-1]
                 overlap = min(b, right) - max(a, left)
                 if overlap > 0 and overlap >= 0.5 * min(b-a, right-left):
-                    unique[-1] = (min(a, left), max(b, right), won or kill)
+                    unique[-1] = (min(a, left), max(b, right), won or kill,
+                                  max(pots, prev_pots), max(uses, prev_uses))
                     continue
-            unique.append((left, right, kill))
+            unique.append((left, right, kill, pots, uses))
         totals = result.setdefault(name, {KILLS: 0, PULLS: 0, HOURS: 0})
-        totals[KILLS] += sum(kill for _, _, kill in unique)
+        totals[KILLS] += sum(row[2] for row in unique)
         totals[PULLS] += len(unique)
-        totals[HOURS] += sum(b-a for a, b, _ in unique)
+        totals[HOURS] += sum(b-a for a, b, *_ in unique)
+        if include_items:
+            for metric, index in ((POTIONS, 3), (CONSUMES, 4)):
+                totals[metric] = totals.get(metric, 0) + sum(row[index] for row in unique)
     for totals in result.values():
         totals[HOURS] = round(totals[HOURS] / 3_600_000, 1)
     return result
@@ -122,6 +179,7 @@ async def collect(roster, *, client=None):
                                          os.getenv("WCL_CLIENT_SECRET", ""))
     if not client.configured:
         return {}, "Warcraft Logs credentials unavailable."
+    rows = {}
     try:
         async with asyncio.timeout(85), aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=12)
@@ -179,6 +237,18 @@ async def collect(roster, *, client=None):
             rows = summarize(reports, roster)
             if not rows:
                 return {}, "No matching logged raid participants found."
-            return rows, f"Warcraft Logs: {len(codes)} public guild reports checked."
+            status = f"Warcraft Logs: {len(codes)} public guild reports checked."
+            try:
+                for start in range(0, len(reports), 4):
+                    results = await asyncio.gather(
+                        *(fetch_casts(report, query) for report in reports[start:start+4]),
+                        return_exceptions=True)
+                    if any(isinstance(result, BaseException) for result in results):
+                        raise WCLReportError("Incomplete consumable coverage.")
+                return summarize(reports, roster), status
+            except (WCLReportError, aiohttp.ClientError, ValueError, TypeError, KeyError, TimeoutError):
+                return rows, status + " Consumable awards omitted due to incomplete cast data."
     except (WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError):
+        if rows:
+            return rows, "Warcraft Logs participation loaded. Consumable awards timed out."
         return {}, "Warcraft Logs incomplete or unavailable; raid awards omitted."

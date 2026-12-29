@@ -34,6 +34,8 @@ POSITIVE = (
     ("The Wayfarer", "Flight paths taken", "flights taken"),
     ("Raid Veteran", raids.KILLS, "logged boss kills (2026)"),
     ("Iron Gamer", raids.HOURS, "logged boss hours (2026)"),
+    ("Potion Master", raids.POTIONS, "combat potions used on bosses (2026)"),
+    ("Auction House MVP", raids.CONSUMES, "combat consumes incl. potions (2026)"),
     ("Progression Gamer", raids.PULLS, "logged boss attempts (2026)"),
 )
 FUNNY = (
@@ -151,6 +153,8 @@ AWARD_ICONS = {
     "Flight paths taken": ("MoveTo", "flight", "Hunter"),
     raids.KILLS: ("Warrior", "Melee"),
     raids.HOURS: ("Tank", "telescope"),
+    raids.POTIONS: ("alchemy", "drink"),
+    raids.CONSUMES: ("Goblin", "alchemy"),
     raids.PULLS: ("Ranged", "swords"),
     "Number of times hearthed": ("MoveTo", "hearthstone"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
@@ -189,6 +193,8 @@ WINNER_LINES = {
     "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
     raids.KILLS: "Ogre counts bosses. Stops counting when fingers run out.",
     raids.HOURS: "Ogre thinks raid instance should charge you rent.",
+    raids.POTIONS: "Ogre hears glass bottles every time you move.",
+    raids.CONSUMES: "Auction House sends you a Winter Veil card.",
     raids.PULLS: "Ogre approves. Boss cannot escape if you keep pulling.",
     "Number of times hearthed": "Ogre says home is where the hearthstone is.",
     "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
