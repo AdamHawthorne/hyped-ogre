@@ -184,7 +184,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         from sims.smoke import profile, bags
         cog = self.bot.get_cog("PrivateSims")
         self.assertEqual(LIVE_CHANNEL, 1587275771431362590)
-        self.assertEqual(SUMMARY.splitlines()[-1], "-# Sim your gear and optional bag items using WoWSims export.")
+        self.assertEqual(SUMMARY.splitlines()[-1], "-# Sim your gear and optional bag items using /wse export")
         other = self.interaction(channel=LIVE_CHANNEL, owner=404, guild=999)
         self.assertFalse(await cog.panel.interaction_check(other))
         ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
