@@ -45,7 +45,9 @@ func main() {
     const finalIterations = 2000
     const screenIterations = 125
     base.SimOptions = &p.SimOptions{Iterations: boardIterations, RandomSeed: 42}
-    if len(os.Args) == 2 && os.Args[1] == "check" { base.SimOptions.Iterations = 100 }
+    verify := len(os.Args) == 2 && os.Args[1] == "check"
+    casts := map[int32]int32{}
+    if verify { base.SimOptions.Iterations = 100 }
 
     // Each run gets a fresh request. Never feed a bag result to the leaderboard.
     rotations := map[gearKey]string{}
@@ -59,11 +61,23 @@ func main() {
         }
         result := core.RunRaidSim(trial)
         if result.GetError() != nil || result.GetRaidMetrics().GetDps() == nil { os.Exit(3) }
+        // Only the image test sees cast counts. A positive DPS result can
+        // come from auto-attacks even when the intended rotation is broken.
+        if verify {
+            for _, action := range result.RaidMetrics.Parties[0].Players[0].Actions {
+                if id := action.GetId().GetSpellId(); id != 0 && !action.IsPassive {
+                    for _, target := range action.Targets {
+                        if target.Casts > 0 { casts[id] += target.Casts }
+                    }
+                }
+            }
+        }
         return &p.BulkGearResult{Gear: gear, DpsMetrics: result.RaidMetrics.Dps}
     }
     worn := player.Equipment
     equipped := score(worn, base.SimOptions.Iterations, 42)
     output := map[string]any{"rotation":rotation, "dps": equipped.DpsMetrics.Avg, "iterations": base.SimOptions.Iterations}
+    if verify { output["casts"] = casts }
     out := json.NewEncoder(os.Stdout)
     if req.BulkSettings == nil {
         out.Encode(output)

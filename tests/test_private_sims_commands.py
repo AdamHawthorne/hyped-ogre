@@ -301,3 +301,26 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await cog.submit(ix, json.dumps(dict(profile, spec="fury")), None, tank=True)
             self.assertIn("Protection Warrior", ix.edit_original_response.await_args.kwargs["content"])
             run.assert_not_awaited()
+
+    async def test_rotation_choice_reaches_engine_and_bad_choice_never_scores(self):
+        from cogs.private_sims import LIVE_CHANNEL
+        from sims.smoke import profile
+        cog = self.bot.get_cog("PrivateSims")
+        ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
+        await cog.panel.launch.callback(ix)
+        modal = ix.response.send_modal.await_args.args[0]
+        self.assertFalse(modal.rotation.required)
+        modal.equipped._value = json.dumps(dict(profile, spec="Survival", **{"class":"hunter"},
+                                                talents="-00530501114-500230230050221051"))
+        modal.rotation._value = "turret"
+        with patch("cogs.sim_local.run", new_callable=AsyncMock,
+                   return_value={"dps":800, "rotation":"Survival Turret"}) as run, \
+                patch("cogs.sim_board.store") as store, patch.object(cog, "refresh", new_callable=AsyncMock):
+            await modal.on_submit(ix)
+            base = run.await_args.args[0]["baseRequest"]
+            self.assertEqual(base["raid"]["parties"][0]["players"][0]["name"], "sv")
+            self.assertIn("Survival Turret", str(ix.edit_original_response.await_args.kwargs["view"].to_components()))
+            modal.rotation._value = "shadow"
+            await modal.on_submit(self.interaction(channel=LIVE_CHANNEL, owner=404))
+            run.assert_awaited_once()
+            store.assert_called_once()

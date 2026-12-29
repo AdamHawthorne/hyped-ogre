@@ -79,7 +79,7 @@ def verify_presets():
               "ffb":"Frostfire", "arcaneFire":"Arcane Fire", "shock":"Holy Shock",
               "rogue":"Backstab + Slice and Dice", "cat":"Adaptive Cat", "bear":"Adaptive Bear",
               "protwar":"Protection Warrior", "protpal":"Protection Paladin", "ret":"Retribution"}
-    def run_fixture(klass, spec, key, *, talents=None, expect=None, choice=""):
+    def run_fixture(klass, spec, key, *, talents=None, expect=None, choice="", weapons=None):
         sample = presets[key]
         fixture = dict(profile, spec=spec,
                        race={"Mage":"Troll","Rogue":"Orc","Priest":"Undead","Warlock":"Orc",
@@ -87,6 +87,9 @@ def verify_presets():
                        gear=sample["equipment"], talents=talents or sample["talentsString"])
         fixture["class"] = klass.lower()
         fixture["gear"]["items"] += [{}]*(17-len(fixture["gear"]["items"]))
+        if weapons:
+            fixture["gear"] = {"items": list(fixture["gear"]["items"])}
+            fixture["gear"]["items"][14:16] = [{"id": item, "enchant":1900} for item in weapons]
         req = request(fixture, choice=choice)
         selected = req["baseRequest"]["raid"]["parties"][0]["players"][0]["name"]
         print("Validating Patchwerk", klass, spec, key, selected, flush=True)
@@ -95,7 +98,14 @@ def verify_presets():
             ["/engine","check"], input=json.dumps(req).encode(), timeout=20,
             env={"GOMAXPROCS":"1", "GOMEMLIMIT":"64MiB"}))
         assert result["dps"] > 0 and result["rotation"] == (expect or labels.get(key,key.title())), result
-        print("APL_OK",key,result["rotation"],round(result["dps"],1),flush=True)
+        casts = result["casts"]
+        print("APL_OK",key,result["rotation"],round(result["dps"],1),
+              sorted(casts, key=casts.get, reverse=True)[:10], flush=True)
+        assert casts, key
+        if key == "rogue":
+            builder = {"Mutilate":"1241584", "Sinister":"11294", "Backstab":"11281", "Hemorrhage":"16511"}
+            assert builder[result["rotation"].split()[0]] in casts, result
+            assert ("6774" in casts) == ("Slice and Dice" in result["rotation"]), result
         seen.add(key)
         return result["dps"]
 
@@ -105,14 +115,20 @@ def verify_presets():
                 continue
             run_fixture(klass, spec, key)
     run_fixture("Rogue","Assassination","rogue",talents="00530311231251031-32030302020103-001",
-                expect="Mutilate + Slice and Dice")
+                expect="Mutilate + Slice and Dice", weapons=(278461,12590))
+    run_fixture("Rogue","Combat","rogue",talents="00530320201-3200132202012321551",
+                expect="Sinister Strike + Slice and Dice", weapons=(17068,278218))
+    run_fixture("Rogue","Subtlety","rogue",talents="0053031121135102-02-0052030313210001",
+                expect="Hemorrhage + Slice and Dice", weapons=(17068,18202))
     run_fixture("Rogue","Subtlety","rogue",talents="005320012-320002-025210231321101151",
-                expect="Hemorrhage")
+                expect="Hemorrhage", weapons=(17068,18202))
     run_fixture("Mage","Arcane","arcaneFire")
     run_fixture("Mage","Fire","ffb")
     run_fixture("Mage","Frost","frost",talents="2032250100003--053500001121331251")
     run_fixture("Warlock","Demonology","demoShadow")
     run_fixture("Paladin","Retribution","shock")
+    run_fixture("Warrior","Protection","protwar",talents="04-05050005-050530120301021351")
+    run_fixture("Warrior","Protection","protwar",talents="103-0505000500-050032120331021351")
     run_fixture("Hunter","Survival","sv_melee")
     weave = run_fixture("Hunter","Survival","sv_weave")
     turret = run_fixture("Hunter","Survival","sv_weave",choice="turret",expect=labels["sv"])
