@@ -26,7 +26,7 @@ async def benchmark(live=False):
             result["usage"] = f"{time.monotonic()-start:.2f}s"
         message, report = render(result, profile["gear"]["items"])
         assert len(message) <= 4096
-        assert result["iterations"] == 3000 and "3,000" in message
+        assert result["iterations"] == 3000 and "3,000" in message + report
         if "bulkSettings" in payload:
             assert abs(result["dps"] - equipped_dps) < 0.001, "bagged items changed equipped score"
             rows = result["ranking"]["topResults"]

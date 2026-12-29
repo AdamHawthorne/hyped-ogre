@@ -67,8 +67,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             self.assertEqual(run.await_args.args[0].get("bulkSettings"), bag_data)
 
     async def test_persistent_owner_panel_and_modal(self):
-        from cogs.private_sims import PasteSim, leaderboard, rules
-        from cogs.sim_local import PROFILES
+        from cogs.private_sims import PasteSim, leaderboard, ART, TITLE
         from sims.smoke import profile, bags
         cog = self.bot.get_cog("PrivateSims")
         self.assertTrue(cog.panel.is_persistent())
@@ -81,9 +80,18 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertIsInstance(modal, PasteSim)
         self.assertTrue(modal.equipped.required)
         self.assertFalse(modal.bags.required)
-        self.assertEqual(len(leaderboard([]).fields), 9)
-        self.assertEqual(len(cog.panel.rankings.options), len(PROFILES))
-        self.assertIn("Patchwerk", rules().title)
+        self.assertEqual(leaderboard([]), [""])
+        self.assertIsInstance(cog.panel, discord.ui.LayoutView)
+        card = cog.panel.to_components()[0]
+        self.assertEqual(card["accent_color"], 0xE9B95C)
+        self.assertIn(TITLE, str(card))
+        self.assertIn(ART, str(card))
+        self.assertNotIn("No scores", str(card))
+        self.assertNotIn("Private test", str(card))
+        controls = [c for c in cog.panel.walk_children() if c.is_dispatchable()]
+        self.assertEqual(controls, [cog.panel.launch])
+        self.assertEqual(cog.panel.launch.label, "Sim")
+        self.assertEqual(cog.panel.launch.style, discord.ButtonStyle.success)
         for bag_data in (None, bags):
             request_ix = self.interaction()
             with patch("cogs.sim_local.run", new_callable=AsyncMock,
@@ -93,7 +101,9 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
                 self.assertEqual(sim.await_args.args[0].get("bulkSettings"), bag_data)
                 self.assertEqual(store.call_args.kwargs["score"], ("Warrior", "Big Snore", "Protection", 987.65))
                 self.assertTrue(request_ix.response.defer.await_args.kwargs["ephemeral"])
-                self.assertIn("Big Snore", request_ix.edit_original_response.await_args.kwargs["embed"].title)
+                result = request_ix.edit_original_response.await_args.kwargs
+                self.assertNotIn("embed", result)
+                self.assertIn("Big Snore", str(result["view"].to_components()))
 
     async def test_highscores_are_scoped_and_persistent(self):
         import tempfile
@@ -133,3 +143,35 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         channel.send.assert_awaited_once()
         channel.fetch_message.assert_awaited_once_with(777)
         first.edit.assert_awaited_once()
+
+        self.assertIsNone(first.edit.await_args.kwargs["embed"])
+        self.assertIsInstance(first.edit.await_args.kwargs["view"], discord.ui.LayoutView)
+
+    async def test_complete_board_and_overflow(self):
+        from cogs.private_sims import leaderboard
+        rows = [("Warrior", f"Member{i:03}", "Protection", i) for i in range(160)]
+        pages = leaderboard(rows)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(len(p.encode("utf-16-le")) <= 7300 for p in pages))
+        self.assertTrue(all("Warrior" in p and "Mage" not in p for p in pages))
+        self.assertEqual("".join(pages).count("Member"), 160)
+        self.assertIn("1. **Member159**", pages[0])
+        self.assertIn("160. **Member000**", pages[-1])
+
+    async def test_top_gear_file_and_compact_swaps(self):
+        from cogs.private_sims import result_view
+        from cogs.sim_local import render
+        old = [{"id":i} for i in range(1,18)]
+        gear = old.copy()
+        gear[12:14] = [{"id":18}, old[12]]
+        data = {"names":{"18":"New Trinket", "13":"Retained"}, "dps":500,
+                "usage":"78 MiB · 4.8s", "ranking":{"baseline":{"dpsMetrics":{"avg":501}},
+                "topResults":[{"gear":{"items":gear}, "dpsMetrics":{"avg":520}}]}}
+        message, report = render(data, old)
+        view = result_view("Warrior", "Big Snore", "Protection", message, bool(report))
+        text = str(view.to_components())
+        for part in ["Big Snore", "New Trinket", "attachment://top-gear.txt", "+19.0", "+3.79%"]:
+            self.assertIn(part, text)
+        for part in ["MiB", "4.8s", "Retained"]:
+            self.assertNotIn(part, text)
+        self.assertIn("Retained", report)

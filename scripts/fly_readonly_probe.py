@@ -239,11 +239,17 @@ def status():
     if not row:
         return "panel-missing"
     message = get(f"channels/{channel}/messages/{int(row[0])}")
-    ids = {button.get("custom_id") for group in message.get("components", [])
-           for button in group.get("components", [])}
+    def walk(nodes):
+        for node in nodes:
+            yield node
+            yield from walk(node.get("components", []))
+    nodes = list(walk(message.get("components", [])))
+    controls = [(n.get("custom_id"), n.get("label"), n.get("style")) for n in nodes if n.get("custom_id")]
     if (message.get("author", {}).get("id") != str(app)
-            or not {"hyped:patchwerk:run", "hyped:patchwerk:class", "hyped:patchwerk:rules"} <= ids
-            or not any("Patchwerk" in e.get("title", "") for e in message.get("embeds", []))):
+            or controls != [("hyped:patchwerk:run", "Sim", 3)]
+            or not any(n.get("content", "").startswith("## Gear Sim using WoWSims") for n in nodes)
+            or not any(n.get("accessory", {}).get("media", {}).get("url") ==
+                       "https://i.vgy.me/oZlERl.png" for n in nodes)):
         return "panel-missing"
     return "both-registered-panel-verified"
 

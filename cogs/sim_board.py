@@ -39,3 +39,17 @@ def store(channel, *, message=None, score=None):
                           WHERE channel=? AND rules=? ORDER BY class, dps DESC, character""",
                           (channel, RULES)).fetchall()
         return (panel[0] if panel else None), rows
+
+
+def extra_pages(channel, ids=None):
+    """Remember only the additional board messages created by this cog."""
+    path = Path(os.environ.get("DB_PATH", "/data/bot.db")).with_name("patchwerk.db")
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS continuations (
+            channel INTEGER, page INTEGER, message INTEGER, PRIMARY KEY(channel,page))""")
+        if ids is not None:
+            db.execute("DELETE FROM continuations WHERE channel=?", (channel,))
+            db.executemany("INSERT INTO continuations VALUES (?,?,?)",
+                           [(channel, i, mid) for i, mid in enumerate(ids)])
+        return [row[0] for row in db.execute(
+            "SELECT message FROM continuations WHERE channel=? ORDER BY page", (channel,))]

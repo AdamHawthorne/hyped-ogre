@@ -161,10 +161,10 @@ SLOTS = ("Head", "Neck", "Shoulders", "Back", "Chest", "Wrists", "Hands",
 def render(result, equipped):
     ranking = result.get("ranking")
     baseline = ranking["baseline"]["dpsMetrics"]["avg"] if ranking else result["dps"]
-    title = "Top Gear" if ranking else "Quick Sim"
-    lines = [f"**{title}** · Equipped {result.get('dps', baseline):,.1f} DPS · 3,000 iterations", result["usage"],
-             "Patchwerk · 180s · fixed buffs and consumables"]
+    equipped_dps = result.get("dps", baseline)
+    lines = [f"### {equipped_dps:,.1f} DPS · Equipped"]
     if not ranking:
+        lines.append("-# Quick Sim · Patchwerk · 180s · 3,000 iterations")
         if result.get("noChanges"):
             lines.append("No compatible alternative sets found. Check for duplicates or unknown items.")
         return "\n".join(lines), ""
@@ -176,18 +176,28 @@ def render(result, equipped):
         return names.get(str(item["id"])) or "Unknown item"
 
     rows = sorted(ranking["topResults"], key=lambda r: -r["dpsMetrics"]["avg"])
+    report = [f"Equipped gear · {equipped_dps:,.1f} DPS · 3,000 iterations",
+              "Patchwerk · 180s · Fixed buffs and consumables"]
     if "screened" in result:
-        lines.append(f"{result['screened']}/{result['bagCount']} bag items produced distinct swaps · "
-                     f"{result['singles']} swaps + {result['combinations']} combinations screened")
-    lines.append(f"**Top {len(rows)} tested** · 2,000 iterations each vs equipped {baseline:,.1f} DPS")
-    report = lines.copy()
+        report.append(f"{result['screened']}/{result['bagCount']} bag items produced distinct swaps · "
+                      f"{result['singles']} swaps + {result['combinations']} combinations screened")
+    report.append(f"2,000 iterations each vs equipped {baseline:,.1f} DPS")
+    lines.append(f"### Top Gear · Best {len(rows)} tested" if len(rows) > 1 else "### Top Gear")
+    lines.append(f"-# Patchwerk · 180s · Gains vs {baseline:,.1f} equipped DPS at 2,000 iterations")
+    details = []
     for rank, row in enumerate(rows, 1):
         dps = row["dpsMetrics"]["avg"]
         items = row["gear"]["items"]
+        # Only label a ring or trinket as a replacement if it actually left the pair.
+        old_items = list(equipped)
+        for i in (10, 12):
+            if len(items) > i + 1 and items[i] != old_items[i] and items[i+1] != old_items[i+1]:
+                if items[i] == old_items[i+1] or items[i+1] == old_items[i]:
+                    old_items[i], old_items[i+1] = old_items[i+1], old_items[i]
         changes, full = [], []
         for i, slot in enumerate(SLOTS):
             item = items[i] if i < len(items) else {}
-            old = equipped[i] or {}
+            old = old_items[i] or {}
             current = label(item)
             full.append(f"{slot}: {current}")
             if item.get("id") != old.get("id"):
@@ -200,8 +210,13 @@ def render(result, equipped):
         score = f"{rank}. {dps:,.1f} DPS ({dps-baseline:+,.1f}{percent})"
         swaps = " · ".join(changes) or "Equipped"
         report.extend(["", score, swaps, *full])
-        lines.append(f"**{score}** · {swaps}")
-    while len("\n".join(lines)) > 3850:
-        lines.pop()
-    lines.append("Full sets and changes in top-gear.txt")
+        details.append((f"**{rank}. {dps:,.1f} DPS** · {dps-baseline:+,.1f}{percent}", swaps))
+    # Reserve room for every finalist and the character header in a V2 message.
+    budget = 3600 - len("\n".join(lines)) - sum(len(s) + 12 for s, _ in details)
+    for i, (score, swaps) in enumerate(details):
+        allowance = budget // (len(details) - i)
+        if len(swaps.encode("utf-16-le")) // 2 > allowance:
+            swaps = "See full changes in top-gear.txt"
+        lines.extend([score, f"-# {swaps}"])
+        budget -= len(swaps.encode("utf-16-le")) // 2
     return "\n".join(lines), "\n".join(report)
