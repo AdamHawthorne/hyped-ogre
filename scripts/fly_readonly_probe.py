@@ -165,7 +165,14 @@ try:
     board = character_board(guild, headers)
 except Exception:
     board = "unavailable"
-print("READ_ONLY_PROBE_OK", status, names, posters, board)
+try:
+    import sys
+    sys.path.insert(0, "/app")
+    from cogs.sim_probe import check_live_panel
+    live_panel = check_live_panel(guild, headers)
+except Exception:
+    live_panel = "unavailable"
+print("READ_ONLY_PROBE_OK", status, names, posters, board, live_panel)
 '''
 
 def probe(machine_id, volume, tag, token):
@@ -188,7 +195,8 @@ def probe(machine_id, volume, tag, token):
     verified = re.fullmatch(
         r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?"
         r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable)(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?)?"
-        r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?",
+        r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?"
+        r"(?: (verified|missing|wrong-guild|wrong-author|unexpected-layout|unavailable))?",
         result.get("stdout", "").strip(),
     )
     if result.get("exit_code") != 0 or not verified:
@@ -201,6 +209,8 @@ def probe(machine_id, volume, tag, token):
         print("Active raid channel names verified:", verified[2])
     if verified[3]:
         print("Active raid poster headings verified:", verified[3])
+    if verified[5]:
+        print("Live Gear Sim panel:", verified[5])
     if verified[4]:
         print("Public character board (messages/first card mains/Raiders):", verified[4])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
