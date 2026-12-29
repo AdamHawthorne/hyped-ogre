@@ -175,3 +175,69 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         for part in ["MiB", "4.8s", "Retained"]:
             self.assertNotIn(part, text)
         self.assertIn("Retained", report)
+
+    async def test_member_button_and_private_results_only_in_live_channel(self):
+        from cogs.private_sims import LIVE_CHANNEL, SUMMARY
+        from sims.smoke import profile, bags
+        cog = self.bot.get_cog("PrivateSims")
+        self.assertEqual(LIVE_CHANNEL, 1587275771431362590)
+        self.assertNotIn("Class rankings", SUMMARY)
+        other = self.interaction(channel=LIVE_CHANNEL, owner=404, guild=999)
+        self.assertFalse(await cog.panel.interaction_check(other))
+        ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
+        self.assertTrue(await cog.panel.interaction_check(ix))
+        await cog.panel.launch.callback(ix)
+        modal = ix.response.send_modal.await_args.args[0]
+        self.assertIn("name and DPS", modal.equipped.label)
+        with patch("cogs.sim_local.run", new_callable=AsyncMock, return_value={"dps":500}) as run, \
+                patch("cogs.sim_board.store") as store, patch.object(cog, "refresh", new_callable=AsyncMock) as refresh:
+            await cog.submit(ix, json.dumps(profile), json.dumps(bags))
+            self.assertEqual(run.await_args.args[0]["bulkSettings"], bags)
+            ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            store.assert_called_once_with(LIVE_CHANNEL, score=("Warrior", "Big Snore", "Protection", 500))
+            refresh.assert_awaited_once_with(LIVE_CHANNEL)
+            await cog.submit(other, json.dumps(profile), None)
+            run.assert_awaited_once()
+        await self.invoke("simcheck", ix)
+        self.assertIn("Private", ix.response.send_message.await_args.args[0])
+
+    async def test_post_separate_live_board_once(self):
+        import tempfile
+        from unittest.mock import MagicMock
+        from cogs.private_sims import LIVE_CHANNEL
+        from cogs.sim_board import store
+        cog = self.bot.get_cog("PrivateSims")
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.guild = self.guild
+        first = SimpleNamespace(id=818, author=SimpleNamespace(id=999), edit=AsyncMock())
+        channel.send = AsyncMock(return_value=first)
+        channel.fetch_message = AsyncMock(return_value=first)
+        channel.history.return_value.__aiter__.return_value = []
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, DB_PATH=path+"/bot.db"), \
+                patch.object(self.bot, "get_channel", return_value=channel) as lookup, \
+                patch.object(self.bot._connection, "user", first.author):
+            store(202, message=777, score=("Warrior","Secret","Protection",700))
+            await cog.refresh(LIVE_CHANNEL)
+            lookup.assert_called_once_with(LIVE_CHANNEL)
+            self.assertEqual(store(LIVE_CHANNEL), (818, []))
+            self.assertNotIn("Secret", str(channel.send.await_args.kwargs["view"].to_components()))
+            self.assertEqual(store(202)[0], 777)
+            await cog.refresh(LIVE_CHANNEL)
+            channel.send.assert_awaited_once()
+            first.edit.assert_awaited_once()
+
+    async def test_read_only_live_probe_matches_rendered_card(self):
+        import io
+        from cogs.sim_probe import check_live_panel
+        from cogs.private_sims import LIVE_CHANNEL
+        parts = self.bot.get_cog("PrivateSims").panel.to_components()
+        message = {"author":{"id":"999"}, "components":parts}
+        responses = [io.BytesIO(json.dumps(data).encode()) for data in
+                     ({"guild_id":"101"}, message, {"id":"999"})]
+        with patch("cogs.sim_probe.sqlite3.connect") as connect, \
+                patch("cogs.sim_probe.urllib.request.urlopen", side_effect=responses) as read:
+            db = connect.return_value.__enter__.return_value
+            db.execute.return_value.fetchone.return_value = (818,)
+            self.assertEqual(check_live_panel("101", {}), "verified")
+            self.assertTrue(all(c.args[0].get_method() == "GET" for c in read.call_args_list))
+            self.assertIn(f"/channels/{LIVE_CHANNEL}/messages/818", read.call_args_list[1].args[0].full_url)

@@ -1,4 +1,4 @@
-"""Owner-only Patchwerk trial. The board receives equipped DPS only."""
+"""Guild Gear Sim with a separate owner-only test board."""
 import asyncio
 import io
 import json
@@ -14,15 +14,15 @@ from cogs import sim_local, sim_board
 from cogs.emojis import markup
 
 GUILD_ID = int(os.getenv("HYPED_GUILD_ID") or 0)
-CHANNEL = int(os.getenv("SIM_CHANNEL_ID") or 0)
+CHANNEL = int(os.getenv("SIM_CHANNEL_ID") or 0)  # Private diagnostics and test scores only.
+LIVE_CHANNEL = 1587275771431362590
 LOG = logging.getLogger(__name__)
 GOLD = 0xE9B95C
 TITLE = "Gear Sim using WoWSims"
 ART = "https://i.vgy.me/oZlERl.png"
 RUN_ID = "hyped:patchwerk:run"
 SUMMARY = (f"## {TITLE}\n"
-           "-# Paste your equipped gear and optional bag items. Your comparison stays private.\n"
-           "-# Class rankings show each character’s best equipped DPS.")
+           "-# Paste your equipped gear and optional bag items. Your comparison stays private.")
 MARKER = "Hyped Ogre · Patchwerk"
 NONE = discord.AllowedMentions.none()
 
@@ -31,6 +31,15 @@ def trial_access(interaction):
     owner = int(os.getenv("OWNER_ID") or 0)
     return (GUILD_ID > 0 and interaction.guild_id == GUILD_ID and CHANNEL > 0
             and interaction.channel_id == CHANNEL and owner > 0 and interaction.user.id == owner)
+
+
+def live_access(interaction):
+    return (GUILD_ID > 0 and interaction.guild_id == GUILD_ID
+            and interaction.channel_id == LIVE_CHANNEL and not getattr(interaction.user, "bot", False))
+
+
+def sim_access(interaction):
+    return live_access(interaction) or trial_access(interaction)
 
 
 def header(text):
@@ -70,7 +79,7 @@ def result_view(klass, name, spec, content, has_file):
 
 
 class PasteSim(discord.ui.Modal, title=TITLE):
-    equipped = discord.ui.TextInput(label="Equipped WoWSims export", style=discord.TextStyle.paragraph,
+    equipped = discord.ui.TextInput(label="Equipped export · name and DPS shown", style=discord.TextStyle.paragraph,
                                    placeholder='Paste the full character JSON with gear and talents', max_length=4000)
     bags = discord.ui.TextInput(label="Bagged gear (optional)", style=discord.TextStyle.paragraph,
                                placeholder='Paste the bags JSON to compare sets', required=False, max_length=4000)
@@ -103,9 +112,9 @@ class Panel(discord.ui.LayoutView):
         self.add_item(discord.ui.Container(*parts, accent_color=GOLD))
 
     async def interaction_check(self, interaction):
-        if trial_access(interaction):
+        if sim_access(interaction):
             return True
-        await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
+        await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
         return False
 
 
@@ -131,17 +140,20 @@ class PrivateSims(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        try:
-            await self.refresh()
-        except (discord.HTTPException, OSError, sqlite3.Error):
-            LOG.exception("Could not restore private Patchwerk panel")
+        for channel_id in (LIVE_CHANNEL, CHANNEL):
+            try:
+                await self.refresh(channel_id)
+            except (discord.HTTPException, OSError, sqlite3.Error, ValueError):
+                LOG.exception("Could not restore Gear Sim panel in %s", channel_id)
 
-    async def refresh(self):
+    async def refresh(self, channel_id=CHANNEL):
+        if channel_id not in (LIVE_CHANNEL, CHANNEL):
+            raise ValueError("Unexpected simulation channel")
         async with self.board_lock:
-            channel = self.bot.get_channel(CHANNEL) or await self.bot.fetch_channel(CHANNEL)
+            channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
                 raise ValueError("Wrong simulation channel")
-            mid, rows = await asyncio.to_thread(sim_board.store, CHANNEL)
+            mid, rows = await asyncio.to_thread(sim_board.store, channel_id)
             message = None
             if mid:
                 try:
@@ -162,12 +174,12 @@ class PrivateSims(commands.Cog):
             else:
                 message = await channel.send(**payload)
             if message.id != mid:
-                await asyncio.to_thread(sim_board.store, CHANNEL, message=message.id)
+                await asyncio.to_thread(sim_board.store, channel_id, message=message.id)
 
-            await self.continuations(channel, pages[1:])
+            await self.continuations(channel, channel_id, pages[1:])
 
-    async def continuations(self, channel, pages):
-        ids = await asyncio.to_thread(sim_board.extra_pages, CHANNEL)
+    async def continuations(self, channel, channel_id, pages):
+        ids = await asyncio.to_thread(sim_board.extra_pages, channel_id)
         for index in range(max(len(pages), len(ids))):
             message = None
             if index < len(ids):
@@ -189,15 +201,15 @@ class PrivateSims(commands.Cog):
             else:
                 message = await channel.send(view=view, allowed_mentions=NONE)
                 ids[index:index+1] = [message.id]
-                await asyncio.to_thread(sim_board.extra_pages, CHANNEL, ids)
+                await asyncio.to_thread(sim_board.extra_pages, channel_id, ids)
         if len(ids) > len(pages):
-            await asyncio.to_thread(sim_board.extra_pages, CHANNEL, ids[:len(pages)])
+            await asyncio.to_thread(sim_board.extra_pages, channel_id, ids[:len(pages)])
 
     @app_commands.command(name="simcheck", description="Check available memory before a private simulation")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
     async def simcheck(self, interaction: discord.Interaction):
         if not trial_access(interaction):
-            await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
+            await interaction.response.send_message("Private Ogre diagnostics only.", ephemeral=True)
             return
         await interaction.response.send_message(
             f"{sim_local.memory()} MiB available · 1-minute load {os.getloadavg()[0]:.2f} · trial requires 128 MiB",
@@ -211,8 +223,8 @@ class PrivateSims(commands.Cog):
         await self.submit(interaction, equipped, bags)
 
     async def submit(self, interaction, equipped, bags):
-        if not trial_access(interaction):
-            await interaction.response.send_message("Private Ogre test only.", ephemeral=True)
+        if not sim_access(interaction):
+            await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
             return
         if self.busy.locked():
             await interaction.response.send_message("Ogre is already simming.", ephemeral=True)
@@ -239,7 +251,8 @@ class PrivateSims(commands.Cog):
             try:
                 result = await sim_local.run(payload)
                 if "error" in result:
-                    await edit(content=result["error"])
+                    await edit(content="Ogre couldn’t finish that sim. Try again with equipped gear only."
+                               if live_access(interaction) else result["error"])
                     return
                 content, report = sim_local.render(result, profile["gear"]["items"])
                 score = (klass, name, spec, result["dps"])
@@ -247,10 +260,10 @@ class PrivateSims(commands.Cog):
                 await edit(content="The sim did not finish. Try equipped gear alone or a smaller bag selection.")
                 return
             try:
-                await asyncio.to_thread(sim_board.store, CHANNEL, score=score)
-                await self.refresh()
+                await asyncio.to_thread(sim_board.store, interaction.channel_id, score=score)
+                await self.refresh(interaction.channel_id)
             except (ValueError, OSError, sqlite3.Error, discord.HTTPException):
-                LOG.exception("Could not update private Patchwerk board")
+                LOG.exception("Could not update Gear Sim board")
                 content += "\nCould not refresh the board. Your private results are below."
             card = result_view(klass, name, spec, content, bool(report))
             files = [discord.File(io.BytesIO(report.encode()), filename="top-gear.txt")] if report else []
