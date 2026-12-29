@@ -7,7 +7,7 @@ import sqlite3
 
 import discord
 
-from cogs import sim_seed
+from cogs import sim_board
 from cogs import sim_updates as updates
 
 
@@ -16,7 +16,7 @@ NONE = discord.AllowedMentions.none()
 
 
 def record(channel, *, pin=None, message=None, state=None, decision=None):
-    with closing(sqlite3.connect(sim_seed.board_path(), timeout=2)) as db, db:
+    with closing(sqlite3.connect(sim_board.board_path(), timeout=2)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS sim_reviews (
             channel INTEGER, pin TEXT, message INTEGER, state TEXT, decision TEXT,
             PRIMARY KEY (channel,pin), UNIQUE(channel,message))""")
@@ -47,7 +47,7 @@ def card(release, state, run, decision=None):
                     value=status, inline=False)
     embed.add_field(name="Patchwerk leaderboard",
         value=("Scores carry over." if release.scores == updates.SCORES else
-               "On release, archive scores and re-sim eligible Raider mains one at a time. Other players resubmit."),
+               "On release, archive scores. Run Sim again to join the new leaderboard."),
         inline=False)
     if decision == "approve":
         embed.add_field(name="Approved · awaiting production merge",

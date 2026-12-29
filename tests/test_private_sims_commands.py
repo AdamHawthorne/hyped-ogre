@@ -92,10 +92,12 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         self.assertNotIn("No scores", str(card))
         self.assertNotIn("Private test", str(card))
         controls = [c for c in cog.panel.walk_children() if c.is_dispatchable()]
-        self.assertEqual(controls, [cog.panel.launch, cog.panel.umbrinoth])
+        self.assertEqual(controls, [cog.panel.launch, cog.panel.umbrinoth, cog.panel.remove_sim])
         self.assertEqual(cog.panel.launch.label, "Sim")
         self.assertEqual(cog.panel.umbrinoth.label, "Umbrinoth Sim")
-        self.assertTrue(all(c.style == discord.ButtonStyle.secondary for c in controls))
+        self.assertTrue(all(c.style == discord.ButtonStyle.secondary for c in controls[:2]))
+        self.assertEqual(controls[-1].label,"Remove Sim")
+        self.assertEqual(controls[-1].style,discord.ButtonStyle.danger)
         for bag_data in (None, bags):
             request_ix = self.interaction()
             with patch("cogs.sim_local.run", new_callable=AsyncMock,
@@ -114,9 +116,9 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         from cogs.sim_board import store
         with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, DB_PATH=path+"/bot.db"):
             store(202, message=9001)
-            store(202, score=("Warrior","Big Snore","Protection",310))
-            store(202, score=("Warrior","BIG SNORE","Fury",220))
-            store(202, score=("Warrior","Other","Arms",500))
+            store(202, submitter=303, manual="quick", score=("Warrior","Big Snore","Protection",310))
+            store(202, submitter=303, manual="quick", score=("Warrior","BIG SNORE","Fury",220))
+            store(202, submitter=303, manual="quick", score=("Warrior","Other","Arms",500))
             mid, rows = store(202)
             self.assertEqual(mid, 9001)
             self.assertEqual([r[-1] for r in rows], [500,310])
@@ -186,7 +188,10 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         from sims.smoke import profile, bags
         cog = self.bot.get_cog("PrivateSims")
         self.assertEqual(LIVE_CHANNEL, 1587275771431362590)
-        self.assertEqual(SUMMARY.splitlines()[-1], "-# Sim your gear and optional bag items using /wse export")
+        self.assertIn("Patchwerk", SUMMARY.splitlines()[2])
+        self.assertIn("3,000 iterations", SUMMARY.splitlines()[2])
+        self.assertIn("Umbrinoth", SUMMARY.splitlines()[3])
+        self.assertEqual(SUMMARY.splitlines()[1], "-# Sim your gear and optional bag items using /wse export")
         other = self.interaction(channel=LIVE_CHANNEL, owner=404, guild=999)
         self.assertFalse(await cog.panel.interaction_check(other))
         ix = self.interaction(channel=LIVE_CHANNEL, owner=404)
@@ -199,7 +204,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             await cog.submit(ix, json.dumps(profile), json.dumps(bags))
             self.assertEqual(run.await_args.args[0]["bulkSettings"], bags)
             ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-            store.assert_called_once_with(LIVE_CHANNEL, score=("Warrior", "Big Snore", "Protection", 500), manual="top")
+            store.assert_called_once_with(LIVE_CHANNEL, score=("Warrior", "Big Snore", "Protection", 500), manual="top", submitter=404)
             refresh.assert_awaited_once_with(LIVE_CHANNEL)
             await cog.submit(other, json.dumps(profile), None)
             run.assert_awaited_once()
@@ -221,7 +226,7 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, DB_PATH=path+"/bot.db"), \
                 patch.object(self.bot, "get_channel", return_value=channel) as lookup, \
                 patch.object(self.bot._connection, "user", first.author):
-            store(202, message=777, score=("Warrior","Secret","Protection",700))
+            store(202, message=777, submitter=303, manual="quick", score=("Warrior","Secret","Protection",700))
             await cog.refresh(LIVE_CHANNEL)
             lookup.assert_called_once_with(LIVE_CHANNEL)
             self.assertEqual(store(LIVE_CHANNEL), (818, []))
@@ -496,3 +501,74 @@ class PrivateSimCommands(IsolatedAsyncioTestCase):
             self.assertEqual(sim_review.record(202,pin=release.pin)[2],"approve")
             await review.refresh()
             channel.send.assert_awaited_once()
+
+    async def test_ready_refreshes_without_importing_raiders(self):
+        from cogs.private_sims import LIVE_CHANNEL, CHANNEL
+        cog = self.bot.get_cog("PrivateSims")
+        with patch.object(cog.reviews, "start"), patch.object(cog, "refresh", new_callable=AsyncMock) as refresh, \
+                patch("cogs.sim_seed.populate", new_callable=AsyncMock) as seed:
+            await cog.on_ready()
+            self.assertEqual([call.args[0] for call in refresh.await_args_list],[LIVE_CHANNEL,CHANNEL])
+            seed.assert_not_called()
+
+    async def test_remove_sim_only_own_character_in_original_channel(self):
+        import tempfile
+        from cogs.private_sims import LIVE_CHANNEL, RemoveSimView
+        from cogs import sim_board
+        cog = self.bot.get_cog("PrivateSims")
+        def member(uid=404):
+            return self.interaction(channel=LIVE_CHANNEL, owner=uid)
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, DB_PATH=d+"/bot.db"), \
+                patch.object(cog,"refresh",new_callable=AsyncMock) as refresh:
+            for uid, name in [(404,"Big Snore"),(404,"Another"),(405,"Other Player")]:
+                sim_board.store(LIVE_CHANNEL,submitter=uid,manual="quick",score=("Warrior",name,"Protection",600))
+            ix = member()
+            await cog.panel.remove_sim.callback(ix)
+            ix.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+            view = ix.edit_original_response.await_args.kwargs["view"]
+            self.assertIsInstance(view,RemoveSimView)
+            self.assertEqual([o.label for o in view.menu.options],["Another · Warrior","Big Snore · Warrior"])
+            self.assertTrue(view.confirm.disabled)
+            view.menu._values = [view.menu.options[1].value]
+            await view.menu.callback(member())
+            self.assertFalse(view.confirm.disabled)
+            await view.confirm.callback(member(405))
+            await view.confirm.callback(self.interaction(channel=202,owner=404))
+            refresh.assert_not_called()
+            await view.confirm.callback(member())
+            refresh.assert_awaited_once_with(LIVE_CHANNEL)
+            self.assertEqual([r[1] for r in sim_board.store(LIVE_CHANNEL)[1]],["Another","Other Player"])
+            single = member()
+            await cog.panel.remove_sim.callback(single)
+            menu = single.edit_original_response.await_args.kwargs["view"]
+            self.assertIn("Another",menu.prompt())
+            self.assertNotIn(menu.menu, menu.children)
+            await menu.cancel.callback(member())
+            self.assertEqual(len(sim_board.submissions(LIVE_CHANNEL,404)),1)
+            empty = member(409)
+            await cog.panel.remove_sim.callback(empty)
+            self.assertIn("no Patchwerk",empty.edit_original_response.await_args.kwargs["content"])
+            self.assertEqual(sim_board.usage(LIVE_CHANNEL),(2,3,0))
+
+    async def test_remove_sim_old_menu_and_pagination(self):
+        import tempfile
+        from cogs import sim_board
+        cog = self.bot.get_cog("PrivateSims")
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, DB_PATH=d+"/bot.db"), \
+                patch.object(cog,"refresh",new_callable=AsyncMock) as refresh:
+            for suffix in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                sim_board.store(202,submitter=303,manual="quick",score=("Mage","Alt "+suffix,"Fire",600))
+            ix = self.interaction()
+            await cog.panel.remove_sim.callback(ix)
+            view = ix.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(len(view.menu.options),25)
+            await view.more.callback(ix)
+            self.assertEqual(len(view.menu.options),1)
+            view.menu._values = [view.menu.options[0].value]
+            await view.menu.callback(ix)
+            self.assertIn("Alt Z",view.prompt())
+            sim_board.store(202,submitter=303,manual="top",score=("Mage","Alt Z","Fire",710))
+            await view.confirm.callback(ix)
+            self.assertIn("changed",ix.edit_original_response.await_args.kwargs["content"])
+            refresh.assert_not_called()
+            self.assertEqual(sim_board.usage(202),(26,26,1))

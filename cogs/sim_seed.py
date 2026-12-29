@@ -1,4 +1,4 @@
-"""One-time equipped leaderboard import from the existing visible Raider mains."""
+"""Dormant Raider import. Imported results are isolated from the member leaderboard."""
 import asyncio
 from contextlib import closing
 import json
@@ -60,14 +60,22 @@ def skipped_details(state, row):
         state["healing_specs"] = state.get("healing_specs", 0) + 1
 
 
-def board_path():
-    return Path(os.getenv("DB_PATH", "/data/bot.db")).with_name("patchwerk.db")
+def archive(channel, score):
+    klass, name, spec, dps = score
+    with closing(sqlite3.connect(sim_board.board_path(), timeout=2)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS scores (
+            channel INTEGER, rules TEXT, class TEXT, character TEXT, name TEXT, spec TEXT, dps REAL,
+            PRIMARY KEY (channel, rules, class, character))""")
+        db.execute("""INSERT INTO scores VALUES (?,?,?,?,?,?,?)
+                      ON CONFLICT(channel,rules,class,character) DO UPDATE SET
+                      name=excluded.name,spec=excluded.spec,dps=excluded.dps WHERE excluded.dps > scores.dps""",
+                   (channel, sim_local.RULES, klass, name.casefold(), name, spec, dps))
 
 
 def checkpoint(channel, state=None):
     # No exported gear is copied to the sim database. Save only source IDs
     # and aggregate progress, so a reconnect never starts a fresh import.
-    with closing(sqlite3.connect(board_path(), timeout=3)) as db, db:
+    with closing(sqlite3.connect(sim_board.board_path(), timeout=3)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS raider_seed (channel INTEGER PRIMARY KEY, state TEXT NOT NULL)")
         if state is None:
             row = db.execute("SELECT state FROM raider_seed WHERE channel=?", (channel,)).fetchone()
@@ -109,7 +117,7 @@ async def populate(channel, busy, refresh, *, pause=1):
                 if dps is not None and math.isfinite(dps) and dps > 0:
                     # Recheck rank, source and visibility after the potentially slow sim.
                     if await asyncio.to_thread(current, key) == row:
-                        await asyncio.to_thread(sim_board.store, channel, score=(*labels, dps))
+                        await asyncio.to_thread(archive, channel, (*labels, dps))
                         status = "scored"
                         if stats := result.get("resources"):
                             state["peak"] = max(state.get("peak", 0), stats["peak"])
