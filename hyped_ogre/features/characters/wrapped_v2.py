@@ -33,12 +33,11 @@ POSITIVE = (
     ("Duel Master", "Duels won", "duels won"),
     ("The Wayfarer", "Flight paths taken", "flights taken"),
     ("Raid Veteran", raids.KILLS, "logged boss kills (2026)"),
-    ("Iron Gamer", raids.HOURS, "logged boss hours (2026)"),
     ("Potion Master", raids.POTIONS, "combat potions used on bosses (2026)"),
     ("Auction House MVP", raids.CONSUMES, "combat consumes incl. potions (2026)"),
-    ("Progression Gamer", raids.PULLS, "logged boss attempts (2026)"),
 )
 FUNNY = (
+    ("Standing in Bad", raids.BAD, "damage from selected raid hazards (2026)"),
     ("The Critter Butcher", "Critters killed", "critters killed"),
     ("Permanently Thirsty", "Beverages consumed", "beverages consumed"),
     ("Spirit Healer's Favourite", "Total deaths", "deaths"),
@@ -151,11 +150,10 @@ AWARD_ICONS = {
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
     "Flight paths taken": ("MoveTo", "flight", "Hunter"),
+    raids.BAD: ("fire", "pepebadman"),
     raids.KILLS: ("Warrior", "Melee"),
-    raids.HOURS: ("Tank", "telescope"),
     raids.POTIONS: ("alchemy", "drink"),
     raids.CONSUMES: ("Goblin", "alchemy"),
-    raids.PULLS: ("Ranged", "swords"),
     "Number of times hearthed": ("MoveTo", "hearthstone"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
     "Beverages consumed": ("alchemy", "beer", "drink"),
@@ -191,11 +189,10 @@ WINNER_LINES = {
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
     "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
+    raids.BAD: "Ogre checked. The floor is still on fire.",
     raids.KILLS: "Ogre counts bosses. Stops counting when fingers run out.",
-    raids.HOURS: "Ogre thinks raid instance should charge you rent.",
     raids.POTIONS: "Ogre hears glass bottles every time you move.",
     raids.CONSUMES: "Auction House sends you a Winter Veil card.",
-    raids.PULLS: "Ogre approves. Boss cannot escape if you keep pulling.",
     "Number of times hearthed": "Ogre says home is where the hearthstone is.",
     "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
     "Beverages consumed": "Ogre says save some for rest of guild. Thirsty little gamer.",
@@ -292,6 +289,8 @@ def awards_pages(snapshot, *, guild=None):
     body = ""
     for award in POSITIVE + special_awards(snapshot):
         block = award_line(snapshot, award, icons)
+        if block and award[1] == raids.BAD:
+            block += "\n*Includes hits while rooted or caught in another player’s beam. More pulls mean more exposure.*"
         if not block:
             continue
         separator = "\n\n" if body else ""

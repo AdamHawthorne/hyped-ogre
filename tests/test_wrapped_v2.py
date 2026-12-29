@@ -157,7 +157,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
     def test_preview_raid_records_separate_from_lifetime_and_restart_safe(self):
         from hyped_ogre.features.characters import wrapped_raids as raids
         self.store.save(self.snapshot, daily=True)
-        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5}}
+        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5, raids.BAD: 8100}}
         self.store.bind(1, 2, self.snapshot.stamp, raid_rows=rows)
         self.store.bind(3, 2, self.snapshot.stamp)
         rebooted = v.Store(self.store.path)
@@ -167,9 +167,13 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(raids.KILLS, enriched.rows["Big Snore"])
         self.assertEqual(enriched.ranking(raids.KILLS), [("Big Snore", 5)])
         awards = "\n".join(page.description for page in v.awards_pages(enriched))
-        for title in ("Raid Veteran", "Iron Gamer", "Progression Gamer"):
+        for title in ("Raid Veteran", "Standing in Bad"):
             self.assertIn(title, awards)
-        self.assertIn("logged boss hours (2026)", v.personal(enriched, "Big Snore").description)
+        card = v.personal(enriched, "Big Snore").description
+        self.assertIn("8,100** damage from selected raid hazards", card)
+        for title in ("Iron Gamer", "Progression Gamer"):
+            self.assertNotIn(title, awards + card)
+        self.assertIn(raids.HOURS, v.metrics(enriched))
         self.assertIn("Warcraft Logs: public Hyped raid reports in 2026", v.breakdown(enriched, "Big Snore", 0).description)
         self.assertNotIn(raids.KILLS, w.export_csv(self.snapshot).fp.getvalue().decode())
 

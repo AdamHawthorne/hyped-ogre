@@ -10,6 +10,20 @@ from pathlib import Path
 from fly_production_once import APP, api, ReleaseUncertain
 
 # No live identifiers, token values, SQL records or response bodies are printed.
+# Only emit predefined statistic names. Never return player data or API labels.
+WRAPPED_LABELS = (
+    "Auction purchases", "Auctions posted", "Average gold earned per day",
+    "Gold earned from auctions", "Gold from quest rewards", "Gold from vendors",
+    "Gold looted", "Gold spent at barber shops", "Gold spent on postage",
+    "Gold spent on talent tree respecs", "Gold spent on travel",
+    "Most expensive auction sold", "Most expensive bid on auction",
+    "Most gold ever owned", "Total gold acquired", "Gold spent on repairs",
+    "Largest heal cast", "Largest hit dealt", "Total damage done", "Total healing done",
+    "Mana potions consumed", "Health potions consumed", "Flasks consumed",
+    "Elixirs consumed", "Need rolls made on loot", "Greed rolls made on loot",
+    "Talent tree respecs", "Food eaten", "Bandages used", "Total deaths",
+)
+
 GUEST = r'''
 import os, pathlib, sqlite3, urllib.request
 def check():
@@ -173,8 +187,26 @@ try:
     live_panel = check_live_panel(guild, headers)
 except Exception:
     live_panel = "unavailable"
-print("READ_ONLY_PROBE_OK", status, names, posters, board, live_panel)
-'''
+def wrapped_coverage():
+    import json
+    path = pathlib.Path("/data/wrapped.db")
+    if not path.is_file() or path.is_symlink():
+        return "unavailable"
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1) as con:
+        row = con.execute("SELECT payload FROM snapshots WHERE daily=1 "
+                          "ORDER BY stamp DESC LIMIT 1").fetchone()
+    if not row:
+        return "unavailable"
+    labels = {key.split(" [", 1)[0].casefold() for stats in
+              json.loads(row[0])["rows"].values() for key in stats}
+    return "".join("1" if label.casefold() in labels else "0" for label in __LABELS__)
+
+try:
+    coverage = wrapped_coverage()
+except Exception:
+    coverage = "unavailable"
+print("READ_ONLY_PROBE_OK", status, names, posters, board, live_panel, "wrapped=" + coverage)
+'''.replace('__LABELS__', repr(WRAPPED_LABELS))
 
 def probe(machine_id, volume, tag, token):
     if not re.fullmatch(r"[a-zA-Z0-9]+", machine_id or "") or not re.fullmatch(r"vol_[a-zA-Z0-9]+", volume or ""):
@@ -197,7 +229,8 @@ def probe(machine_id, volume, tag, token):
         r"READ_ONLY_PROBE_OK(?: (claimed|reaction-ready|pending|no-unique-holder|unavailable))?"
         r"(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable)(?: ([0-9]{1,5}/[0-9]{1,5}|unavailable))?)?"
         r"(?: ([0-9]{1,5}/[0-9]{1,5}/[0-9]{1,5}|unavailable))?"
-        r"(?: (verified|missing|wrong-guild|wrong-author|unexpected-layout|unavailable))?",
+        r"(?: (verified|missing|wrong-guild|wrong-author|unexpected-layout|unavailable))?"
+        rf"(?: wrapped=([01]{{{len(WRAPPED_LABELS)}}}|unavailable))?",
         result.get("stdout", "").strip(),
     )
     if result.get("exit_code") != 0 or not verified:
@@ -212,6 +245,10 @@ def probe(machine_id, volume, tag, token):
         print("Active raid poster headings verified:", verified[3])
     if verified[5]:
         print("Live Gear Sim panel:", verified[5])
+    if verified[6] and verified[6] != "unavailable":
+        for label, bit in zip(WRAPPED_LABELS, verified[6]):
+            if bit == "1":
+                print("Wrapped counter present:", label)
     if verified[4]:
         print("Public character board (messages/first card mains/Raiders):", verified[4])
     print("Read-only application verification passed: existing mount, SQLite integrity and nonempty guild tables, bot process, Discord guild REST.")
