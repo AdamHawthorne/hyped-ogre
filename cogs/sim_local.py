@@ -22,13 +22,13 @@ def memory():
 
 # Only these fields from an addon export may reach the engine. Presets, raid
 # settings, consumables and the encounter always come from the pinned release.
-RULES = "Patchwerk · v1.0.161 · 3"
-# WoWSims Forever v1.0.161: Nature Power and Fire Power. Apply the same
+RULES = "Patchwerk · v1.0.164 · 4"
+# WoWSims Forever v1.0.164: Nature Power and Fire Power. Apply the same
 # school bonuses to hybrid damage and item effects as to caster abilities.
 SCHOOL_ELIXIRS = (250343, 6373)
 PROFILES = {
     "Druid": {"Balance":"balance", "Feral":"cat", "Guardian":"bear"},
-    "Hunter": {"Beast Mastery":"hunter", "Marksmanship":"hunter", "Survival":"hunter"},
+    "Hunter": {"Beast Mastery":"bm", "Marksmanship":"mm", "Survival":"sv"},
     "Mage": {"Arcane":"arcane", "Fire":"fire", "Frost":"frost"},
     "Paladin": {"Protection":"protpal", "Retribution":"ret"},
     "Priest": {"Shadow":"shadow"},
@@ -38,9 +38,9 @@ PROFILES = {
     "Warrior": {"Arms":"arms", "Fury":"fury", "Protection":"protwar"},
 }
 ALIASES = {"feralcat":"feral", "feralcombat":"feral", "cat":"feral", "bear":"guardian",
-           "feralbear":"guardian", "mm":"marksmanship", "bm":"beastmastery", "prot":"protection",
+           "feralbear":"guardian", "sv":"survival", "mm":"marksmanship", "bm":"beastmastery", "prot":"protection",
            "sub":"subtlety", "ret":"retribution", "ele":"elemental", "enhance":"enhancement"}
-CASTERS = {"arcane","fire","frost","balance","elemental","shadow","affliction","demonology","destruction"}
+CASTERS = {"arcaneFire","ffb","demoShadow","arcane","fire","frost","balance","elemental","shadow","affliction","demonology","destruction"}
 TANKS = {"bear","protwar","protpal"}
 RACES = "BloodElf Dwarf Gnome Human NightElf Orc Tauren Troll Undead HighOrderSkyborne WindshaperSkyborne".split()
 PROFESSIONS = "Alchemy Blacksmithing Enchanting Engineering Herbalism Inscription Leatherworking Mining Skinning Tailoring".split()
@@ -58,6 +58,51 @@ def identity(profile):
         if normal(label) == spec:
             return klass, label, key
     raise ValueError("Use a supported DPS or tank specialisation.")
+
+
+class RotationError(ValueError):
+    pass
+
+
+# Alternate playstyles cannot always be inferred from a /wse talent string.
+# Only these UI choices can override inference. Ignore settings in the JSON.
+CHOICES = {
+    "sv": {"weave":"sv_weave", "turret":"sv", "melee":"sv_melee"},
+    "demonology": {"fire":"demonology", "shadow":"demoShadow"},
+    "arcane": {"arcane":"arcane", "arcane fire":"arcaneFire"},
+    "fire": {"fire":"fire", "ffb":"ffb"},
+    "frost": {"frost":"frost", "ffb":"ffb"},
+}
+
+
+def build_key(key, talents, choice=""):
+    choice = " ".join(choice.casefold().split())
+    if choice and choice != "auto":
+        options = CHOICES.get(key, {})
+        if choice not in options:
+            raise RotationError("Leave the rotation blank for automatic selection."
+                                + (" Options for this spec are " + ", ".join(options) + "." if options else ""))
+        return options[choice]
+    # Tree positions are 1-based in the pinned class proto files. The addon
+    # omits trailing zeroes, including entire unused trees.
+    a, b, c = (tree.ljust(25, "0") for tree in (talents + "--").split("-")[:3])
+    if key == "sv":
+        if c[15] != "0":  # Strider Kick. The melee preset takes Summon Hawk, weave takes Lone Wolf.
+            return "sv_melee" if a[10] != "0" and b[8] == "0" else "sv_weave"
+        if c[10] != "0" or c[17] != "0":
+            return "sv_weave"  # Predator's Edge or Lacerating Strikes
+        if c[1] != "0" and b[8] != "0":
+            return "sv"  # ranged Lone Wolf preset, even with a two-handed stat weapon
+        return "sv_auto"
+    if key == "ret" and a[13] == "1":  # Holy Shock
+        return "shock"
+    if key == "demonology" and (b[8] > b[1] or (b[8] == b[1] and c[1] != "0")):
+        return "demoShadow"  # Improved Sayaad over Improved Imp, then Improved Shadow Bolt
+    if key == "arcane" and b[7] == "1" and b[11] != "0":
+        return "arcaneFire"  # Pyroblast plus Heating Up
+    if key in ("fire", "frost") and b[13] != "0" and c[15] != "0":
+        return "ffb"  # Critical Mass and Fingers of Frost
+    return key
 
 
 def consumes(key):
@@ -91,24 +136,33 @@ def items(export, equipped=False):
     return result
 
 
-def request(profile, bags=None):
+def request(profile, bags=None, *, choice=""):
     klass, _, key = identity(profile)
     if (profile["level"], profile["flavor"]) != (60, "forever"):
         raise ValueError
     talents = profile["talents"]
     if not re.fullmatch(r"[0-5]{0,25}(-[0-5]{0,25}){0,2}", talents) or not 1 <= sum(int(x) for x in talents if x.isdigit()) <= 51:
         raise ValueError
+    key = build_key(key, talents, choice)
     races = {normal(r): r for r in RACES}
     player = dict(name=key, race="Race"+races[normal(profile["race"])], **{"class":"Class"+klass},
                   equipment={"items": items(profile["gear"], True)}, talentsString=talents,
                   consumables=consumes(key), reactionTimeMs=150, channelClipDelayMs=100,
-                  inFrontOfTarget=key in TANKS, distanceFromTarget=20 if key in CASTERS or key=="hunter" else 5)
+                  inFrontOfTarget=key in TANKS, distanceFromTarget=20 if key in CASTERS else 5)
+    if key in ("arms", "fury", "bear", "cat", "ret", "shock"):
+        player["distanceFromTarget"] = 25
+    if key == "protwar":
+        player["distanceFromTarget"] = 0
+    if key == "rogue":
+        tree = (talents + "--").split("-")
+        if tree[0][13:14] != "1" and tree[0][16:17] != "1" and tree[0][15:16] in ("", "0"):
+            player["consumables"].update(mhWeaponImbueId=8985, ohWeaponImbueId=8928)
     for i, prof in enumerate(profile.get("professions",[])[:2],1):
         profession = str(prof["name"]).title()
         if profession in PROFESSIONS and type(prof["level"]) is int and 1 <= prof["level"] <= 300:
             player[f"profession{i}"] = profession
             player[f"prof{i}Rank"] = prof["level"]
-    target = dict(level=63, stats=[0]*27 + [3731, 0, 1000000],
+    target = dict(level=63, mobType="MobTypeDragonkin", stats=[0]*27 + [3731, 0, 1000000],
                   swingSpeed=2, minBaseDamage=2000, tankIndex=0)
     payload = {"baseRequest": {
         "raid": {"parties":[{"players":[player]}], "tanks":[{"type":"Player"}] if key in TANKS else []},
@@ -169,6 +223,8 @@ def render(result, equipped):
     baseline = ranking["baseline"]["dpsMetrics"]["avg"] if ranking else result["dps"]
     equipped_dps = result.get("dps", baseline)
     lines = [f"### {equipped_dps:,.1f} DPS · Equipped"]
+    if result.get("rotation"):
+        lines.append(f"-# APL · {result['rotation']} · WoWSims v1.0.164")
     if not ranking:
         lines.append("-# Quick Sim · Patchwerk · 180s · 3,000 iterations")
         if result.get("noChanges"):
@@ -184,6 +240,8 @@ def render(result, equipped):
     rows = sorted(ranking["topResults"], key=lambda r: -r["dpsMetrics"]["avg"])
     report = [f"Equipped gear · {equipped_dps:,.1f} DPS · 3,000 iterations",
               "Patchwerk · 180s · Fixed buffs and consumables"]
+    if result.get("rotation"):
+        report.append(f"Equipped APL · {result['rotation']} · WoWSims v1.0.164")
     if "screened" in result:
         report.append(f"{result['screened']}/{result['bagCount']} bag items produced distinct swaps · "
                       f"{result['singles']} swaps + {result['combinations']} combinations screened")
@@ -215,6 +273,9 @@ def render(result, equipped):
         percent = f" · {(dps / baseline - 1):+.2%}" if baseline > 0 else ""
         score = f"{rank}. {dps:,.1f} DPS ({dps-baseline:+,.1f}{percent})"
         swaps = " · ".join(changes) or "Equipped"
+        rotations = result.get("topRotations", [])
+        if rank <= len(rotations) and rotations[rank-1] != result.get("rotation"):
+            swaps += " · APL → " + rotations[rank-1]
         report.extend(["", score, swaps, *full])
         details.append((f"**{rank}. {dps:,.1f} DPS** · {dps-baseline:+,.1f}{percent}", swaps))
     # Reserve room for every finalist and the character header in a V2 message.

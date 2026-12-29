@@ -83,3 +83,49 @@ class PrivateTrial(unittest.TestCase):
                     self.assertEqual(setup["foodId"], 13933 if caster else 20452)
                     existing = [13454, 250341] if caster else [13452]
                     self.assertEqual(setup["elixirIds"], [*existing, 250343, 6373])
+
+
+class RotationRules(unittest.TestCase):
+    def test_all_alternate_routes_come_from_the_pinned_presets(self):
+        for key, talents, expected in [
+            ("sv", "-00530501114-500230230050221051", "sv_weave"),
+            ("sv", "3-00510503113-52225303000021004", "sv"),
+            ("sv", "53200005001-005005-5002302300500221", "sv_melee"),
+            ("sv", "--5", "sv_auto"),
+            ("demonology", "011-0305003201220301351-0050055003", "demonology"),
+            ("demonology", "011-0005003231220301351-0550005003", "demoShadow"),
+            ("arcane", "050205203100311531-525000012001-003", "arcaneFire"),
+            ("arcane", "050205223101311531-5500003-003", "arcane"),
+            ("fire", "-5550000123011303-2035010311013002", "ffb"),
+            ("ret", "05025210221021--0523300121130133", "shock"),
+            ("ret", "050050002-503-05233011201301351", "ret"),
+        ]:
+            with self.subTest(talents=talents):
+                self.assertEqual(sim_local.build_key(key, talents), expected)
+
+    def test_override_is_restricted_to_in_class_presets_and_ignores_json(self):
+        from sims.smoke import profile, bags
+        data = dict(profile, spec="Survival", talents="-00530501114-500230230050221051",
+                    rotation="turret", choice="melee", **{"class":"hunter"})
+        auto = sim_local.request(data)["baseRequest"]
+        self.assertEqual(auto, sim_local.request(data, bags)["baseRequest"])
+        self.assertEqual(auto["raid"]["parties"][0]["players"][0]["name"], "sv_weave")
+        self.assertEqual(auto["encounter"]["targets"][0]["mobType"], "MobTypeDragonkin")
+        manual = sim_local.request(data, choice=" Turret ")["baseRequest"]
+        self.assertEqual(manual["raid"]["parties"][0]["players"][0]["name"], "sv")
+        for value in ("fire", "../turret", "custom", "arcane fire"):
+            with self.assertRaises(sim_local.RotationError):
+                sim_local.request(data, choice=value)
+        with self.assertRaises(sim_local.RotationError):
+            sim_local.request(profile, choice="weave")
+
+    def test_result_names_rotation_and_weapon_changes(self):
+        result = dict(dps=500, rotation="Backstab", names={"4":"New Axe"},
+                      topRotations=["Sinister Strike"],
+                      ranking={"baseline":{"dpsMetrics":{"avg":500}},
+                               "topResults":[dict(gear={"items":[{"id":4}]},dpsMetrics={"avg":515})]})
+        message, report = sim_local.render(result,[{"id":2}] + [{}]*16)
+        for text in (message, report):
+            self.assertIn("Backstab", text)
+            self.assertIn("Sinister Strike", text)
+            self.assertIn("v1.0.164", text)

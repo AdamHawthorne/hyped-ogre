@@ -85,12 +85,17 @@ class PasteSim(discord.ui.Modal, title=TITLE):
     bags = discord.ui.TextInput(label="Bagged gear (optional)", style=discord.TextStyle.paragraph,
                                placeholder='Paste the bags JSON to compare sets', required=False, max_length=4000)
 
+    rotation = discord.ui.TextInput(label="Rotation (optional, blank for auto)",
+        placeholder="SV: weave / turret / melee · Demo: fire / shadow · Mage: arcane fire / ffb",
+        required=False, max_length=24)
+
     def __init__(self, cog):
         super().__init__(timeout=600)
         self.cog = cog
 
     async def on_submit(self, interaction):
-        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None)
+        await self.cog.submit(interaction, self.equipped.value, self.bags.value.strip() or None,
+                              choice=self.rotation.value)
 
 
 class SimButton(discord.ui.Button):
@@ -266,7 +271,7 @@ class PrivateSims(commands.Cog):
                   bags: discord.Attachment | None = None):
         await self.submit(interaction, equipped, bags)
 
-    async def submit(self, interaction, equipped, bags, *, tank=False):
+    async def submit(self, interaction, equipped, bags, *, tank=False, choice=""):
         if not sim_access(interaction):
             await interaction.response.send_message("Use the Gear Sim channel.", ephemeral=True)
             return
@@ -287,7 +292,10 @@ class PrivateSims(commands.Cog):
                 bag_data = await decode(bags) if bags else None
                 name = sim_board.character_name(profile)
                 klass, spec, _ = sim_local.identity(profile)
-                payload = umbrinoth.request(profile) if tank else sim_local.request(profile, bag_data)
+                payload = umbrinoth.request(profile) if tank else sim_local.request(profile, bag_data, choice=choice)
+            except sim_local.RotationError as exc:
+                await edit(content=str(exc))
+                return
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError, discord.HTTPException):
                 if tank:
                     await edit(content="Paste a full level 60 /wse export for Protection Warrior, Protection Paladin or Bear.")
@@ -299,6 +307,9 @@ class PrivateSims(commands.Cog):
                 async with self.busy:
                     result = (await sim_local.run(payload, tank=True) if tank
                               else await sim_local.run(payload))
+                if result.get("error") == "requires-two-daggers":
+                    await edit(content="Mutilate requires a dagger in each hand. Equip both and paste a new /wse export.")
+                    return
                 if "error" in result:
                     if tank:
                         await edit(content="Umbrinoth could not finish within Ogre’s resource limits. Try again later.")

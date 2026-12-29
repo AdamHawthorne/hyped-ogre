@@ -1,4 +1,4 @@
-"""WoWSims Forever v1.0.161 tank presets, independent of the Patchwerk leaderboard."""
+"""WoWSims Forever v1.0.164 tank presets, independent of the Patchwerk leaderboard."""
 from cogs import sim_local
 
 
@@ -62,4 +62,5 @@ def render(result):
         f"-# {result['iterations']:,} fights · {result['duration']} ± {result['variation']}s · "
         f"{result['hps']:,.0f} reference HPS\n"
         "-# Modelled healing, soaks and adds · Equipped gear only · Private result"
+        + (f"\n-# APL · {result['rotation']}" if result.get("rotation") else "")
     )

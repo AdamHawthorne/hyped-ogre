@@ -32,7 +32,7 @@ func main() {
     }
     player := parties[0].Players[0]
     isTankSim := len(os.Args) == 2 && os.Args[1] == "umbrinoth"
-    applyPreset(base, player, isTankSim)
+    rotation := applyPreset(base, player, isTankSim)
     for _, item := range player.GetEquipment().GetItems() {
         if item.GetId() != 0 && core.GetItemByID(item.GetId()) == nil { os.Exit(6) }
     }
@@ -45,21 +45,43 @@ func main() {
     const finalIterations = 2000
     const screenIterations = 125
     base.SimOptions = &p.SimOptions{Iterations: boardIterations, RandomSeed: 42}
-    if len(os.Args) == 2 && os.Args[1] == "check" { base.SimOptions.Iterations = 5 }
+    verify := len(os.Args) == 2 && os.Args[1] == "check"
+    casts := map[int32]int32{}
+    if verify { base.SimOptions.Iterations = 100 }
 
     // Each run gets a fresh request. Never feed a bag result to the leaderboard.
+    rotations := map[gearKey]string{}
     score := func(gear *p.EquipmentSpec, iterations int32, seed int64) *p.BulkGearResult {
         trial := proto.Clone(base).(*p.RaidSimRequest)
         trial.SimOptions.Iterations = iterations
         trial.SimOptions.RandomSeed = seed
         trial.Raid.Parties[0].Players[0].Equipment = proto.Clone(gear).(*p.EquipmentSpec)
+        if player.Name == "rogue" {
+            rotations[identity(gear)] = rogueRotation(trial.Raid.Parties[0].Players[0])
+        }
         result := core.RunRaidSim(trial)
         if result.GetError() != nil || result.GetRaidMetrics().GetDps() == nil { os.Exit(3) }
+        // Only the image test sees cast counts. A positive DPS result can
+        // come from auto-attacks even when the intended rotation is broken.
+        if verify {
+            for _, action := range result.RaidMetrics.Parties[0].Players[0].Actions {
+                if id := action.GetId().GetSpellId(); id != 0 && !action.IsPassive {
+                    for _, target := range action.Targets {
+                        if target.Casts > 0 { casts[id] += target.Casts }
+                    }
+                }
+            }
+        }
         return &p.BulkGearResult{Gear: gear, DpsMetrics: result.RaidMetrics.Dps}
     }
     worn := player.Equipment
+    if !usableWeapons(player, worn) {
+        json.NewEncoder(os.Stdout).Encode(map[string]string{"error":"requires-two-daggers"})
+        return
+    }
     equipped := score(worn, base.SimOptions.Iterations, 42)
-    output := map[string]any{"dps": equipped.DpsMetrics.Avg, "iterations": base.SimOptions.Iterations}
+    output := map[string]any{"rotation":rotation, "dps": equipped.DpsMetrics.Avg, "iterations": base.SimOptions.Iterations}
+    if verify { output["casts"] = casts }
     out := json.NewEncoder(os.Stdout)
     if req.BulkSettings == nil {
         out.Encode(output)
@@ -81,6 +103,7 @@ func main() {
     seen := map[gearKey]bool{identity(worn): true}
     screened := 0
     screen := func(gear *p.EquipmentSpec, item *p.ItemSpec, slot int) {
+        if !usableWeapons(player, gear) { return }
         key := identity(gear)
         if seen[key] { return }
         seen[key] = true
@@ -136,6 +159,11 @@ func main() {
     sort.SliceStable(ranked.TopResults, func(i,j int) bool {
         return ranked.TopResults[i].DpsMetrics.Avg > ranked.TopResults[j].DpsMetrics.Avg
     })
+    if player.Name == "rogue" {
+        var top []string
+        for _, row := range ranked.TopResults { top = append(top, rotations[identity(row.Gear)]) }
+        output["topRotations"] = top
+    }
     raw, err := protojson.Marshal(ranked)
     if err != nil { os.Exit(3) }
     names := map[int32]string{}
