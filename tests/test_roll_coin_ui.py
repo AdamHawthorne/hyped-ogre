@@ -85,22 +85,17 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         contents = json.dumps(panel.to_components())
         self.assertIn("<@123456>", contents)
         self.assertNotIn("<@0>", contents)
-        board = CoinLeaderboard(standings, owner_id=7, ogre_id=123456)
+        board = CoinLeaderboard(standings, ogre_id=123456)
         self.assertIn("<@123456>", json.dumps(board.to_components()))
 
-    async def test_leaderboard_pagination_ownership_and_empty_state(self):
+    async def test_leaderboard_is_static_and_preserves_order(self):
         rows = [{'rank': i, 'user_id': i, 'coins': 40 - i} for i in range(1, 37)]
-        panel = CoinLeaderboard(rows, owner_id=7)
-        buttons = [x for x in panel.walk_children() if isinstance(x, discord.ui.Button)]
-        self.assertTrue(buttons[0].disabled)
-        interaction = SimpleNamespace(user=SimpleNamespace(id=7), response=AsyncMock())
-        await buttons[1].callback(interaction)
-        next_view = interaction.response.edit_message.call_args.kwargs['view']
-        self.assertEqual(next_view.page, 1)
-        self.assertLess(next_view.total_children_count, 40)
-        interaction.user.id = 8
-        self.assertFalse(await next_view.interaction_check(interaction))
-        empty = CoinLeaderboard([], owner_id=7)
+        panel = CoinLeaderboard(rows)
+        self.assertFalse(any(isinstance(x, discord.ui.Button) for x in panel.walk_children()))
+        text = json.dumps(panel.to_components())
+        self.assertLess(text.index("<@15>"), text.index("<@16>"))
+        self.assertLess(text.index("<@16>"), text.index("<@36>"))
+        empty = CoinLeaderboard([])
         self.assertIn('No gold coins', json.dumps(empty.to_components()))
 
 
@@ -344,15 +339,18 @@ class SundayResetTests(ResetTests):
     expected_prize = 2
 
 
-class LeaderboardRequesterTests(unittest.TestCase):
-    def test_requester_mention_removed_from_public_card_and_next_page(self):
-        rows = [{"rank": i, "user_id": i, "coins": 1} for i in range(1, 18)]
-        first = CoinLeaderboard(rows, owner_id=42)
-        second = CoinLeaderboard(rows, owner_id=42, page=1)
-        for panel in (first, second):
-            contents = json.dumps(panel.to_components())
-            self.assertNotIn("asked who has most shiny", contents)
-            self.assertNotIn("<@42>", contents)
+class LedgerRefreshTests(unittest.TestCase):
+    def test_refresh_matches_old_and_new_cards_but_skips_daily_panel(self):
+        ns = {}
+        load_functions({"_message_contains_ogre_ledger"}, ns)
+        matches = ns["_message_contains_ogre_ledger"]
+        old = SimpleNamespace(content="## Ogre' Ledger\n<@7> · **1**\n\n-# Ogre give out 1 coin.")
+        self.assertTrue(matches(SimpleNamespace(components=[old])))
+        board = CoinLeaderboard([])
+        self.assertTrue(matches(SimpleNamespace(components=board.children)))
+        daily = SimpleNamespace(content="\n\n\n## Ogre's Ledger\n<@7> · **1**")
+        self.assertFalse(matches(SimpleNamespace(components=[daily])))
+
 
 class PublicLeaderboardLimitTests(unittest.IsolatedAsyncioTestCase):
     """The button and slash command both call the same durable daily gate."""
@@ -371,7 +369,7 @@ class PublicLeaderboardLimitTests(unittest.IsolatedAsyncioTestCase):
             bot=SimpleNamespace(user=SimpleNamespace(id=333)),
             db=lambda: self.con,
             coin_standings=coin_standings,
-            CoinLeaderboard=CoinLeaderboard,
+            CoinLeaderboard=CoinLeaderboard, log_error=MagicMock(), sqlite3=sqlite3,
             ogre_coin_emoji=lambda: "<:ogrecoin:789>",
             claim_public_coin_leaderboard=claim_public_coin_leaderboard,
             release_public_coin_leaderboard=release_public_coin_leaderboard,
@@ -386,7 +384,8 @@ class PublicLeaderboardLimitTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             guild_id=guild_id, channel_id=channel_id,
             user=SimpleNamespace(id=uid),
-            response=SimpleNamespace(send_message=AsyncMock()),
+            guild=None,
+            response=SimpleNamespace(send_message=AsyncMock(), is_done=lambda: False),
         )
 
     async def test_first_request_is_public_and_button_slash_repeats_are_private(self):
@@ -405,7 +404,10 @@ class PublicLeaderboardLimitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(third_args["ephemeral"])
         for args in (first_args, second_args, third_args):
             self.assertIsInstance(args["view"], CoinLeaderboard)
-            self.assertIn("Ogre' Ledger", json.dumps(args["view"].to_components()))
+            contents = json.dumps(args["view"].to_components())
+            self.assertIn("Ogre's Ledger", contents)
+            self.assertNotIn("<@101>", contents)
+            self.assertNotIn("asked who has most shiny", contents)
             self.assertEqual(args["allowed_mentions"].everyone, False)
         # Simulate a bot restart using the same SQLite DB.
         load_functions({"show_coin_leaderboard"}, self.ns)
@@ -443,17 +445,28 @@ class PublicLeaderboardLimitTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_public_response_releases_claim(self):
         response = MagicMock(status=403, reason="Forbidden")
         failed = self.interaction(401)
-        failed.response.send_message.side_effect = discord.Forbidden(
-            response, "cannot send"
-        )
-        with self.assertRaises(discord.Forbidden):
-            await self.ns["show_coin_leaderboard"](failed)
+        failed.response.send_message.side_effect = [discord.Forbidden(response, "cannot send"), None]
+        await self.ns["show_coin_leaderboard"](failed)
+        error = failed.response.send_message.await_args
+        self.assertTrue(error.kwargs["ephemeral"])
+        self.assertIn("Ogre lost ledger", error.args[0])
+        self.assertIn("/leaderboard", error.args[0])
         self.assertEqual(self.con.execute(
             "SELECT COUNT(*) FROM roll_public_leaderboards"
         ).fetchone()[0], 0)
         retry = self.interaction(402)
         await self.ns["show_coin_leaderboard"](retry)
         self.assertFalse(retry.response.send_message.await_args.kwargs["ephemeral"])
+
+
+    async def test_standings_error_releases_claim_and_replies_privately(self):
+        self.ns["coin_standings"] = MagicMock(side_effect=sqlite3.OperationalError("locked"))
+        failed = self.interaction(401)
+        await self.ns["show_coin_leaderboard"](failed)
+        error = failed.response.send_message.await_args
+        self.assertIn("Ogre lost ledger", error.args[0])
+        self.assertTrue(error.kwargs["ephemeral"])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM roll_public_leaderboards").fetchone()[0], 0)
 
 
 class PrivateReplySafetyTests(unittest.TestCase):
@@ -473,7 +486,7 @@ class PrivateReplySafetyTests(unittest.TestCase):
         funcs = {node.name: node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)}
         source = ast.get_source_segment(SOURCE, funcs['show_coin_leaderboard'])
         self.assertIn('interaction.channel_id != ROLL_CHANNEL_ID', source)
-        self.assertIn('view=CoinLeaderboard(', source)
+        self.assertIn('board = CoinLeaderboard(', source)
         self.assertIn('allowed_mentions=discord.AllowedMentions.none(),', source)
         self.assertIn('ephemeral=not is_public', source)
         self.assertIn('claim_public_coin_leaderboard(', source)

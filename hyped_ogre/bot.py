@@ -1433,7 +1433,9 @@ async def daily_roll_action(interaction):
 def _message_contains_ogre_ledger(message):
     """Identify an existing V2 Ledger without matching unrelated bot messages."""
     def walk(component):
-        if "Ogre' Ledger" in str(getattr(component, "content", "")):
+        # The daily panel also has a Ledger heading, but no all-time total.
+        content = str(getattr(component, "content", ""))
+        if content.startswith(("## Ogre' Ledger\n", "## Ogre's Ledger\n")) and "Ogre give out" in content:
             return True
         for field in ("children", "components", "items"):
             for child in (getattr(component, field, None) or ()):
@@ -1473,7 +1475,7 @@ async def refresh_todays_public_ledger():
     from datetime import time as datetime_time
     today = datetime.now(UK).date()
     record = db().execute(
-        "SELECT requested_by FROM roll_public_leaderboards "
+        "SELECT 1 FROM roll_public_leaderboards "
         "WHERE guild_id=? AND roll_date=?",
         (HYPED_GUILD_ID, today.isoformat()),
     ).fetchone()
@@ -1491,11 +1493,12 @@ async def refresh_todays_public_ledger():
             continue
         if not _message_contains_ogre_ledger(message):
             continue
-        await message.edit(view=CoinLeaderboard(
-            coin_standings(db(), HYPED_GUILD_ID),
-            owner_id=record[0], coin_emoji=ogre_coin_emoji(),
-            ogre_id=bot.user.id,
-        ))
+        board = CoinLeaderboard(
+            coin_standings(db(), HYPED_GUILD_ID), coin_emoji=ogre_coin_emoji(),
+            ogre_id=bot.user.id, guild=message.guild,
+        )
+        await message.edit(view=board, attachments=board.files,
+                           allowed_mentions=discord.AllowedMentions.none())
         log_event(f"PUBLIC LEDGER REFRESHED message={message.id} day={today}")
         return
     log_event(f"PUBLIC LEDGER REFRESH SKIPPED no_message day={today}")
@@ -1513,25 +1516,34 @@ async def show_coin_leaderboard(interaction):
     # Both the button and /leaderboard call this function. An atomic database
     # claim prevents concurrent requests or bot restarts from posting duplicates.
     today = datetime.now(UK).date().isoformat()
-    is_public = claim_public_coin_leaderboard(
-        db(), HYPED_GUILD_ID, today, interaction.user.id,
-    )
+    is_public = False
     try:
+        is_public = claim_public_coin_leaderboard(
+            db(), HYPED_GUILD_ID, today, interaction.user.id,
+        )
+        board = CoinLeaderboard(
+            coin_standings(db(), HYPED_GUILD_ID), coin_emoji=ogre_coin_emoji(),
+            ogre_id=bot.user.id if bot.user else 0, guild=interaction.guild,
+        )
         await interaction.response.send_message(
-            view=CoinLeaderboard(coin_standings(db(), HYPED_GUILD_ID),
-                                 owner_id=interaction.user.id, coin_emoji=ogre_coin_emoji(),
-                                 ogre_id=bot.user.id if bot.user else 0),
+            view=board, files=board.files,
             allowed_mentions=discord.AllowedMentions.none(),
             ephemeral=not is_public,
         )
-    except discord.HTTPException:
-        # Discord rejected the response, so nobody received the public card.
-        # Permit a future request to try again, without resetting coin scores.
+    except Exception as exc:
+        log_error(f"COIN LEDGER FAILED: {exc!r}")
         if is_public:
-            release_public_coin_leaderboard(
-                db(), HYPED_GUILD_ID, today, interaction.user.id,
+            try:
+                release_public_coin_leaderboard(
+                    db(), HYPED_GUILD_ID, today, interaction.user.id,
+                )
+            except sqlite3.Error as release_error:
+                log_error(f"COIN LEDGER CLAIM RELEASE FAILED: {release_error!r}")
+        if not interaction.response.is_done():
+            await interaction.response.send_message(
+                "Ogre lost ledger. Found sandwich. Try `/leaderboard` again.",
+                ephemeral=True,
             )
-        raise
 
 
 async def show_my_stats(interaction):
