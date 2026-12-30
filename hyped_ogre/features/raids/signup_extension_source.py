@@ -1875,20 +1875,19 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
     def raid_db_path(self):
         return RAID_DB
 
-    async def announce_roster(self, raid_id, selected=None):
-        async with self._ack_lock:
-            link = await raid_announcer.announce(
-                self.bot, RAID_DB, raid_id, GUILD_ID, selected=selected
-            )
-        # The reaction message ID exists only after posting it. Refresh the
-        # V2 sign-up panel so "Confirm raid spot" points to that actual post.
-        # A temporary Discord edit failure must not cause a duplicate ping.
+    async def announce_roster(self, raid_id, selected=None, *, team=None):
         try:
-            await self.refresh_saved_panel(raid_id)
-        except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
-            LOGGER.warning("Raid #%s confirmation link refresh delayed: %s",
-                           raid_id, exc)
-        return link
+            async with self._ack_lock:
+                return await raid_announcer.announce(
+                    self.bot, RAID_DB, raid_id, GUILD_ID, selected=selected, team=team
+                )
+        finally:
+            # Keep links to any teams already posted if a later send failed.
+            try:
+                await self.refresh_saved_panel(raid_id)
+            except (discord.HTTPException, sqlite3.Error, ValueError) as exc:
+                LOGGER.warning("Raid #%s confirmation link refresh delayed: %s",
+                               raid_id, exc)
 
     async def cleanup_completed_announcement(self, raid_id):
         """Remove only the roster acknowledgement ping after archiving.
@@ -2516,6 +2515,7 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         app_commands.Choice(name="Hyjal Blue", value="Hyjal 🔹"),
         app_commands.Choice(name="Barrows Orange", value="Barrows 🔸"),
         app_commands.Choice(name="Barrows Blue", value="Barrows 🔹"),
+        app_commands.Choice(name="Barrows Chill", value="Barrows Chill"),
         app_commands.Choice(name="UBRS", value="UBRS"),
     ])
     async def export(self, interaction: discord.Interaction, number: int, team: str | None = None,
@@ -2589,6 +2589,7 @@ class RaidPrototype(commands.GroupCog, group_name="raid", group_description="Hyp
         app_commands.Choice(name="Hyjal 🔹", value="Hyjal 🔹"),
         app_commands.Choice(name="Barrows 🔸", value="Barrows 🔸"),
         app_commands.Choice(name="Barrows 🔹", value="Barrows 🔹"),
+        app_commands.Choice(name="Barrows Chill", value="Barrows Chill"),
         app_commands.Choice(name="Ony", value="Ony"),
     ])
     async def leader(self, interaction: discord.Interaction, number: int,

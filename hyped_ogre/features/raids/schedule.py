@@ -15,6 +15,8 @@ import discord
 from cogs.emojis import markup as guild_emoji, combat_role
 from hyped_ogre.features.classrooms.config import GUILD_ID
 
+BARROWS_TEAMS = {"Barrows 🔹": "Blue", "Barrows 🔸": "Orange", "Barrows Chill": "Chill"}
+
 UK = ZoneInfo("Europe/London")
 RAID_IMAGE = "https://i.vgy.me/XIszIH.png"  # Poster thumbnail stays unchanged.
 RAID_PANEL_IMAGE = "https://i.vgy.me/asI88C.png"
@@ -176,6 +178,18 @@ def ensure_raid_fields(path):
                 message_id INTEGER
             )
         """)
+        # The existing parent tracks the raid lifecycle and the first message.
+        # Team posts share its channel, withdrawal and cleanup state.
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS raid_ack_team_posts (
+                raid_id INTEGER NOT NULL REFERENCES raid_ack_announcements(raid_id) ON DELETE CASCADE,
+                team TEXT NOT NULL,
+                message_id INTEGER NOT NULL UNIQUE,
+                PRIMARY KEY (raid_id, team)
+            )
+        """)
+        if "team" not in {r[1] for r in con.execute("PRAGMA table_info(raid_ack_members)")}:
+            con.execute("ALTER TABLE raid_ack_members ADD COLUMN team TEXT NOT NULL DEFAULT ''")
         ack_cols = {row[1] for row in con.execute(
             "PRAGMA table_info(raid_ack_announcements)"
         )}
@@ -489,6 +503,15 @@ def read_raid(path, number):
                     f"https://discord.com/channels/{GUILD_ID}/"
                     f"{ack['channel_id']}/{ack['message_id']}"
                 )
+                links = {
+                    BARROWS_TEAMS[team]: f"https://discord.com/channels/{GUILD_ID}/"
+                    f"{ack['channel_id']}/{message_id}"
+                    for team, message_id in con.execute(
+                        "SELECT team, message_id FROM raid_ack_team_posts WHERE raid_id=?",
+                        (number,))
+                }
+                if links:
+                    event["team_confirmation_urls"] = links
         return event
 
 
@@ -533,6 +556,7 @@ def delete_raid(path, number):
         con.execute("DELETE FROM raid_public_roster WHERE raid_id=?", (number,))
         con.execute("DELETE FROM raid_confirmed_roster WHERE raid_id=?", (number,))
         con.execute("DELETE FROM raid_ack_members WHERE raid_id=?", (number,))
+        con.execute("DELETE FROM raid_ack_team_posts WHERE raid_id=?", (number,))
         con.execute("DELETE FROM raid_ack_announcements WHERE raid_id=?", (number,))
         con.execute("DELETE FROM raid_group_leaders WHERE raid_id=?", (number,))
         con.execute("DELETE FROM raid_invite_posts WHERE raid_id=?", (number,))
@@ -710,7 +734,9 @@ def record_panel(path, number, channel_id, message_id, creator_id=None):
 
 
 def _split_from_tokens(tokens):
-    """New diamonds and historic Group A/B Sheet values map to two Barrows teams."""
+    """Recognise Chill alongside the historic diamond teams."""
+    if "barrows chill" in tokens:
+        return "Chill"
     if {"barrows 🔹", "group b", "🔹", "barrows b"} & tokens:
         return "🔹"
     return "🔸"  # Default Barrows group when a specific split is not supplied.
@@ -730,7 +756,7 @@ def roster_name_with_emojis(name, klass="", role="", spec="", emoji_map=None, *,
 
 def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
                   acknowledged_ids=(), check_marker="<:check:1566948806535159808>"):
-    """Hyjal uses one 20-player roster; Barrows retains two diamond teams.
+    """Hyjal uses one 20-player roster; Barrows can also include Chill.
 
     UBRS has one 10-player roster. Leadership approves assignments in Sheets;
     one raider can be assigned to more than one instance on a raid night.
@@ -750,6 +776,8 @@ def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
         group_titles.extend(("Hyjal · 20-player 🔸", "Hyjal · 20-player 🔹") if split_hyjal else ("Hyjal · 20-player",))
     if has_barrows:
         group_titles.extend(("Barrows · 10-player 🔸", "Barrows · 10-player 🔹"))
+        if any("barrows chill" in (row[1] or "").casefold() for row in public_roster):
+            group_titles.append("Barrows · 10-player Chill")
     if has_ubrs:
         group_titles.append("UBRS · 10-player")
     if has_ony:
@@ -792,7 +820,7 @@ def roster_groups(event, public_roster, *, emoji_map=None, by_role=False,
             groups[title].append(clean_name)
             matched = True
         if has_barrows and (
-            {"barrows 🔸", "barrows 🔹", "barrows a", "barrows b",
+            {"barrows 🔸", "barrows 🔹", "barrows chill", "barrows a", "barrows b",
              "group a", "group b", "🔸", "🔹"} & tokens
         ):
             groups[f"Barrows · 10-player {split}"].append(clean_name)
@@ -904,13 +932,18 @@ def raid_panel_intro(event):
         "[Get addon](https://www.curseforge.com/wow/addons/wowsims-exporter)"
     )
     confirmation = event.get("confirmation_url") if event.get("roster_published") else None
+    links = event.get("team_confirmation_urls") if confirmation else None
+    prompt = f"\n**Required:** [Confirm raid spot]({confirmation})" if confirmation else ""
+    if links:
+        prompt = "\n**Confirm raid spot:** " + " · ".join(
+            f"[{team}]({links[team]})" for team in BARROWS_TEAMS.values() if team in links
+        )
     return (
         f"## {title}\n"
         f"{roster_when(event)}\n"
         + "**Instances:** " + ", ".join(instances)
         + wse_line
-        + (f"\n**Required:** [Confirm raid spot]({confirmation})"
-           if confirmation else "")
+        + prompt
         + wcl_line + softres_line
     )
 
@@ -941,7 +974,7 @@ def roster_group_heading(title):
     if title.startswith("Hyjal · 20-player "):
         return f"**Hyjal** {title[-1]}"
     if title.startswith("Barrows · 10-player "):
-        return f"**Barrows** {title[-1]}"
+        return f"**Barrows** {title.split()[-1]}"
     if title == "Hyjal · 20-player":
         return "**Hyjal** 🔹🔸"
     if title == "Ony · 40-player":

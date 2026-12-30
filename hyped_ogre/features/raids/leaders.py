@@ -1,7 +1,7 @@
 """Leadership-owned instance/split leaders for the separate V1 raid post.
 
 A person can lead Hyjal, one Barrows split and Ony during the same raid
-night. They cannot lead both Barrows teams. The guild owner defaults to
+night. They cannot lead multiple Barrows teams. The guild owner defaults to
 each eligible group unless explicitly overridden or unassigned.
 Assignments are stored independently of sign-ups.
 """
@@ -9,7 +9,7 @@ import os
 
 from cogs.raid_schedule import database, read_raid, read_public_roster
 
-GROUPS = ("Hyjal", "Hyjal 🔸", "Hyjal 🔹", "Barrows 🔸", "Barrows 🔹", "Ony")
+GROUPS = ("Hyjal", "Hyjal 🔸", "Hyjal 🔹", "Barrows 🔸", "Barrows 🔹", "Barrows Chill", "Ony")
 
 
 def group_label(group):
@@ -21,6 +21,8 @@ def group_label(group):
         return "Barrows 🔸"
     if group == "Barrows · 10-player 🔹":
         return "Barrows 🔹"
+    if group == "Barrows · 10-player Chill":
+        return "Barrows Chill"
     if group == "Ony · 40-player":
         return "Ony"
     return group
@@ -37,7 +39,9 @@ def member_groups(assignment):
             result.add(f"Hyjal {team}")
     if "ony" in tokens:
         result.add("Ony")
-    if tokens & {"barrows 🔸", "barrows 🔹", "barrows a", "barrows b",
+    if "barrows chill" in tokens:
+        result.add("Barrows Chill")
+    elif tokens & {"barrows 🔸", "barrows 🔹", "barrows a", "barrows b",
                  "group a", "group b", "🔸", "🔹", "barrows"}:
         if tokens & {"barrows 🔹", "barrows b", "group b", "🔹"}:
             result.add("Barrows 🔹")
@@ -77,10 +81,10 @@ def effective_leaders(path, event, selected):
             continue
         chosen = saved[group]
         if chosen and chosen in members.get(group, set()):
-            other = "Barrows 🔹" if group == "Barrows 🔸" else (
-                "Barrows 🔸" if group == "Barrows 🔹" else None
-            )
-            if other and result.get(other) == chosen:
+            if group.startswith("Barrows") and any(
+                other.startswith("Barrows") and leader == chosen
+                for other, leader in result.items()
+            ):
                 result[group] = None
             else:
                 result[group] = chosen
@@ -94,7 +98,7 @@ def effective_leaders(path, event, selected):
             if owner not in members.get(group, set()):
                 continue
             if group.startswith("Barrows") and any(
-                result.get(other) == owner for other in ("Barrows 🔸", "Barrows 🔹")
+                result.get(other) == owner for other in ("Barrows 🔸", "Barrows 🔹", "Barrows Chill")
                 if other != group
             ):
                 continue
@@ -105,7 +109,7 @@ def effective_leaders(path, event, selected):
 def set_group_leader(path, raid_id, group, member_id=None):
     """Officer-controlled assignment; member must be selected for that group."""
     if group not in GROUPS:
-        raise ValueError("Choose Hyjal, Barrows 🔸, Barrows 🔹 or Ony.")
+        raise ValueError("Choose Hyjal, Barrows 🔸, Barrows 🔹, Barrows Chill or Ony.")
     event = read_raid(path, raid_id)
     if not event or not event.get("roster_published") or event.get("archived_at"):
         raise ValueError("Publish an active roster before assigning leaders.")
@@ -124,11 +128,10 @@ def set_group_leader(path, raid_id, group, member_id=None):
         raise ValueError("Choose a Discord member assigned to this instance group.")
     with database(path) as con:
         if member_id and group.startswith("Barrows"):
-            other_group = "Barrows 🔹" if group == "Barrows 🔸" else "Barrows 🔸"
             overlap = con.execute(
                 "SELECT 1 FROM raid_group_leaders "
-                "WHERE raid_id=? AND discord_id=? AND group_name=?",
-                (raid_id, member_id, other_group),
+                "WHERE raid_id=? AND discord_id=? AND group_name LIKE 'Barrows %' AND group_name<>?",
+                (raid_id, member_id, group),
             ).fetchone()
             if overlap:
                 raise ValueError("A player cannot lead both Barrows runs.")
