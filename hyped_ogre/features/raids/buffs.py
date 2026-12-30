@@ -79,6 +79,10 @@ def instance_summaries(body, event):
     if "hyjal" in names and any(len(row) > 11 and row[11] in ("🔸", "🔹") for row in body):
         output[2] = ("Hyjal 🔸", _selected(body, 11, "🔸") + _selected(body, 11, "Yes"))
         output.append(("Hyjal 🔹", _selected(body, 11, "🔹")))
+    if "barrows" in names and (chill := _selected(body, 12, "Chill")):
+        slot = next((i for i, item in enumerate(output) if item is None), None)
+        if slot is not None:
+            output[slot] = ("Barrows Chill", chill)
     return [
         (f"{name} ({len(missing_entries(assigned))})",
          missing_coverage(assigned)) if entry else ("", "")

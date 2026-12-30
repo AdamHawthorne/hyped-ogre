@@ -8,7 +8,7 @@ import sqlite3
 from hyped_ogre.features.raids.channels import channel_name, raid_picker_label
 
 from cogs.raid_schedule import (
-    RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
+    BARROWS_TEAMS, RAID_IMAGE, ACCENT, format_discord_date, validate_check_message_url,
     raid_display_title, raid_panel_when,
     list_raids, parse_uk_datetime, read_raid, save_raid,
     TEAM_LINKS, team_raid, shared_softres, validate_softres_url, validate_banner_url, set_softres_url,
@@ -39,6 +39,16 @@ ANNOUNCEMENTS = {
 
 def confirmation_preview(event, selected):
     """Return private message pages and optional matching announcement embeds."""
+    from hyped_ogre.features.raids.announcer import team_mode, team_cards
+    if team_mode(selected):
+        cards = []
+        for key in BARROWS_TEAMS:
+            group = [row for row in selected if row[2] == key]
+            if group:
+                cards.extend(team_cards(event, group, key, preview=True))
+        if sum(len(card) for card in cards) <= 5900:
+            return ["**Confirm Barrows roster?**"], {"embeds": cards}
+        return roster_preview_pages(event, selected), {}
     if str(event["raid_id"]) == "14":
         from hyped_ogre.features.raids.announcer import roster_embeds
 
@@ -376,18 +386,37 @@ class RaidPostConfirmation(discord.ui.View):
 class RaidRosterPreview(discord.ui.View):
     """Owner-only preview: publish quietly, or publish and ping selected users."""
     def __init__(self, cog, owner_id, raid_id, entries, already_announced=False,
-                 poster_message=None, poster_draft=None):
+                 poster_message=None, poster_draft=None, posted_teams=()):
         super().__init__(timeout=300)
         self.cog, self.owner_id, self.raid_id = cog, owner_id, raid_id
         self.poster_message = poster_message
         self.poster_draft = dict(poster_draft) if poster_draft else None
         self.snapshot = tuple(tuple(x) for x in entries)
-        if already_announced:
-            for child in self.children:
-                if isinstance(child, discord.ui.Button) and child.label == "Publish + ping selected":
-                    child.disabled = True
+        from hyped_ogre.features.raids.announcer import team_mode
+        self.team_buttons = {}
+        if team_mode(entries):
+            self.publish_and_ping.label = "Ping all unposted teams"
+            for key, label in BARROWS_TEAMS.items():
+                if not any(row[2] == key for row in entries):
+                    continue
+                button = discord.ui.Button(label=f"Ping {label}", row=1,
+                                           style=discord.ButtonStyle.primary)
+                async def post_team(interaction, target=key):
+                    await self._publish(interaction, notify=True, team=target)
+                button.callback = post_team
+                self.team_buttons[key] = button
+                self.add_item(button)
+        self._posted(posted_teams, already_announced)
 
-    async def _publish(self, interaction, *, notify):
+    def _posted(self, posted, announced):
+        for key, button in self.team_buttons.items():
+            button.disabled = key in posted or (announced and not posted)
+        self.publish_and_ping.disabled = (
+            all(button.disabled for button in self.team_buttons.values())
+            if self.team_buttons else announced
+        )
+
+    async def _publish(self, interaction, *, notify, team=None):
         if interaction.user.id != self.owner_id or not self.cog.allowed(interaction):
             await interaction.response.send_message(
                 "Only the poster owner can publish.", ephemeral=True)
@@ -419,18 +448,26 @@ class RaidRosterPreview(discord.ui.View):
                 ))
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                 pass
-        for child in self.children:
-            child.disabled = True
-        await interaction.edit_original_response(view=self)
         response = (f"Raid #{self.raid_id} roster published. "
                     "Sign-ups stay open; Sheet assignments remain editable.")
         if notify:
             try:
-                link = await self.cog.announce_roster(self.raid_id, selected=current)
+                options = {"team": team} if team else {}
+                link = await self.cog.announce_roster(self.raid_id, selected=current, **options)
             except (ValueError, RuntimeError, sqlite3.Error, discord.HTTPException) as exc:
                 response += f" Ogre could not announce: {exc}"
             else:
                 response += f" Ogre pinged selected raiders once: {link}"
+        if self.team_buttons and notify:
+            from cogs import raid_acknowledgements as ack
+            posted = ack.team_posts(self.cog.raid_db_path(), self.raid_id)
+            self._posted(posted, bool(ack.announcement(self.cog.raid_db_path(), self.raid_id)))
+            self.publish_only.disabled = True
+            self.cancel.label = "Close preview"
+        else:
+            for child in self.children:
+                child.disabled = True
+        await interaction.edit_original_response(view=self)
         # The successful confirmation includes the exact approved roster snapshot.
         from hyped_ogre.features.raids.party_export import bundle_attachment
         try:
@@ -454,7 +491,7 @@ class RaidRosterPreview(discord.ui.View):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message("Only the poster owner.", ephemeral=True)
             return
-        await interaction.response.edit_message(content="Roster preview cancelled.", view=None)
+        await interaction.response.edit_message(content="Roster preview closed.", view=None)
 
 
 class RaidPosterView(discord.ui.LayoutView):
@@ -1076,6 +1113,11 @@ class RaidPosterView(discord.ui.LayoutView):
                     if announced else
                     "Publish without a ping, or ping each selected guild member once. "
                     "They react <:check:1566948806535159808> to acknowledge; Ogre removes them from the outstanding list.")
+            from hyped_ogre.features.raids.announcer import team_mode
+            posted = raid_ack.team_posts(self.cog.raid_db_path(), event["raid_id"]) if announced else {}
+            if team_mode(selected) and (posted or not announced):
+                note = ("Publishing updates the whole roster. Ping one team or send separate "
+                        "posts for every unposted team. Each player reacts on their own post.")
             for page in pages[:-1]:
                 await interaction.followup.send(
                     page, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -1085,7 +1127,7 @@ class RaidPosterView(discord.ui.LayoutView):
                 **preview_options,
                 view=RaidRosterPreview(
                     self.cog, self.owner_id, event["raid_id"], selected,
-                    already_announced=announced,
+                    already_announced=announced, posted_teams=posted,
                     poster_message=getattr(interaction, "message", None),
                     poster_draft=self.draft,
                 ),

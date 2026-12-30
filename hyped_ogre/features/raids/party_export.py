@@ -4,10 +4,10 @@ import re
 import time
 
 TEAM_LIMITS = {"Ony": 40, "Hyjal": 20, "Hyjal 🔸": 20, "Hyjal 🔹": 20,
-               "Barrows 🔸": 10, "Barrows 🔹": 10, "UBRS": 10}
+               "Barrows 🔸": 10, "Barrows 🔹": 10, "Barrows Chill": 10, "UBRS": 10}
 TEAM_SLUGS = {"Ony": "ony", "Hyjal": "hyjal", "Hyjal 🔸": "hyjal-orange",
               "Hyjal 🔹": "hyjal-blue", "Barrows 🔸": "barrows-orange",
-              "Barrows 🔹": "barrows-blue", "UBRS": "ubrs"}
+              "Barrows 🔹": "barrows-blue", "Barrows Chill": "barrows-chill", "UBRS": "ubrs"}
 CLASSES = {"warrior", "paladin", "hunter", "rogue", "priest", "shaman",
            "mage", "warlock", "druid"}
 

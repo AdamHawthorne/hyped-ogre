@@ -24,7 +24,7 @@ EXPECTED_NAMES = ("raid_signup.db", "lfg_board.db")
 CONFIRMATION = "FOREVER-2026-LAUNCH"
 MARKER = ".hyped_forever_launch_reset_2026.json"
 RAID_DATA = (
-    "raid_ack_members", "raid_ack_announcements", "raid_group_leaders",
+    "raid_ack_members", "raid_ack_team_posts", "raid_ack_announcements", "raid_group_leaders",
     "raid_invite_posts", "raid_confirmed_roster", "raid_public_roster",
     "raid_absences", "signups", "attendance", "gear_exports", "gear_images",
     "raid_activity_events", "character_activity_events", "character_absences",
@@ -93,6 +93,10 @@ def audit(root=Path("/data")):
         confirmations = _rows(db,
             "SELECT raid_id, channel_id, message_id FROM raid_ack_announcements "
             "ORDER BY raid_id") if "raid_ack_announcements" in _tables(db) else []
+        if "raid_ack_team_posts" in _tables(db):
+            confirmations += _rows(db,
+                "SELECT a.raid_id, a.channel_id, p.message_id FROM raid_ack_team_posts p "
+                "JOIN raid_ack_announcements a USING (raid_id) WHERE p.message_id<>a.message_id")
         if _rows(db, "PRAGMA foreign_key_check"):
             raise RuntimeError("Existing raid foreign key violations; no changes made")
     with closing(_connect(lfg, readonly=True)) as db:

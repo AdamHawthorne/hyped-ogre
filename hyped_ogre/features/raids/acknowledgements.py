@@ -1,4 +1,4 @@
-"""One active opt-in roster announcement, with durable reaction acknowledgements.
+"""One active roster announcement or a set of Barrows team posts, with durable reaction acknowledgements.
 
 Acknowledgement removes a mention from the outstanding list and adds a Sheet
 tick beside the member's Discord name. It never changes sign-ups, roster
@@ -19,11 +19,19 @@ def announcement(path, raid_id):
         ).fetchone()
 
 
-def members(path, raid_id):
+def team_posts(path, raid_id):
+    with database(path) as con:
+        return dict(con.execute(
+            "SELECT team, message_id FROM raid_ack_team_posts WHERE raid_id=?", (raid_id,)
+        ))
+
+
+def members(path, raid_id, team=None):
     with database(path) as con:
         return con.execute(
             "SELECT discord_id, character, acknowledged_at "
-            "FROM raid_ack_members WHERE raid_id=? ORDER BY position", (raid_id,)
+            "FROM raid_ack_members WHERE raid_id=? AND (? IS NULL OR team=?) ORDER BY position",
+            (raid_id, team, team)
         ).fetchall()
 
 
@@ -32,7 +40,7 @@ def pending(path, raid_id):
             members(path, raid_id) if acknowledged is None]
 
 
-def record_announcement(path, raid_id, channel_id, message_id, selected):
+def record_announcement(path, raid_id, channel_id, message_id, selected, *, team=None):
     """Save one active post; withdrawing and deleting allows a fresh ping."""
     selected = [(str(discord_id), name) for discord_id, name in selected
                 if str(discord_id).isdigit() and int(discord_id) > 0]
@@ -41,19 +49,27 @@ def record_announcement(path, raid_id, channel_id, message_id, selected):
     if not selected:
         raise ValueError("No selected Discord members to announce.")
     with database(path) as con:
-        if con.execute("SELECT 1 FROM raid_ack_announcements WHERE raid_id=?",
-                       (raid_id,)).fetchone():
-            raise ValueError("Ogre already announced this roster.")
-        con.execute(
-            "INSERT INTO raid_ack_announcements "
-            "(raid_id, channel_id, message_id, created_at) VALUES (?,?,?,?)",
-            (raid_id, channel_id, message_id,
-             datetime.now(timezone.utc).isoformat()),
-        )
+        active = con.execute(
+            "SELECT channel_id, retracted_at, deleted_at FROM raid_ack_announcements "
+            "WHERE raid_id=?", (raid_id,)).fetchone()
+        if active:
+            posted = dict(con.execute(
+                "SELECT team, message_id FROM raid_ack_team_posts WHERE raid_id=?", (raid_id,)))
+            if not team or not posted or team in posted or active != (channel_id, None, None):
+                raise ValueError("Ogre already announced this roster.")
+        else:
+            con.execute(
+                "INSERT INTO raid_ack_announcements "
+                "(raid_id, channel_id, message_id, created_at) VALUES (?,?,?,?)",
+                (raid_id, channel_id, message_id, datetime.now(timezone.utc).isoformat()),
+            )
+        if team:
+            con.execute("INSERT INTO raid_ack_team_posts VALUES (?,?,?)",
+                        (raid_id, team, message_id))
         con.executemany(
             "INSERT INTO raid_ack_members "
-            "(raid_id, discord_id, character, position) VALUES (?,?,?,?)",
-            [(raid_id, member_id, name[:80], i)
+            "(raid_id, discord_id, character, position, team) VALUES (?,?,?,?,?)",
+            [(raid_id, member_id, name[:80], i, team or "")
              for i, (member_id, name) in enumerate(selected)],
         )
 
@@ -68,26 +84,30 @@ def reconcile_roster(con, raid_id, roster):
     if not active:
         return
     # Guests appear in the grid but cannot react on behalf of a raid spot.
+    teams = {r[0] for r in con.execute(
+        "SELECT team FROM raid_ack_team_posts WHERE raid_id=?", (raid_id,))}
     desired = {}
-    for name, _, _, _, _, member_id in roster:
+    for name, assignment, _, _, _, member_id in roster:
+        if teams and assignment not in teams:
+            continue
         if member_id.isdecimal() and int(member_id) > 0:
-            desired[member_id] = name[:80]
+            desired[member_id] = (name[:80], assignment if teams else "")
     existing = con.execute(
-        "SELECT discord_id, character FROM raid_ack_members "
+        "SELECT discord_id, character, team FROM raid_ack_members "
         "WHERE raid_id=? ORDER BY position", (raid_id,)
     ).fetchall()
-    if existing == list(desired.items()):
+    if existing == [(uid, *value) for uid, value in desired.items()]:
         return
     con.executemany(
         "DELETE FROM raid_ack_members WHERE raid_id=? AND discord_id=?",
-        [(raid_id, uid) for uid, _ in existing if uid not in desired],
+        [(raid_id, uid) for uid, _, _ in existing if uid not in desired],
     )
     # Never overwrite acknowledged_at for a retained Discord account.
     con.executemany(
-        "INSERT INTO raid_ack_members (raid_id, discord_id, character, position) "
-        "VALUES (?, ?, ?, ?) ON CONFLICT(raid_id, discord_id) DO UPDATE SET "
-        "character=excluded.character, position=excluded.position",
-        [(raid_id, uid, name, i) for i, (uid, name) in enumerate(desired.items())],
+        "INSERT INTO raid_ack_members (raid_id, discord_id, character, position, team) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(raid_id, discord_id) DO UPDATE SET "
+        "character=excluded.character, position=excluded.position, team=excluded.team",
+        [(raid_id, uid, name, i, team) for i, (uid, (name, team)) in enumerate(desired.items())],
     )
     con.execute("UPDATE raid_ack_announcements SET needs_refresh=1 WHERE raid_id=?",
                 (raid_id,))
@@ -97,10 +117,11 @@ def acknowledge(path, channel_id, message_id, member_id):
     """Return raid_id when this is a NEW acknowledgement; otherwise None."""
     with database(path) as con:
         row = con.execute(
-            "SELECT a.raid_id, a.retracted_at, r.archived_at "
+            "SELECT a.raid_id, a.retracted_at, r.archived_at, COALESCE(p.team,'') "
             "FROM raid_ack_announcements a "
             "JOIN raids r ON r.raid_id=a.raid_id "
-            "WHERE a.channel_id=? AND a.message_id=?",
+            "LEFT JOIN raid_ack_team_posts p ON p.raid_id=a.raid_id "
+            "WHERE a.channel_id=? AND COALESCE(p.message_id,a.message_id)=? AND a.deleted_at IS NULL",
             (channel_id, message_id),
         ).fetchone()
         if not row or row[1] or row[2]:
@@ -108,8 +129,8 @@ def acknowledge(path, channel_id, message_id, member_id):
         raid_id = row[0]
         changed = con.execute(
             "UPDATE raid_ack_members SET acknowledged_at=? "
-            "WHERE raid_id=? AND discord_id=? AND acknowledged_at IS NULL",
-            (datetime.now(timezone.utc).isoformat(), raid_id, str(member_id)),
+            "WHERE raid_id=? AND discord_id=? AND team=? AND acknowledged_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), raid_id, str(member_id), row[3]),
         )
         if changed.rowcount != 1:
             return None
@@ -144,6 +165,7 @@ def clear_withdrawn(path, raid_id):
         if not row or not row[0] or row[1] or row[2]:
             return False
         con.execute("DELETE FROM raid_ack_members WHERE raid_id=?", (raid_id,))
+        con.execute("DELETE FROM raid_ack_team_posts WHERE raid_id=?", (raid_id,))
         con.execute("DELETE FROM raid_ack_announcements WHERE raid_id=?", (raid_id,))
         return True
 

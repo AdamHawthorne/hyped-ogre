@@ -41,7 +41,7 @@ VALUES = {
     9: ("Selected", "Bench", "Not selected"),
     10: ("No", "Yes"),
     11: ("No", "🔸", "🔹"),
-    12: ("No", "🔸", "🔹"),
+    12: ("No", "🔸", "🔹", "Chill"),
     13: ("No", "Yes"),
     20: ("No", "Yes"),
 }
@@ -178,10 +178,10 @@ def delete_raid_tab(raid_id):
 
 
 def _raid_assignment(class_name, leadership_notes):
-    """A leading [Tank: Protection] or [DPS: Shadow] applies to this raid only."""
-    match = re.match(r"^\s*\[(DPS|Tank):\s*([^\[\]\r\n]+)\]", leadership_notes or "", re.I)
+    """A leading [Healer: Holy], [Tank: Protection] or [DPS: Shadow] applies to this raid only."""
+    match = re.match(r"^\s*\[(DPS|Tank|Healer):\s*([^\[\]\r\n]+)\]", leadership_notes or "", re.I)
     if match:
-        role = "Tank" if match[1].casefold() == "tank" else "DPS"
+        role = "DPS" if match[1].casefold() == "dps" else match[1].title()
         requested = match[2].strip().casefold()
         for spec, roles in CLASS_SPECS.get(class_name, {}).items():
             if spec.casefold() == requested and role in roles:
@@ -383,6 +383,11 @@ def _rows(db_path, event, names, old_rows=(), legacy=None, attendance_rows=None)
             history.get(member_id, "— · — · — | — · — · —"),
             instance_choice(20, "ubrs", "Yes" if ("ubrs" in instance_names or "upper blackrock spire" in instance_names) else "No"),
         ]
+        # Promote only the exact provisional marker from the two-choice sheet.
+        # Once migrated, changing the dropdown back to No must stay effective.
+        if (has_barrows and not absent and not was_absent and selection == "Selected"
+                and row[12] == "No" and row[14].strip() == "Barrows Chill (8/9)"):
+            row[12], row[14] = "Chill", ""
         if not absent and (assignment := _raid_assignment(row[2], row[14])):
             row[3:5] = assignment
             signup = {**signup, "spec": row[3], "role": row[4]}
@@ -462,8 +467,11 @@ def _approved(rows, event, *, include_details=False):
             assignment.append("Hyjal " + row[11])
         elif has_hyjal and row[11].strip().casefold() == "yes":
             assignment.append("Hyjal")
-        if has_barrows and row[12].strip() in ("🔸", "🔹"):
+        if has_barrows and row[12].strip() in ("🔸", "🔹", "Chill"):
             assignment.append("Barrows " + row[12].strip())
+        elif (has_barrows and row[12].strip() == "No"
+              and row[14].strip() == "Barrows Chill (8/9)"):
+            assignment.append("Barrows Chill")
         if has_ony and row[13].strip().casefold() == "yes":
             assignment.append("Ony")
         if has_ubrs and row[20].strip().casefold() == "yes":

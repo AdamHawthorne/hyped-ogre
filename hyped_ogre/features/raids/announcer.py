@@ -7,7 +7,7 @@ import discord
 
 from cogs import raid_acknowledgements as store, raid_sheets_v3
 from cogs.raid_schedule import (
-    RAID_PANEL_ACCENT, RAID_PANEL_IMAGE, read_raid, read_public_roster,
+    BARROWS_TEAMS, RAID_PANEL_ACCENT, RAID_PANEL_IMAGE, read_raid, read_public_roster,
     roster_when, barrows_times, roster_groups, team_softres, shared_softres,
 )
 from hyped_ogre.features.raids.leaders import (
@@ -166,6 +166,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
             title = f"Hyjal ({len(players)}) 🔹🔸"
         elif key.startswith("Hyjal "):
             title = f"Hyjal ({len(players)}) {key[-1]}"
+        elif key == "Barrows Chill":
+            title = f"Barrows Chill ({len(players)})"
         elif key.startswith("Barrows"):
             title = f"Barrows ({len(players)}) {key[-1]}"
             if slot := barrows_times(event).get(key[-1]):
@@ -242,13 +244,27 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         raise ValueError("Confirmed raid roster exceeds Discord's embed limits.")
     return result
 
-async def announce(bot, path, raid_id, guild_id, selected=None):
-    """One announcement per raid. Never reping on a panel edit or a retry."""
+def team_mode(selected):
+    """Keep multi-instance nights and two-team rosters on their existing path."""
+    return (any(row[2] == "Barrows Chill" for row in selected)
+            and all(row[2] in BARROWS_TEAMS for row in selected))
+
+
+def team_cards(event, selected, team, *, path=None, acknowledged_ids=(), preview=False):
+    cards = roster_embeds(event, selected, path=path, acknowledged_ids=acknowledged_ids)
+    if team and cards:
+        label = BARROWS_TEAMS[team]
+        status = "Preview" if preview else "Confirmed roster"
+        cards[0].title = f"<Hyped> Raid #{event['raid_id']} | Barrows {label} | {status}"
+        cards[0].colour = {"Blue": 0x3587DA, "Orange": 0xEF872B, "Chill": 0x36AA92}[label]
+    return cards
+
+
+async def announce(bot, path, raid_id, guild_id, selected=None, *, team=None):
+    """One announcement per raid or per requested Barrows team. Never reping."""
     event = read_raid(path, raid_id)
     if not event or not event.get("roster_published") or event.get("archived_at"):
         raise ValueError("Publish an active roster before announcing.")
-    if store.announcement(path, raid_id):
-        raise ValueError("Ogre already announced this raid. No extra pings sent.")
     channel_id, panel_id = event.get("panel_channel_id"), event.get("panel_message_id")
     if not channel_id or not panel_id:
         raise ValueError("Ogre needs a posted raid panel to announce.")
@@ -257,14 +273,43 @@ async def announce(bot, path, raid_id, guild_id, selected=None):
     # Everyone on the selected roster appears in the V1 grid, including
     # PUGs with no Discord account. Only saved Discord IDs receive pings.
     selected = [tuple(row) for row in selected if len(row) >= 6 and str(row[1]).strip()]
-    pinged = [(str(row[0]), str(row[1])) for row in selected
-              if str(row[0]).isdigit() and int(row[0]) > 0]
-    if not pinged:
-        raise ValueError("No selected Discord members to ping. PUGs cannot be tagged.")
-    content = store.render(raid_id, pinged, len(pinged))
-    embeds = roster_embeds(event, selected, path=path)
-    if not embeds:
-        raise ValueError("Selected roster lacks class and raid assignment details.")
+    existing = store.announcement(path, raid_id)
+    posted = store.team_posts(path, raid_id) if existing else {}
+    if existing and (not posted or existing[0] != channel_id or store.is_retracted(path, raid_id)):
+        raise ValueError("Ogre already announced this raid. No extra pings sent.")
+    split = team_mode(selected) or bool(posted)
+    if team is not None and (not split or team not in BARROWS_TEAMS):
+        raise ValueError("Open a fresh Barrows team preview.")
+    if split:
+        if any(row[2] not in BARROWS_TEAMS for row in selected):
+            raise ValueError("Check the Barrows team assignments before posting.")
+        ids = [int(r[0]) for r in selected if str(r[0]).isdigit() and int(r[0]) > 0]
+        if len(ids) != len(set(ids)):
+            raise ValueError("A Discord member is selected twice. Check the sheet.")
+        targets = [team] if team else list(BARROWS_TEAMS)
+    else:
+        targets = [None]
+    # Preflight the whole selection before sending the first ping.
+    plans = []
+    for key in targets:
+        if key in posted:
+            continue
+        group = [r for r in selected if not key or r[2] == key]
+        if not group and split and not team:
+            continue
+        if key and len(group) > 10:
+            raise ValueError(f"Barrows {BARROWS_TEAMS[key]} has more than ten players.")
+        pinged = [(str(r[0]), str(r[1])) for r in group
+                  if str(r[0]).isdigit() and int(r[0]) > 0]
+        if not pinged:
+            raise ValueError("No selected Discord members to ping. PUGs cannot be tagged.")
+        content = store.render(raid_id, pinged, len(pinged))
+        embeds = team_cards(event, group, key, path=path)
+        if not embeds:
+            raise ValueError("Selected roster lacks class and raid assignment details.")
+        plans.append((key, pinged, content, embeds))
+    if not plans:
+        raise ValueError("Ogre already announced these teams. No extra pings sent.")
     channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
     if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
         raise ValueError("Ogre can't access the raid panel channel.")
@@ -276,13 +321,21 @@ async def announce(bot, path, raid_id, guild_id, selected=None):
             and permissions.add_reactions and permissions.read_message_history):
         raise ValueError("Ogre needs View Channel, Send Messages, Add Reactions "
                          "and Read Message History in the raid channel.")
+    links = []
+    for key, pinged, content, embeds in plans:
+        link = await _send(channel, channel_id, path, raid_id, key, pinged, content, embeds)
+        links.append(f"[{BARROWS_TEAMS[key]}]({link})" if key else link)
+    return " · ".join(links)
+
+
+async def _send(channel, channel_id, path, raid_id, key, pinged, content, embeds):
     message = await channel.send(
         content=content, embeds=embeds,
         allowed_mentions=discord.AllowedMentions(
             everyone=False, roles=False, users=True),
     )
     try:
-        store.record_announcement(path, raid_id, channel_id, message.id, pinged)
+        store.record_announcement(path, raid_id, channel_id, message.id, pinged, team=key)
     except Exception:
         try:
             await message.delete()
@@ -303,6 +356,7 @@ async def refresh(bot, path, raid_id, guild_id):
         return
     channel_id, message_id = location
     event = read_raid(path, raid_id)
+    posts = store.team_posts(path, raid_id) or {None: message_id}
     withdrawn = store.is_retracted(path, raid_id)
     if event and (event.get("archived_at") or withdrawn):
         # Delete only Ogre's separate V1 confirmation + reaction message.
@@ -312,21 +366,30 @@ async def refresh(bot, path, raid_id, guild_id):
         channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild_id:
             raise ValueError("Saved acknowledgement channel is outside this guild.")
-        try:
-            message = await channel.fetch_message(message_id)
-        except discord.NotFound:
-            # Someone already deleted the announcement. Mark cleanup complete.
-            pass
-        else:
-            if bot.user is None or message.author.id != bot.user.id:
-                raise ValueError("Saved acknowledgement is not authored by Ogre.")
-            await message.delete()
+        for post_id in posts.values():
+            if post_id == event.get("panel_message_id"):
+                raise ValueError("Cannot remove the sign-up panel.")
+            try:
+                message = await channel.fetch_message(post_id)
+                if bot.user is None or message.author.id != bot.user.id:
+                    raise ValueError("Saved acknowledgement is not authored by Ogre.")
+                await message.delete()
+            except discord.NotFound:
+                continue
         if withdrawn and not event.get("archived_at"):
             store.clear_withdrawn(path, raid_id)
         else:
             store.mark_deleted(path, raid_id)
         return
-    entries = store.members(path, raid_id)
+    roster = read_public_roster(path, raid_id, include_identity=True)
+    for key, post_id in posts.items():
+        await _refresh_post(bot, path, raid_id, channel_id, post_id, event, roster, key)
+    await asyncio.to_thread(raid_sheets_v3.sync_acknowledgements, path, raid_id)
+    store.mark_refreshed(path, raid_id)
+
+
+async def _refresh_post(bot, path, raid_id, channel_id, message_id, event, roster, key):
+    entries = store.members(path, raid_id, key)
     waiting = [(member_id, name) for member_id, name, acked in entries
                if acked is None]
     content = store.render(raid_id, waiting, len(entries))
@@ -340,10 +403,10 @@ async def refresh(bot, path, raid_id, guild_id):
     selected = [
         (member_id, name, assignment, klass, role, spec)
         for name, assignment, klass, role, spec, member_id
-        in read_public_roster(path, raid_id, include_identity=True)
+        in roster if not key or assignment == key
     ]
-    embeds = roster_embeds(
-        event, selected, path=path,
+    embeds = team_cards(
+        event, selected, key, path=path,
         acknowledged_ids={member_id for member_id, _, acked in entries
                           if acked is not None},
     )
@@ -352,10 +415,6 @@ async def refresh(bot, path, raid_id, guild_id):
     if ((embeds or not entries)
             and [e.to_dict() for e in message.embeds] != [e.to_dict() for e in embeds]):
         await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
-    # Keep the Sheet tick in the same retry boundary as the public message.
-    # A configured but temporarily unavailable Sheet leaves needs_refresh set.
-    await asyncio.to_thread(raid_sheets_v3.sync_acknowledgements, path, raid_id)
-    store.mark_refreshed(path, raid_id)
 
 
 async def reaction(bot, path, payload, guild_id):
