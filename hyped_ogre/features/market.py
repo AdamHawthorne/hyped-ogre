@@ -1657,11 +1657,13 @@ class Market(commands.Cog):
         )
 
     @market.command(
-        name="preview", description="Private preview of the next auction report"
+        name="preview", description="Privately preview the morning market open and evening raid board"
     )
     @app_commands.checks.has_permissions(administrator=True)
-    @app_commands.describe(morning="Preview the 09:00 UK text report using current prices")
-    async def preview(self, interaction: discord.Interaction, morning: bool = False):
+    @app_commands.describe(
+        morning="Leave blank for both, True for the 09:00 opening only, False for the evening raid board only"
+    )
+    async def preview(self, interaction: discord.Interaction, morning: bool | None = None):
         if (
             interaction.channel_id == ROOM
             or not isinstance(interaction.channel, discord.TextChannel)
@@ -1674,18 +1676,20 @@ class Market(commands.Cog):
             )
             return
         await interaction.response.defer(ephemeral=True)
-        if morning:
-            text = await asyncio.to_thread(opening_text, self.path, time.time())
+        now = time.time()
+        if morning is not False:
+            text = await asyncio.to_thread(opening_text, self.path, now)
             await interaction.followup.send(
-                text or "Waiting for fresh prices and enough stock to quote raid supplies.",
+                text or "Morning report waiting for fresh prices and enough stock to quote raid supplies.",
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             if text:
                 self.previewed = True
-            return
+            if morning is True:
+                return
         card = await asyncio.to_thread(
-            raid_brief, self.path, time.time(), profession_icons(interaction.guild)
+            raid_brief, self.path, now, profession_icons(interaction.guild)
         )
         if card is None:
             await interaction.followup.send(
