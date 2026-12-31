@@ -11,6 +11,7 @@ import discord
 from hyped_ogre.features import market
 from hyped_ogre.features import market_lab as lab
 from hyped_ogre.features import market_store as store
+from hyped_ogre.features import market_open as opening
 
 
 class OpeningTest(unittest.IsolatedAsyncioTestCase):
@@ -51,11 +52,11 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
     def test_full_lots_only_and_no_lookahead(self):
         text = market.opening_text(self.path, self.now)
         self.assertIn("20:15", text)
-        self.assertIn("1 of 4 raid supplies rose, 1 fell and 2 held steady", text)
-        self.assertIn("fell 10.0%, from 1g to 90s", text)
-        self.assertIn("4g 40s", text)
-        self.assertIn("40s more than last night", text)
-        self.assertIn("40s more than the lowest", text)
+        self.assertIn("1g 50s · up 50s", text)
+        self.assertIn("90s · down 10s", text)
+        self.assertIn("20 × Goblin Sapper Charge** · 3g 90s", text)
+        self.assertNotIn("Raid shopping", text)
+        self.assertNotIn("resale picks", text)
         self.assertNotIn("Nature Protection", text)
         self.assertLessEqual(len(text.encode("utf-16-le")), 4000)
 
@@ -65,9 +66,9 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                 "update lab_frames set data=?", (lab.encode({"10646": {"price": 1}}),)
             )
         text = market.opening_text(self.path, self.now)
-        self.assertIn("leaving out overnight changes", text)
+        self.assertNotIn("last night", text)
         self.assertNotIn("rose", text)
-        self.assertIn("90s", text)
+        self.assertIn("Guild bank", text)
         self.assertIsNone(market.opening_text(self.path, self.now + 2701))
 
     async def test_preview_stays_private(self):
@@ -126,7 +127,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
             await market.Market.preview.callback(cog, x)
             first, second = x.followup.send.await_args_list
             self.assertEqual(first.args[0], market.opening_text(self.path, self.now))
-            self.assertIn("Resale opportunities", first.args[0])
+            self.assertIn("Goblin Sapper Charge", first.args[0])
             self.assertIsInstance(second.kwargs["view"], discord.ui.LayoutView)
             self.assertTrue(first.kwargs["ephemeral"] and second.kwargs["ephemeral"])
             x.followup.send.reset_mock()
@@ -166,10 +167,10 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                 },
             )
         text = market.opening_text(self.path, self.now)
-        self.assertIn("saves 60s (40%)", text)
-        self.assertIn("50s above the recent median", text)
-        self.assertNotIn("saves 4g", text)
-        self.assertIn("Flask of Supreme Power at 3g", text)
+        self.assertIn("Save **60s** (40%)", text)
+        self.assertIn("Wait for 1g or less for the lot", text)
+        self.assertNotIn("Save **4g**", text)
+        self.assertNotIn("Flask of Supreme Power", text)
 
     def test_investments_require_current_unchanged_depth_and_evidence(self):
         from hyped_ogre.features import market_profit as profit
@@ -202,8 +203,8 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Target 40s each", text)
         self.assertIn("Estimated net **+", text)
         self.assertIn("20/20 similar lots", text)
-        self.assertIn("Watch only", report(19))
-        self.assertIn("19/20", report(19))
+        self.assertNotIn("resale picks", report(19))
+        self.assertNotIn("19/20", report(19))
         for text in (
             report(19),
             report(result=0),
@@ -219,4 +220,178 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
             c.execute(
                 "insert into lab_errors values('commodities',?,'ValueError')", (stamp,)
             )
-        self.assertIn("waiting for fresh resale data", report())
+        self.assertNotIn("resale picks", report())
+
+    def test_legacy_depth_bands_bound_quantity_and_never_invent_prices(self):
+        old = dict(price=100, units=120, depth=[1, 2, 5, 7])
+        self.assertEqual(opening.bounds(old, 1), (100, 100))
+        self.assertEqual(opening.bounds(old, 5), (500, 535))
+        self.assertIsNone(opening.bounds(old, 8))
+        self.assertIsNone(opening.bounds(old | {"levels": [[100, 1]]}, 5))
+        self.assertEqual(
+            opening.bounds(old | {"levels": [[100, 1], [108, 4]]}, 5), (532, 532)
+        )
+        with store.db(self.path) as c:
+            c.execute("delete from lab_frames")
+            for hour in range(1, 13):
+                lab.save(
+                    c,
+                    "focus",
+                    "commodities",
+                    self.now - hour * lab.HOUR,
+                    {
+                        "10646": old | {"price": 2500},
+                        "13444": old | {"price": 2700},
+                        "13512": old | {"price": 25000},
+                    },
+                )
+        text = market.opening_text(self.path, self.now)
+        self.assertIn("Save at least **35s**", text)
+        self.assertIn("Wait for 2g 50s", text)
+        # 1g50 looks high vs 5 x 27s, but not vs the upper bound.
+        self.assertNotIn("Mana Potion", text)
+
+    def test_server_emoji_priority_and_fallback(self):
+        def emoji(key, usable=True, available=True):
+            obj = MagicMock()
+            obj.name = key
+            obj.is_usable.return_value = usable
+            obj.available = available
+            obj.__str__.return_value = f"<:{key}:123>"
+            return obj
+
+        guild = MagicMock(
+            emojis=[
+                emoji("Hyped_Major_Mana_Potion"),
+                emoji("manaPot"),
+                emoji("GFPP"),
+                emoji("GFrPP", False),
+                emoji("frost", available=False),
+                emoji("Pots"),
+                emoji("flask"),
+                emoji("Sapper"),
+            ]
+        )
+        _, label = opening.guild_labels(
+            market.opening_icons(guild), market.BASKET_NAMES, market.ESSENTIALS
+        )
+        self.assertTrue(label(13444, 5).startswith("<:Hyped_Major_Mana_Potion:123>"))
+        self.assertTrue(label(13457, 5).startswith("<:GFPP:123>"))
+        self.assertTrue(label(13456, 5).startswith("<:Pots:123>"))
+        self.assertTrue(label(13510, 1).startswith("<:flask:123>"))
+        self.assertTrue(label(10646, 5).startswith("<:Sapper:123>"))
+        self.assertNotIn("<:", label(13933, 5))
+
+    async def test_same_guild_art_in_preview_and_post(self):
+        cog = object.__new__(market.Market)
+        cog.room, cog.path = market.ROOM, self.path
+        staff = MagicMock(spec=discord.TextChannel)
+        staff.permissions_for.return_value.view_channel = False
+        x = MagicMock(channel=staff, channel_id=1)
+        x.response.defer = AsyncMock()
+        x.followup.send = AsyncMock()
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        e = MagicMock()
+        e.name = "mana_pot"
+        e.available = e.is_usable.return_value = True
+        e.__str__.return_value = "<a:mana_pot:123>"
+        channel.guild.emojis = x.guild.emojis = [e]
+        store.setting(self.path, "enabled", 1)
+        with patch.object(market.time, "time", return_value=self.now), patch.object(
+            market, "slot", return_value="2026-03-29-09"
+        ):
+            await market.Market.preview.callback(cog, x, morning=True)
+            await cog.publish_board(channel)
+        preview = x.followup.send.await_args.args[0]
+        self.assertIn("<a:mana_pot:123> **5 × Major Mana Potion**", preview)
+        self.assertEqual(channel.send.await_args.kwargs["content"], preview)
+
+    def test_recurring_price_window_is_only_a_watch(self):
+        with store.db(self.path) as c:
+            c.execute("delete from lab_frames")
+            for days in range(1, 6):
+                date = datetime.fromtimestamp(self.now - days * lab.DAY, market.UK)
+                for hour in (12, 13, 18, 19):
+                    t = int(date.replace(hour=hour, minute=15).timestamp())
+                    p = 2000 if hour < 15 else 2800
+                    lab.save(
+                        c, "focus", "commodities", t, {"10646": {"levels": [[p, 30]]}}
+                    )
+        text = market.opening_text(self.path, self.now)
+        self.assertIn("Price pattern · watch only", text)
+        self.assertIn("5/5 days", text)
+        self.assertNotIn("Estimated net", text)
+        with store.db(self.path) as c:
+            c.execute("delete from lab_frames where t=(select min(t) from lab_frames)")
+        self.assertNotIn("Price pattern", market.opening_text(self.path, self.now))
+
+    def test_quiet_market_sets_purchase_limits(self):
+        with store.db(self.path) as c:
+            c.execute("delete from lab_frames")
+            for hour in range(1, 13):
+                lab.save(
+                    c,
+                    "focus",
+                    "commodities",
+                    self.now - hour * lab.HOUR,
+                    {"13444": {"levels": [[3000, 50]]}},
+                )
+        text = market.opening_text(self.path, self.now)
+        self.assertIn("buy at 1g 35s or less", text)
+        self.assertNotIn("No trade", text)
+
+    def test_hyped_profession_art_and_three_hour_drop(self):
+        icons = {
+            name: f"<:{name}:123>"
+            for name in (
+                "alchemy",
+                "engineering",
+                "cooking",
+                "telescope",
+                "ogrecoin",
+                "blacksmithing",
+                "enchanting",
+                "herbalism",
+                "pepepinch",
+                "check",
+            )
+        }
+        _, label = opening.guild_labels(icons, market.BASKET_NAMES, market.ESSENTIALS)
+        for i, key in (
+            (13457, "alchemy"),
+            (13444, "alchemy"),
+            (13510, "alchemy"),
+            (10646, "engineering"),
+            (250070, "cooking"),
+            (18262, "blacksmithing"),
+            (13463, "herbalism"),
+        ):
+            self.assertTrue(label(i, 5).startswith(icons[key]))
+        with store.db(self.path) as c:
+            c.execute("insert into live values('commodities',99,13456,5,6397)")
+            lab.save(
+                c,
+                "focus",
+                "commodities",
+                self.now - 2700 - 3 * lab.HOUR,
+                {"13456": {"price": 12398, "units": 314, "depth": [10, 30, 90, 125]}},
+            )
+        text = market.opening_text(self.path, self.now, icons)
+        self.assertIn("<:alchemy:123> **5 × Greater Frost Protection Potion**", text)
+        self.assertIn("3g 19s 85c", text)
+        self.assertIn("down at least 3g 5c (48%)", text)
+        self.assertNotIn("Stock up", text)
+        with store.db(self.path) as c:
+            for hour in range(24, 36):
+                lab.save(
+                    c,
+                    "focus",
+                    "commodities",
+                    self.now - 2700 - hour * lab.HOUR,
+                    {"13456": {"levels": [[4305, 100]]}},
+                )
+        elevated = market.opening_text(self.path, self.now, icons)
+        self.assertIn("Still at least 48% above", elevated)
+        self.assertIn("<:pepepinch:123> Wait or sell spares", elevated)
+        self.assertNotIn("Stock up", elevated)
