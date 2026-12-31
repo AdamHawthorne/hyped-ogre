@@ -19,23 +19,21 @@ For a year-end comparison, keep dated exports and compare only matching characte
 Run `/wrappedtest` as the configured `OWNER_ID` in a Hyped text channel
 where the default @everyone role cannot view the channel. Choose the channel
 carefully: any member with access can see the awards and share their personal
-card there. This command makes two new preview posts; it does not alter other
+card there. This command creates one preview embed; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
 
-- The gold awards embed uses the supplied right-side thumbnail. Positive
-  records form one complete list, each with up to three positive reported
-  values and shared ranks on ties. The first post covers guild and raid records.
-  The second starts with Swept Away when available and carries My Wrapped.
-  Neither uses paging. Economy awards are distributed between the posts.
-  Only the owner receives coverage details. Loot Goblin has been retired.
-  Epic items looted remains in Full Statistics. Walking Honour Point
-  prefers an explicit opposing-faction counter, otherwise uses labelled PvP
-  deaths. Available guild emoji are resolved at render time. No separate
-  All Awards or Leaderboards buttons; the original /wrapped command remains.
+- The single guild board ranks kills, honourable kills, dungeon finales,
+  raid potions, Onyxia Tail Sweeps, quests completed, fishing, critters,
+  deaths and falling deaths. Up to three names per award share ranks on ties.
+  Available economy awards use spare space. The owner receives coverage details.
+  Records outside the shortlist can still appear on personal cards.
+  Older paginated previews retain their navigation controls.
 - My Wrapped lists only the requesting member's registered characters with
   reported stats. It highlights every curated first-place record with its
   own humorous line, plus other standout rankings up to six total if space
   remains. Ties share first place; other small-sample rankings are omitted.
+  Additional sections show 2026 logged boss pulls, encounter hours and kill rate,
+  plus lifetime dungeon favourites, supplies, travel and adventures where reported.
   On selection, Ogre requests the matching Forever EU character avatar from
   Blizzard's character-media API; the portrait is reused on explicit sharing.
   Missing media, older snapshots without a character ID, rate limits and
@@ -125,7 +123,7 @@ Economy awards appear for uniquely matched, positive Blizzard lifetime
 statistics. They include peak holdings, total and daily earnings, loot, quests,
 vendors, auctions and spending. Money rankings show the category and placement
 without guessing the unit. Auction purchases and listings show counts. Missing
-statistics and ambiguous IDs produce no award. The second post flags missing gold data.
+statistics and ambiguous IDs produce no award. The private owner response flags missing economy awards.
 
 The introduction release checks WCL coverage read-only using the latest daily
 roster. Only aggregate report and hit counts are returned.

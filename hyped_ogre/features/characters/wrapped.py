@@ -300,26 +300,17 @@ class Wrapped(commands.Cog):
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             try:
-                posts, economy = v2.award_posts(snapshot, guild=interaction.guild)
+                board, economy = v2.guild_awards(snapshot, guild=interaction.guild)
             except ValueError as exc:
                 raise Unavailable(str(exc)) from exc
-            sent = []
+            message = await interaction.channel.send(
+                embed=board, view=v2.Panel(self, count=1),
+                allowed_mentions=discord.AllowedMentions.none())
             try:
-                for index, parts in enumerate(posts):
-                    if not v2.private_channel(interaction):
-                        raise Unavailable("Channel is no longer private.")
-                    message = await interaction.channel.send(
-                        embeds=parts, view=v2.Panel(self, count=1) if index else None,
-                        allowed_mentions=discord.AllowedMentions.none())
-                    sent.append(message)
-                await asyncio.to_thread(self.store.bind, sent[-1].id, interaction.channel_id,
+                await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id,
                                         snapshot.stamp, raid_rows=snapshot.raid_rows)
-            except (Unavailable, OSError, v2.sqlite3.Error, discord.HTTPException):
-                for message in reversed(sent):
-                    try:
-                        await message.delete()
-                    except discord.HTTPException:
-                        logging.getLogger(__name__).warning("Could not remove partial Wrapped post")
+            except (OSError, v2.sqlite3.Error):
+                await message.delete()
                 raise
         except (Unavailable, OSError, v2.sqlite3.Error, discord.HTTPException) as exc:
             logging.getLogger(__name__).warning("Wrapped preview did not publish: %s", type(exc).__name__)
@@ -327,14 +318,14 @@ class Wrapped(commands.Cog):
                 str(exc) if isinstance(exc, Unavailable) else "Could not publish the private preview."))
             return
         gold = (f"{economy} economy awards included." if economy else
-                "No qualifying gold or auction counters in this Blizzard snapshot.")
+                "No qualifying gold or auction awards shown.")
         covered = {boss for row in snapshot.rows.values() for boss, n in v2.dungeon_counts(row).items() if n}
         dungeon = ("Dungeon Master counts " + ", ".join(b for b in v2.FINAL_BOSSES if b.casefold() in covered)
                    + "." if covered else "No endgame dungeon final-boss kills reported.")
         hits = sum(row.get(wrapped_raids.SWEEPS, 0) for row in raid_rows.values())
-        tail = f"Swept Away on post 2 ({hits:,} hits)." if hits else "No verified Tail Sweep hits available."
+        tail = f"Swept Away ({hits:,} hits)." if hits else "No verified Tail Sweep hits available."
         await interaction.edit_original_response(
-            content=f"Posted both Wrapped messages. {raid_status} {tail} {gold} {dungeon}")
+            content=f"Posted the Wrapped board. {raid_status} {tail} {gold} {dungeon}")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))
