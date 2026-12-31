@@ -406,7 +406,9 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("embeds", it.channel.send.await_args.kwargs)
                 self.assertIn("No qualifying gold", it.edit_original_response.await_args.kwargs["content"])
                 sent = it.channel.send.await_args.kwargs
-                self.assertEqual(sent["embed"].title, "Hyped Awards")
+                self.assertEqual(sent["embed"].title, "Warcraft Logs · 2026")
+                self.assertTrue(sent["view"].previous.disabled)
+                self.assertFalse(sent["view"].next.disabled)
                 self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped", "Previous", "Next"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
                 with patch.object(v, "registered_names", return_value=["Big Snore"]), \
