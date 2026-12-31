@@ -320,13 +320,13 @@ def embed(title, description):
     return discord.Embed(title=title[:256], description=description[:4096], colour=GOLD)
 
 
-def award_line(snapshot, award, icons):
+def award_line(snapshot, award, icons, *, places=3):
     title, metric, unit = award
     ranked = [(name, value) for name, value in snapshot.ranking(metric) if value > 0]
     if not ranked:
         return None
     lines = [f"### {category_icon(icons, metric)}{title}"]
-    for name, value in ranked[:3]:
+    for name, value in ranked[:places]:
         rank = 1 + sum(v > value for _, v in ranked)
         crown = icon(icons, "ogrecrown") if rank == 1 else ""
         # Keep the award block compact even for unusually long profile names.
@@ -339,46 +339,42 @@ def award_line(snapshot, award, icons):
             lines.append(f"`#1` {crown}**{display}** · **{value:,}** {unit}")
         else:
             lines.append(f"`#{rank}` **{display}** · {value:,} {unit}")
-    more = sum(value == ranked[2][1] for _, value in ranked[3:]) if len(ranked) > 3 else 0
+    more = sum(value == ranked[places-1][1] for _, value in ranked[places:]) if len(ranked) > places else 0
     if more:
         lines.append(f"*+{more} tied at the cutoff*")
     return "\n".join(lines)
 
 
-def award_posts(snapshot, *, guild=None):
-    """Two static messages. Keep whole awards together and controls at the bottom."""
-    special = special_awards(snapshot)
-    for icons in (guild_icons(guild), {}):
-        groups = [[], []]
-        economy = 0
-        for award in POSITIVE + special:
-            block = award_line(snapshot, award, icons)
-            if not block:
-                continue
-            if base_metric(award[1]) in ECONOMY_KEYS:
-                economy += 1
-                target = min(groups, key=lambda g: sum(map(len, g)))
-            else:
-                target = groups[int(award not in POSITIVE)]
-            target.append(block)
-        posts = []
-        for title, blocks in zip(("Hyped Awards", "Hyped Special Awards"), groups):
-            bodies = []
-            for block in blocks or ["No qualifying award values reported."]:
-                if not bodies or len(bodies[-1]) + 2 + len(block) > 3900:
-                    bodies.append(block)
-                else:
-                    bodies[-1] += "\n\n" + block
-            parts = [embed(title if not i else title + " (continued)", body)
-                     for i, body in enumerate(bodies)]
-            parts[0].set_thumbnail(url=IMAGE)
-            posts.append(parts)
-        if not any(money(metric) and any(value > 0 for _, value in snapshot.ranking(metric))
-                   for _, metric, _ in special):
-            posts[1][-1].set_footer(text="Gold awards unavailable · No qualifying Blizzard wealth data")
-        if all(len(parts) <= 10 and sum(map(len, parts)) <= 5900 for parts in posts):
-            return posts, economy
-    raise ValueError("Awards exceed Discord's two-message limit.")
+# Keep personal records independent of the shorter guild shortlist.
+GUILD_METRICS = (
+    "Total kills", "Total Honorable Kills", DUNGEON_KILLS, raids.POTIONS,
+    raids.SWEEPS, "Quests completed", "Fish caught", "Critters killed",
+    "Total deaths", "Deaths from falling",
+)
+
+
+def guild_awards(snapshot, *, guild=None):
+    """One embed. Prefer full podiums, then drop decoration before shortening them."""
+    awards = {award[1]: award for award in AWARDS}
+    economy = [a for a in special_awards(snapshot) if base_metric(a[1]) in ECONOMY_KEYS]
+    icons = guild_icons(guild)
+    for style, places in ((icons, 3), ({}, 3), (icons, 1), ({}, 1)):
+        blocks = [block for key in GUILD_METRICS
+                  if (block := award_line(snapshot, awards[key], style, places=places))]
+        body = "\n\n".join(blocks)
+        if len(body) <= 4000:
+            break
+    else:
+        raise ValueError("Unable to fit guild records in one embed.")
+    included = 0
+    for award in economy:
+        block = award_line(snapshot, award, style, places=places)
+        if block and len(body) + len(block) + 2 <= 4000:
+            body = (body + "\n\n" + block).lstrip()
+            included += 1
+    board = embed("Hyped Awards", body or "No qualifying award values reported.")
+    board.set_thumbnail(url=IMAGE)
+    return board, included
 
 
 def awards_pages(snapshot, *, guild=None):
@@ -486,6 +482,54 @@ async def fetch_portrait(snapshot, name):
     return None
 
 
+def personal_details(card, data, highlighted):
+    """Show measured zeros, skip missing values, and avoid repeating highlights."""
+    def section(title, rows):
+        if not rows:
+            return
+        value = "\n".join(rows)
+        if len(value) <= 1024 and len(card) + len(title) + len(value) <= 5900:
+            card.add_field(name=title, value=value, inline=False)
+
+    def readings(spec):
+        return [f"**{data[key]:,}** {label}" for key, label in spec
+                if key in data and key not in highlighted]
+
+    raid = readings(((raids.PULLS, "boss pulls"), (raids.HOURS, "hours in boss fights"),
+                     (raids.POTIONS, "combat potions"), (raids.SWEEPS, "Onyxia tail swipes")))
+    if data.get(raids.PULLS) and raids.KILLS in data:
+        pulls, kills = data[raids.PULLS], data[raids.KILLS]
+        if 0 <= kills <= pulls:
+            raid.append(f"**{kills / pulls:.0%}** of pulls ended in a kill")
+    section("Hyped raids · 2026", [" · ".join(raid)] if raid else [])
+
+    bosses = dungeon_counts(data)
+    ordered = sorted(((bosses[b.casefold()], b) for b in FINAL_BOSSES
+                      if bosses.get(b.casefold())), key=lambda pair: (-pair[0], pair[1]))
+    if ordered:
+        section("Most defeated dungeon bosses · Lifetime",
+                [f"**{n:,}** × {boss}" for n, boss in ordered[:3]])
+
+    for title, spec in (
+        ("Supplies", (("Flasks consumed", "flasks"), ("Elixirs consumed", "elixirs"),
+                      ("Mana potions consumed", "mana potions"), ("Health potions consumed", "healing potions"),
+                      ("Healthstones used", "healthstones"), ("Bandages used", "bandages"))),
+        ("Adventures", (("Total kills", "kills"), ("Total Honorable Kills", "honourable kills"),
+                        ("Quests completed", "quests completed"), ("Quests abandoned", "quests abandoned"),
+                        ("Total deaths", "deaths"), ("Deaths from falling", "falling deaths"),
+                        ("Fish caught", "fish caught"), ("Duels won", "duels won"))),
+        ("Travel", (("Flight paths taken", "flights"), ("Number of times hearthed", "hearths"),
+                    ("Summons accepted", "summons"), ("Times camped", "camps"))),
+    ):
+        values = []
+        for label, unit in spec:
+            keys = [key for key in data if base_metric(key) == label.casefold()]
+            if len(keys) == 1:
+                values.extend(readings([(keys[0], unit)]))
+        if values:
+            section(title + " · Lifetime", [" · ".join(values[i:i+3]) for i in range(0, len(values), 3)])
+
+
 def personal(snapshot, name, *, guild=None, portrait=None):
     icons = guild_icons(guild)
     data = snapshot.records(name)
@@ -500,6 +544,7 @@ def personal(snapshot, name, *, guild=None, portrait=None):
             candidates.append(((rank - 1) / max(1, len(ranked) - 1), rank, title, metric, unit))
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     lines = [f"# {safe(name)}"]
+    highlighted = set()
     if candidates:
         _, rank, title, metric, unit = candidates[0]
         lines.append(f"## {category_icon(icons, metric)}{title}\n"
@@ -515,17 +560,18 @@ def personal(snapshot, name, *, guild=None, portrait=None):
                          f"{reading(metric, data[metric], unit)}\n*{winner_line(metric)}*"
                          for _, rank, _, metric, unit in winners)
         remaining = others[:max(0, 5 - len(winners))]
+        highlighted = {item[3] for item in [candidates[0], *winners, *remaining]}
         if remaining:
             lines.append("## Your standout stats")
             lines.extend(f"{rank_label(rank, icons)} {category_icon(icons, metric)}"
                          f"{reading(metric, data[metric], unit)}"
                          for _, rank, _, metric, unit in remaining)
-    else:
-        lines.append("## Your statistics")
-        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in [(m, v) for m, v in data.items() if m not in ("Epic items looted", raids.KILLS, raids.CONSUMES)][:5])
-        if len(lines) == 2:
-            lines.append("See Full Statistics for available counters.")
     card = embed("Hyped Wrapped 2026", "\n\n".join(lines))
+    personal_details(card, data, highlighted)
+    if not candidates and not card.fields:
+        fallback = [f"**{value:,}** · {metric_label(key)[:140]}" for key, value in data.items()
+                    if key not in ("Epic items looted", raids.KILLS, raids.CONSUMES) and not money(key)]
+        card.description += "\n\n" + ("\n".join(fallback[:6]) or "See Full Statistics for available counters.")
     if portrait:
         card.set_thumbnail(url=portrait)
     return card

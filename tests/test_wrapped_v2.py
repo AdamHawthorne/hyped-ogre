@@ -210,11 +210,11 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[v.DUNGEON_KILLS], 10)
         snap = w.Snapshot({"Big Snore": row, "Fu Ming": {"Total 5-player dungeons entered": 999}}, 1)
         self.assertEqual(snap.ranking(v.DUNGEON_KILLS), [("Big Snore", 10)])
-        posts, _ = v.award_posts(snap)
-        self.assertIn("10** endgame dungeon final-boss kills", posts[0][0].description)
-        self.assertIn("Gold awards unavailable", posts[1][-1].footer.text)
+        board, count = v.guild_awards(snap)
+        self.assertIn("10** endgame dungeon final-boss kills", board.description)
+        self.assertEqual(count, 0)
         row["Gold looted [15]"] = 12
-        self.assertIsNone(v.award_posts(snap)[0][1][-1].footer.text)
+        self.assertEqual(v.guild_awards(snap)[1], 1)
 
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
@@ -388,14 +388,11 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 it.user.id = 34
                 await cmd.callback(cog, it)
                 collect.assert_awaited_once_with(self.snapshot.rows)
-                self.assertEqual(it.channel.send.await_count, 2)
-                first, second = it.channel.send.await_args_list
-                self.assertIsNone(first.kwargs["view"])
-                self.assertEqual(first.kwargs["embeds"][0].title, "Hyped Awards")
-                self.assertIn("Critter Butcher", second.kwargs["embeds"][0].description)
+                it.channel.send.assert_awaited_once()
+                self.assertNotIn("embeds", it.channel.send.await_args.kwargs)
                 self.assertIn("No qualifying gold", it.edit_original_response.await_args.kwargs["content"])
                 sent = it.channel.send.await_args.kwargs
-                self.assertEqual(sent["embeds"][0].title, "Hyped Special Awards")
+                self.assertEqual(sent["embed"].title, "Hyped Awards")
                 self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
                 with patch.object(v, "registered_names", return_value=["Big Snore"]), \
@@ -406,34 +403,48 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(call.kwargs["embed"].thumbnail.url, self.PORTRAIT)
                     personal = call.kwargs["view"]
                     # No public share just from viewing.
-                    self.assertEqual(it.channel.send.await_count, 2)
+                    self.assertEqual(it.channel.send.await_count, 1)
                     await personal.share.callback(it)
-                    self.assertEqual(it.channel.send.await_count, 3)
+                    self.assertEqual(it.channel.send.await_count, 2)
                     self.assertEqual(it.channel.send.await_args.kwargs["embed"].thumbnail.url, self.PORTRAIT)
                     fetch.assert_awaited_once_with(self.snapshot, "Big Snore")
                     await personal.share.callback(it)
-                    self.assertEqual(it.channel.send.await_count, 3)
+                    self.assertEqual(it.channel.send.await_count, 2)
                 with patch.object(v, "registered_names", return_value=[]):
                     other = v.PersonalView(it, self.snapshot, "Fu Ming")
                     await other.share.callback(it)
-                    self.assertEqual(it.channel.send.await_count, 3)
+                    self.assertEqual(it.channel.send.await_count, 2)
 
-    def test_two_static_posts_with_every_category(self):
+    def test_single_board_retains_key_awards_with_long_names_and_ties(self):
         row = dict.fromkeys(v.ECONOMY, 10000)
         row.update({m: 100 for _, m, _ in v.AWARDS})
-        snap = w.Snapshot({name: row for name in ("Big Snore", "Fu Ming", "Another Player")}, 1)
-        posts, count = v.award_posts(snap)
-        self.assertEqual(count, len(v.ECONOMY))
-        self.assertEqual(len(posts), 2)
-        self.assertIn("Swept Away", posts[1][0].description)
-        for parts in posts:
-            self.assertLessEqual(sum(map(len, parts)), 6000)
-            self.assertTrue(all(len(part.description) <= 4096 for part in parts))
+        snap = w.Snapshot({letter * 60: row for letter in "ABCDE"}, 1)
+        board, count = v.guild_awards(snap)
+        self.assertLessEqual(len(board.description), 4096)
+        self.assertLessEqual(len(board), 6000)
+        self.assertEqual(board.description.count("### "), 10 + count)
+        for title in ("Swept Away", "Potion Master", "Dungeon Master", "Gravity Tester"):
+            self.assertIn(title, board.description)
+        for title in ("Special Awards", "Professional Passenger", "The Wayfarer", "Duel Master"):
+            self.assertNotIn(title, board.description)
 
-    async def test_second_post_failure_removes_first(self):
+    def test_personal_stats_show_zero_without_inventing_missing_data(self):
+        row = {"Flasks consumed [42]": 6, "Bandages used [987]": 0,
+               "Baron Rivendare kills (Stratholme) [112]": 15}
+        snap = w.Snapshot({"Big Snore": row}, 1, raid_rows={"Big Snore": {
+            v.raids.PULLS: 20, v.raids.KILLS: 5, v.raids.HOURS: 2.5, v.raids.SWEEPS: 0}})
+        card = v.personal(snap, "Big Snore")
+        text = " ".join(f.name + " " + f.value for f in card.fields)
+        for expected in ("25%", "2.5** hours", "0** Onyxia", "15** × Baron", "6** flasks", "0** bandages"):
+            self.assertIn(expected, text)
+        self.assertNotIn("elixirs", text)
+        self.assertLessEqual(len(card), 6000)
+
+    async def test_failed_binding_removes_board(self):
         it = self.interaction()
         first = SimpleNamespace(id=7, delete=AsyncMock())
-        it.channel.send.side_effect = [first, OSError()]
+        it.channel.send.return_value = first
+        self.store.bind = MagicMock(side_effect=OSError())
         cog = SimpleNamespace(current=AsyncMock(return_value=self.snapshot), store=self.store)
         with patch.dict(os.environ, {"OWNER_ID": "12"}), patch.object(v, "private_channel", return_value=True), \
                 patch.object(w.wrapped_raids, "collect", AsyncMock(return_value=({}, "No reports."))):
