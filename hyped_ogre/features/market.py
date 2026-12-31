@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.emojis import markup
-from . import market_insights, market_lab, raid_market
+from . import market_insights, market_lab, market_open, raid_market
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
@@ -1130,6 +1130,10 @@ def query_text(raw):
     return term, bool(prefix)
 
 
+def opening_text(path, now):
+    return market_open.opening(path, now, ESSENTIALS, BASKET_NAMES, compact)
+
+
 def slot(now):
     local = now.astimezone(UK)
     if local.hour in (9, 21) and local.minute < 15:
@@ -1280,7 +1284,7 @@ def lab_report(c, now, item_id=None):
             section(
                 "Resale watch · 24h",
                 "\n".join(
-                    f"{link(r.item)} · {compact(r.price)} now · {compact(r.break_even)} break-even · {compact(r.forecast)} estimated"
+                    f"{link(r.item)} · {r.lot['qty']} × {compact(r.lot['raw'] / r.lot['qty'])} average · {compact(r.break_even)} break-even · {compact(r.forecast)} estimated"
                     for r in resales
                 )
                 or "No qualifying opportunities. Looking for a discount, partial stack reductions and an 8% cushion above break-even.",
@@ -1303,7 +1307,7 @@ def lab_report(c, now, item_id=None):
             )
             section("Strategy comparison", market_insights.comparison(c, portfolio))
     card.set_footer(
-        text="Asking prices only. Simulations assume a 5% cut and 1% cost. Unsold trades are written off after 72h."
+        text="Asking prices only. Paper lots include 1% execution, 1% reserve and a 5% sale cut. Unsold trades are written off after 72h."
     )
     return card
 
@@ -1653,10 +1657,13 @@ class Market(commands.Cog):
         )
 
     @market.command(
-        name="preview", description="Private preview of the next auction report"
+        name="preview", description="Privately preview the morning market open and evening raid board"
     )
     @app_commands.checks.has_permissions(administrator=True)
-    async def preview(self, interaction: discord.Interaction):
+    @app_commands.describe(
+        morning="Leave blank for both, True for the 09:00 opening only, False for the evening raid board only"
+    )
+    async def preview(self, interaction: discord.Interaction, morning: bool | None = None):
         if (
             interaction.channel_id == ROOM
             or not isinstance(interaction.channel, discord.TextChannel)
@@ -1669,8 +1676,20 @@ class Market(commands.Cog):
             )
             return
         await interaction.response.defer(ephemeral=True)
+        now = time.time()
+        if morning is not False:
+            text = await asyncio.to_thread(opening_text, self.path, now)
+            await interaction.followup.send(
+                text or "Morning report waiting for fresh prices and enough stock to quote raid supplies.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            if text:
+                self.previewed = True
+            if morning is True:
+                return
         card = await asyncio.to_thread(
-            raid_brief, self.path, time.time(), profession_icons(interaction.guild)
+            raid_brief, self.path, now, profession_icons(interaction.guild)
         )
         if card is None:
             await interaction.followup.send(
@@ -1745,6 +1764,21 @@ class Market(commands.Cog):
             return "Reports are off."
         key = slot(datetime.now(UK))
         due = key and await asyncio.to_thread(store.setting, self.path, "last") != key
+        if due and key.endswith("-09"):
+            text = await asyncio.to_thread(opening_text, self.path, time.time())
+            if not text:
+                return "Waiting for fresh opening prices. I'll check again in a minute."
+            if self.room != ROOM or not await asyncio.to_thread(store.claim, self.path, key):
+                return "Opening skipped or already handled."
+            # Keep the dated note separate from the editable evening board.
+            await asyncio.to_thread(store.setting, self.path, "first_pending", 0)
+            await channel.send(
+                content=text,
+                silent=True,
+                suppress_embeds=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return "Morning market report posted."
         board = await asyncio.to_thread(store.setting, self.path, "board")
         if (
             not due

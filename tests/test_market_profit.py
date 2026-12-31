@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+from hyped_ogre.features import market_depth as depth
 from hyped_ogre.features import market_insights as insights
 from hyped_ogre.features import market_lab as lab
 from hyped_ogre.features import market_profit as profit
@@ -18,7 +19,7 @@ KEY = "13457"
 
 
 def quote(**kw):
-    return {
+    row = {
         "price": 8000,
         "prior": 11000,
         "noise": 0.02,
@@ -28,10 +29,13 @@ def quote(**kw):
         "depth": [40],
         "comparable": True,
     } | kw
+    row["levels"] = [[row["price"], row["depth"][0]]]
+    row["depth"] = row["depth"] * 4
+    return row
 
 
 def results(count=20, hours=8):
-    return [[T - 1000, "1:1", str(i), hours] for i in range(count)]
+    return [[T - 1000, "depth:1:1", str(i), hours] for i in range(count)]
 
 
 class ProfitTest(unittest.TestCase):
@@ -110,7 +114,7 @@ class ProfitTest(unittest.TestCase):
         self.assertLessEqual(good["score"], 100)
         self.assertEqual(good["hours"], 8)
         self.assertLessEqual(
-            profit.spend(good["max_buy"], 4) * 108, profit.net(good["target"], 4) * 100
+            depth.cost(good["max_raw"]) * 108, profit.net(good["target"], 4) * 100
         )
         bad = profit.candidate(KEY, quote(), T, results(hours=0))
         self.assertLess(bad["ev"], 0)
@@ -170,3 +174,50 @@ class ProfitTest(unittest.TestCase):
             self.assertIn("12am to 3am", text)
             self.assertIn("over 3 Sundays", text)
             self.assertIn("+20.0%", text)
+
+
+    def test_multilevel_orders_all_portfolios_and_trials(self):
+        state = {
+            "models": {"24": {"n": 500}},
+            "trials": {"start": T, "history": results()},
+        }
+        row = quote() | {"depth": [1, 40], "levels": [[8000, 1], [8400, 39]], "baseline": 11000}
+        with store.db(self.path) as c:
+            for h in (0, 1):
+                if h:
+                    row["levels"][1][0] = 8300
+                book = {KEY: row}
+                profit.update(state, T + h * H, book, True)
+                lab.simulate(c, T + h * H, book, {KEY: (8000, [], {"24": 0.32})}, state)
+                if not h:
+                    self.assertEqual(state["plans"][KEY]["raw"], 33200)
+        expected = depth.cost(32900)
+        self.assertEqual(state["trials"]["active"][KEY]["cost"], expected)
+        self.assertEqual(len(state["accounts"]), 3)
+        for account in state["accounts"].values():
+            self.assertEqual(account["cash"], lab.CAPITAL - expected)
+            self.assertEqual(account["held"][KEY]["cost"], expected)
+
+    def test_thin_or_changed_lot_and_old_limits(self):
+        order = {"qty": 4, "target": 11000, "t": T, "max_raw": 32000}
+        row = quote() | {"levels": [[8000, 1], [8010, 39]]}
+        self.assertIsNone(depth.entry(row, order, T + H))
+        self.assertIsNone(depth.entry(quote() | {"levels": [[8000, 3]]}, order, T + H))
+        self.assertIsNone(depth.entry(quote() | {"levels": []}, order, T + H))
+        del order["max_raw"]
+        for legacy in ({"limit": 8000}, {"max_buy": 8080}):
+            self.assertIsNone(depth.entry(row, order | legacy, T + H))
+            self.assertTrue(depth.entry(quote(), order | legacy, T + H))
+        self.assertIsNone(profit.candidate(KEY, row, T, [[T, "1:1", KEY, 1]] * 20)["ev"])
+
+    def test_queue_and_marks(self):
+        pos = {"target": 8000, "qty": 4}
+        row = quote(partial=43)
+        self.assertFalse(depth.exit_seen(row, pos))
+        self.assertTrue(depth.exit_seen(row | {"partial": 44}, pos))
+        self.assertEqual(depth.mark(row | {"partial": 2}, 4), (15200, 2))
+        self.assertEqual(depth.mark(None, 4), (0, 4))
+        levels = depth.levels([(100, 1), (101, 99), (101, 21), (110, 100)])
+        self.assertEqual(levels, [[100, 1], [101, 120]])
+        self.assertEqual(depth.quote(levels, 10), 1009)
+        self.assertIsNone(depth.quote(levels, 101))

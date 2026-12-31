@@ -6,6 +6,7 @@ from datetime import datetime
 from statistics import median
 from zoneinfo import ZoneInfo
 
+from . import market_depth as depth
 from . import market_lab as lab
 from . import market_profit as profit
 from .market_store import MAX_INTERVAL
@@ -34,6 +35,7 @@ class Reading:
     samples: int
     forecast: float | None
     supply_move: float | None = None
+    lot: dict | None = None
 
     @property
     def move(self):
@@ -41,10 +43,9 @@ class Reading:
 
     @property
     def break_even(self):
-        # Same upper edge of the +1% band and costs as the paper accounts.
-        # Use a single unit, including the simulator's copper rounding.
-        cost = math.ceil(math.ceil(self.price * 1.01) * (1 + lab.RESERVE))
-        return math.ceil(cost / (1 - lab.CUT))
+        if self.lot:
+            return math.ceil(self.lot["cost"] * 100 / ((100 - depth.CUT_PERCENT) * self.lot["qty"]))
+        return None
 
     @property
     def liquid(self):
@@ -52,7 +53,7 @@ class Reading:
             self.feed == "commodities"
             and self.comparable
             and self.partial > 0
-            and self.depth >= 10
+            and self.lot is not None
         )
 
     def context(self, money):
@@ -162,6 +163,7 @@ def readings(c, now, item=None):
                     len(prices),
                     target,
                     row["units"] / yesterday - 1 if yesterday else None,
+                    depth.lot(row) if feed == "commodities" else None,
                 )
             )
     return results, states, warnings
@@ -176,7 +178,7 @@ def shortlist(rows):
         r
         for r in valued
         if r.liquid
-        and r.price <= 0.9 * r.usual
+        and r.lot["raw"] <= 0.9 * r.usual * r.lot["qty"]
         and r.forecast
         and min(r.forecast, r.usual) >= 1.08 * r.break_even
     ]
@@ -207,8 +209,14 @@ def paper_results(state):
         line = f"**{name}** · {realised / 10000:+.2f}g realised · {len(a['held'])} open"
         if "mark" in a:
             unrealised = a["mark"] - a["cash"] - basis
-            line += f" · {unrealised / 10000:+.2f}g unrealised · {a['mark'] / 10000:,.2f}g at lowest ask after cut"
-            if a["unpriced"]:
+            line += f" · {unrealised / 10000:+.2f}g unrealised · {a['mark'] / 10000:,.2f}g"
+            if "unsupported_units" in a:
+                line += " after cut, depth limited"
+                if a["unsupported_units"]:
+                    line += f" · {a['unsupported_units']} units valued at zero"
+            else:
+                line += " at lowest ask after cut"
+            if "unsupported_units" not in a and a["unpriced"]:
                 line += f" · {a['unpriced']} unpriced at zero"
         if closed:
             line += f" · {a['wins']}/{closed} profitable · {a['unsold']} written off"
@@ -233,7 +241,13 @@ def item_text(r, money):
             f"24h estimate **{money(r.forecast)}** ({r.forecast / r.price - 1:+.1%})."
         )
     if r.feed == "commodities" and r.usual:
-        lines.append(f"Simulated break-even **{money(r.break_even)}** per unit.")
+        if not r.lot:
+            lines.append("No simulated lot supported by the latest depth and demand data.")
+            return "\n".join(lines)
+        lines.append(
+            f"{r.lot['qty']} units at {money(r.lot['raw'] / r.lot['qty'])} average. "
+            f"Simulated break-even **{money(r.break_even)}** per unit."
+        )
         if r.forecast is None:
             lines.append("No qualifying 24h price estimate.")
         elif r.forecast < r.break_even:
@@ -253,7 +267,9 @@ def plan_text(state, key, money):
     plan = state.get("plans", {}).get(key)
     if not plan:
         return "No qualifying lot. Waiting for stock, partial reductions and at least 8% upside after costs."
-    text = f"Setup {plan['score']}/100 · {plan['qty']} units · maximum {money(plan['max_buy'])} each\nTarget {money(plan['target'])} each · net if sold {money(plan['profit'])} · at risk {money(plan['cost'])}"
+    text = f"Setup {plan['score']}/100 · {plan['qty']} units · maximum average {money(plan['max_buy'])}\nTarget {money(plan['target'])} each · net if sold {money(plan['profit'])} · at risk {money(plan['cost'])}"
+    if "raw" in plan:
+        text += f"\nQuoted lot {money(plan['raw'])} before costs ({money(plan['raw'] / plan['qty'])} average)"
     text += f"\nSimilar trials · {plan['wins']}/{plan['trials']} simulated exits"
     if plan["hours"]:
         text += f" · median {plan['hours']}h among exits"
@@ -283,7 +299,7 @@ def opportunities(state, link, money):
     positive = [p for p in plans if (p["ev"] or 0) > 0][:3]
     for p in positive:
         lines.append(
-            f"{link(int(p['item']))} · {p['score']}/100 · {p['qty']} × up to {money(p['max_buy'])} · target {money(p['target'])} · est. net {p['ev'] / 10000:+.2f}g"
+            f"{link(int(p['item']))} · {p['score']}/100 · {p['qty']} × up to {money(p['max_buy'])} average · target {money(p['target'])} · est. net {p['ev'] / 10000:+.2f}g"
         )
     if not positive:
         lines.append("No positive estimated net profit backed by enough trials.")
@@ -300,7 +316,7 @@ def opportunities(state, link, money):
 
 
 def comparison(c, state):
-    start = state["trials"]["start"]
+    start = state["trials"].get("depth_start", state["trials"]["start"])
     # Same opening window and full follow-up for all three accounts.
     through = state["trials"]["as_of"] - profit.WINDOW
     records = c.execute(
@@ -309,8 +325,8 @@ def comparison(c, state):
         (start, through),
     ).fetchall()
     if not records:
-        return "Waiting for trades opened since the new strategy started to reach 72h."
-    lines = [f"Lots opened since <t:{start}:d> with 72h of follow-up"]
+        return "Waiting for depth-priced trades to reach 72h."
+    lines = [f"Lots opened since <t:{start}:f> with 72h of follow-up"]
     for strategy, n, gain, cost in sorted(
         records, key=lambda row: row[2], reverse=True
     ):

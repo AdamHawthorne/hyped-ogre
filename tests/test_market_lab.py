@@ -85,7 +85,7 @@ class LabTest(unittest.TestCase):
         self.assertEqual(row["largest"], 6)
         self.assertEqual(row["partial"], 13)
         self.assertEqual(row["partial_floor"], 100)
-        self.assertEqual(book["14342"]["material_floor"], 200)
+        self.assertEqual(book["14342"]["material_floor"], 201)
         self.add(1, [])
         self.add(1, [listing(1, 999, 2)], "items")
         self.assertEqual(self.frame("focus", 1), book)
@@ -137,7 +137,7 @@ class LabTest(unittest.TestCase):
         state = {"models": {"24": {"n": 500}}}
         row = {
             "price": 100,
-            "depth": [120],
+            "depth": [120, 120],
             "partial": 10,
             "partial_floor": 100,
             "baseline": 150,
@@ -148,6 +148,7 @@ class LabTest(unittest.TestCase):
         with store.db(self.path) as c:
 
             def step(h):
+                row["levels"] = [[row["price"], 120]]
                 lab.simulate(c, self.t + h * lab.HOUR, book, forecasts, state)
 
             step(0)
@@ -182,7 +183,8 @@ class LabTest(unittest.TestCase):
         state = {"models": {"24": {"n": 499}}}
         row = {
             "price": 100,
-            "depth": [1000000],
+            "depth": [1000000, 1000000],
+            "levels": [[100, 1000000]],
             "partial": 100000,
             "baseline": 200,
             "comparable": True,
@@ -217,7 +219,7 @@ class LabTest(unittest.TestCase):
     def test_item_readout_and_duplicate_trade_safety(self):
         for h in range(12):
             self.add(h, [listing(1, 100, 200)])
-        self.add(12, [listing(2, 60, 180)])
+        self.add(12, [listing(2, 60, 170)])
         self.add(13, [listing(2, 60, 160)])
         self.add(14, [listing(2, 60, 150)])
         self.assertIn("14256", self.state()["accounts"]["median"]["held"])
@@ -241,6 +243,8 @@ class LabTest(unittest.TestCase):
     def test_profit_trial_across_hourly_ingests_and_restart(self):
         for h in range(91):
             price = 8000 if h in (12, 13, 14, 89, 90) else 11000
+            if 15 <= h <= 88:
+                price = 11100  # Above the frozen target, with no equal-price queue.
             self.add(h, [listing(1, price, 420 - h * 2)])
             if h == 48:
                 store.maintain(self.path, 113)

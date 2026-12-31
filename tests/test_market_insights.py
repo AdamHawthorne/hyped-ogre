@@ -17,7 +17,8 @@ ITEM = 13457
 
 def sample():
     return insights.Reading(
-        ITEM, "commodities", T, 8000, 40, 120, 18, True, 11000, 24, 10500
+        ITEM, "commodities", T, 8000, 40, 120, 18, True, 11000, 24, 10500,
+        lot={"qty": 4, "raw": 32000, "cost": 32644},
     )
 
 
@@ -57,6 +58,7 @@ class InsightsTest(unittest.IsolatedAsyncioTestCase):
             )
             focus[str(i)] = {
                 "price": p,
+                "levels": [[p, 40]],
                 "depth": [40, 60, 90, 120],
                 "units": 120,
                 "partial": 18,
@@ -118,7 +120,8 @@ class InsightsTest(unittest.IsolatedAsyncioTestCase):
             {"feed": "items"},
             {"comparable": False},
             {"partial": 0},
-            {"depth": 9},
+            {"depth": 9, "lot": None},
+            {"lot": {"qty": 4, "raw": 40000, "cost": 40804}},
             {"forecast": 8500},
             {"forecast": None},
             {"usual": None},
