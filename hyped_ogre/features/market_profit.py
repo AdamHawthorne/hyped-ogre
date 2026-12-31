@@ -8,45 +8,12 @@ from an early success. This avoids preferentially learning quick wins.
 import math
 from statistics import median
 
+from . import market_depth as depth
+from .market_depth import CAP, entry, net
+
 HOUR = 3600
 WINDOW = 72 * HOUR
 MIN_TRIALS = 20
-CAP = 500000  # 50g maximum exposure per position
-CUT_PERCENT = 5
-RESERVE_PERCENT = 1
-
-
-def spend(unit, qty):
-    return (unit * qty * (100 + RESERVE_PERCENT) + 99) // 100
-
-
-def net(unit, qty):
-    return unit * qty * (100 - CUT_PERCENT) // 100
-
-
-def exit_seen(row, pos):
-    return bool(
-        row
-        and row["comparable"]
-        and row["price"] >= pos["target"]
-        and row["partial"] >= pos["qty"]
-        and (row["partial_floor"] or 0) >= pos["target"]
-    )
-
-
-def entry(row, order, t):
-    if not (row and row["comparable"] and 0 < t - order["t"] <= 5400):
-        return None
-    unit = math.ceil(row["price"] * 101 / 100)
-    qty = order["qty"]
-    if unit > order["max_buy"] or row["depth"][0] < 10 * qty:
-        return None
-    return {
-        "opened": t,
-        "qty": qty,
-        "cost": spend(unit, qty),
-        "target": order["target"],
-    }
 
 
 def settle(trials, t, book, continuous):
@@ -65,7 +32,7 @@ def settle(trials, t, book, continuous):
             p.update(fill)
             continue
         age = t - p["opened"]
-        if "exit_hours" not in p and 0 < age <= WINDOW and exit_seen(row, p):
+        if "exit_hours" not in p and 0 < age <= WINDOW and depth.exit_seen(row, p):
             p["exit_hours"] = max(1, round(age / HOUR))
         if age >= WINDOW:
             if p.get("rate") is not None:
@@ -92,30 +59,24 @@ def candidate(key, row, t, history):
         row["comparable"]
         and row["partial"]
         and row.get("prior")
-        and row["depth"][0] >= 10
+        and row.get("levels")
     ):
         return None
     price = row["price"]
-    unit = math.ceil(price * 101 / 100)
-    discount = 1 - price / row["prior"]
-    if price * 10 > row["prior"] * 9:
-        return None
-    # A partial return toward the prior median. Haircut noisy prices.
     risk = row["noise"]
     target = math.floor(
         min(row["prior"] * (1 - min(0.15, risk / 2)), price * 140 / 100)
     )
-    qty = min(100, row["depth"][0] // 10, row["partial"], CAP * 100 // (101 * unit))
-    if not qty:
+    lot = depth.lot(row, target=target)
+    if not lot or lot["raw"] * 10 > row["prior"] * 9 * lot["qty"]:
         return None
-    cost = spend(unit, qty)
+    qty, cost = lot["qty"], lot["cost"]
+    average = lot["raw"] / qty
+    discount = 1 - average / row["prior"]
     proceeds = net(target, qty)
-    # Highest actual unit buyout supporting 8% net upside on this lot.
-    ceiling = (proceeds * 100 // 108) * 100 // (101 * qty)
-    if unit > ceiling:
-        return None
+    ceiling = min(CAP, proceeds * 100 // 108)
     turnover = row["partial"] / row["units"]
-    group = f"{int(turnover >= 0.01)}:{int(target >= price * 1.25)}"
+    group = f"depth:{int(turnover >= 0.01)}:{int(target >= average * 1.25)}"
     samples = [h for _, g, _, h in history if g == group]
     local = [h for _, g, k, h in history if k == key and g == group]
     wins = [h for h in samples if h]
@@ -126,7 +87,9 @@ def candidate(key, row, t, history):
     ready = len(samples) >= MIN_TRIALS
     ev = math.floor(rate * proceeds) - cost if ready else None
     if ev is not None and ev > 0:
-        ceiling = min(ceiling, (math.floor(rate * proceeds) - 1) * 100 // (101 * qty))
+        ceiling = min(ceiling, math.floor(rate * proceeds) - 1)
+    # Reverse the two rounded allowances on the whole order.
+    max_raw = min((ceiling * 100 // 101) * 100 // 101, math.floor(row["prior"] * 0.9 * qty))
     margin = proceeds / cost - 1
     score = round(
         25 * min(discount / 0.35, 1)
@@ -140,11 +103,13 @@ def candidate(key, row, t, history):
         "item": key,
         "t": t,
         "group": group,
-        "max_buy": min(ceiling, CAP * 100 // (101 * qty)),
+        "max_buy": max_raw // qty,
+        "max_raw": max_raw,
         "qty": qty,
         "target": target,
         "score": score,
         "cost": cost,
+        "raw": lot["raw"],
         "profit": proceeds - cost,
         "ev": ev,
         "rate": rate if ready else None,
@@ -156,6 +121,7 @@ def candidate(key, row, t, history):
 
 def update(state, t, book, continuous):
     trials = state.setdefault("trials", {"start": t})
+    trials.setdefault("depth_start", t)
     trials["as_of"] = t
     settle(trials, t, book, continuous)
     plans = {}

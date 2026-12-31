@@ -11,16 +11,13 @@ import math
 import zlib
 from statistics import median
 
+from . import market_depth as depth
 from . import market_profit as profit
 
 HOUR = 3600
 DAY = 24 * HOUR
 HORIZONS = (6, 12, 24, 48, 72)
 CAPITAL = 1000 * 10000
-# Simulation assumptions. Charge a 1% non-refundable listing reserve in
-# addition to a 5% sale cut. Actual listing deposits are item-specific.
-RESERVE = profit.RESERVE_PERCENT / 100
-CUT = profit.CUT_PERCENT / 100
 # Forever spell 18560 and 16153 respectively. Input costs exclude cooldowns.
 RECIPES = {14342: (14256, 2), 12359: (10620, 1)}
 # Limit compressed payloads in addition to the time limits. SQLite page
@@ -117,8 +114,13 @@ def collect(c, feed, t, comparable, focus):
     rows = c.execute(f"""select n.item,n.p,n.q,n.bucket,{select} from fresh n
         {join} where n.p>0 order by n.item,n.p""")
     book = {}
+    ladders = {}
+    ingredients = {i for i, _ in RECIPES.values()}
     for item, group in itertools.groupby(rows, lambda r: r[0]):
-        book[item] = summarize([r[1:] for r in group])
+        offers = [r[1:] for r in group]
+        book[item] = summarize(offers)
+        if feed == "commodities" and (item in focus or item in ingredients):
+            ladders[item] = depth.levels(offers)
     # Columnar storage avoids repeating field names for thousands of items.
     if book:
         save(
@@ -134,9 +136,9 @@ def collect(c, feed, t, comparable, focus):
     selected = {str(i): book[i] for i in sorted(focus) if i in book}
     for product, (ingredient, qty) in RECIPES.items():
         if str(product) in selected and ingredient in book:
-            material = book[ingredient]
-            if material["depth"][0] >= qty:
-                selected[str(product)]["material_floor"] = material["price"] * qty
+            material = depth.quote(ladders.get(ingredient, ()), qty)
+            if material is not None:
+                selected[str(product)]["material_floor"] = material
     checks = dict(
         c.execute(
             "select item,sum(n) from price_requests where t>? and t<=? group by item",
@@ -144,6 +146,8 @@ def collect(c, feed, t, comparable, focus):
         )
     )
     for item, row in selected.items():
+        if int(item) in ladders:
+            row["levels"] = ladders[int(item)]
         row["checks"] = checks.get(int(item), 0)
         row["comparable"] = comparable
     save(c, "focus", feed, t, selected)
@@ -264,7 +268,7 @@ def simulate(c, t, book, forecasts, state):
         for item, pos in list(held.items()):
             row = book.get(item)
             age = t - pos["opened"]
-            eligible = 0 < age <= profit.WINDOW and profit.exit_seen(row, pos)
+            eligible = 0 < age <= profit.WINDOW and depth.exit_seen(row, pos)
             if not eligible and age < 72 * HOUR:
                 continue
             proceeds = profit.net(pos["target"], pos["qty"]) if eligible else 0
@@ -288,13 +292,13 @@ def simulate(c, t, book, forecasts, state):
             )
             del held[item]
         order = a.pop("pending", None)
+        if order:
+            item = order["item"]
+            fill = depth.entry(book.get(item), order, t)
+            if fill and fill["cost"] <= a["cash"] and item not in held and len(held) < 10:
+                a["cash"] -= fill["cost"]
+                held[item] = fill
         if strategy == "profit":
-            if order:
-                item = order["item"]
-                fill = profit.entry(book.get(item), order, t)
-                if fill and fill["cost"] <= a["cash"] and item not in held:
-                    a["cash"] -= fill["cost"]
-                    held[item] = fill
             if len(held) < 10:
                 options = [
                     plan
@@ -306,22 +310,6 @@ def simulate(c, t, book, forecasts, state):
                 if options:
                     a["pending"] = max(options, key=profit.rank)
             continue
-        if order and 0 < t - order["t"] <= 5400:
-            item = order["item"]
-            row = book.get(item)
-            if row and row["comparable"] and row["price"] <= order["limit"]:
-                # Bound spend using the upper edge of the observed 1% band.
-                price = math.ceil(row["price"] * 1.01)
-                qty = min(order["qty"], row["depth"][0] // 10)
-                cost = math.ceil(price * qty * (1 + RESERVE))
-                if qty and cost <= min(a["cash"], CAPITAL // 20):
-                    a["cash"] -= cost
-                    held[item] = {
-                        "opened": t,
-                        "qty": qty,
-                        "cost": cost,
-                        "target": order["target"],
-                    }
         if len(held) >= 10:
             continue
         if strategy == "model" and state["models"]["24"]["n"] < 500:
@@ -336,21 +324,17 @@ def simulate(c, t, book, forecasts, state):
                 if strategy == "median"
                 else price * math.exp(estimates["24"])
             )
-            unit = math.ceil(price * 1.01)
-            margin = target * (1 - CUT) / (unit * (1 + RESERVE)) - 1
-            qty = min(
-                100,
-                row["depth"][0] // 10,
-                row["partial"],
-                int(min(a["cash"], CAPITAL // 20) / (unit * (1 + RESERVE))),
-            )
-            if qty > 0 and margin >= 0.08 and margin > best:
+            lot = depth.lot(row, a["cash"], target)
+            if not lot:
+                continue
+            margin = profit.net(target, lot["qty"]) / lot["cost"] - 1
+            if margin > best:
                 best = margin
                 a["pending"] = {
                     "item": item,
-                    "limit": price,
+                    "max_raw": lot["raw"],
                     "t": t,
-                    "qty": qty,
+                    "qty": lot["qty"],
                     "target": target,
                 }
     c.execute("delete from lab_trades where closed<?", (t - 365 * DAY,))
@@ -375,12 +359,9 @@ def process(c, feed, t, comparable, focus, now):
         profit.update(state, t, book, continuous)
         simulate(c, t, book, forecasts, state)
         for a in state["accounts"].values():
-            # Indicative liquidation at current lowest ask. Missing quotes mark at zero.
-            a["mark"] = a["cash"] + sum(
-                profit.net(math.floor(book[k]["price"]), pos["qty"])
-                for k, pos in a["held"].items()
-                if k in book
-            )
+            marks = [depth.mark(book.get(k), pos["qty"]) for k, pos in a["held"].items()]
+            a["mark"] = a["cash"] + sum(value for value, _ in marks)
+            a["unsupported_units"] = sum(missing for _, missing in marks)
             a["unpriced"] = sum(k not in book for k in a["held"])
     state.update(items=len(book), predicted=len(forecasts))
     c.execute(
@@ -436,7 +417,7 @@ def summary(c, verbose=False):
                 f"**{name}** · {a['cash'] / 10000:.2f}g cash · {len(a['held'])} open · {a['closed']} closed · {a['wins']} wins · {a['unsold']} unsold · {profit / 10000:+.2f}g realised"
             )
     lines.append(
-        "Mean absolute log error vs unchanged price. Lower is better. Scores require two observed prices.\nSimulated commodities only · 1,000g each · 5% cut + 1% cost · unsold after 72h written off. Fills are estimates."
+        "Mean absolute log error vs unchanged price. Lower is better. Scores require two observed prices.\nSimulated commodities only · 1,000g each · depth-priced · 1% execution + 1% reserve + 5% cut · unsold after 72h written off. Fills are estimates."
     )
     return "\n".join(lines)
 
@@ -464,6 +445,12 @@ def inspect_item(c, item, format_price):
                     + " / ".join(format_price(p) for p in row["quartiles"]),
                 ]
             )
+            if row.get("levels"):
+                total = depth.quote(row["levels"], 10)
+                lines.append(
+                    f"10 units · {format_price(total)} total · {format_price(total / 10)} average"
+                    if total else "Fewer than 10 units available."
+                )
             forecast = frames.get("forecast")
             if forecast:
                 price, _, estimates = forecast

@@ -575,7 +575,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         channel.id = market.ROOM
         channel.send = AsyncMock(return_value=MagicMock(id=12345))
         edit = channel.get_partial_message.return_value.edit = AsyncMock()
-        with patch.object(market, "slot", return_value="2026-12-23-09"):
+        with patch.object(market, "slot", return_value="2026-12-23-21"):
             tick = market.Market.bulletin.coro
             await tick(cog)
             channel.send.assert_not_awaited()
@@ -682,7 +682,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_immediate_first_board(self):
         self.add([listing() | {"item": {"id": 13468}}], 7200)
-        self.add([], 7200, "commodities")
+        self.add([listing() | {"item": {"id": 10646}}], 7200, "commodities")
         cog, x = self.schedule_context()
         enable = market.Market.schedule.callback
         tick = market.Market.bulletin.coro
@@ -700,7 +700,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_enable_in_slot_and_disable(self):
         self.add([listing() | {"item": {"id": 13468}}], 7200)
-        self.add([], 7200, "commodities")
+        self.add([listing() | {"item": {"id": 10646}}], 7200, "commodities")
         cog, x = self.schedule_context()
         with patch.object(market, "slot", return_value="2026-12-24-09"):
             await market.Market.schedule.callback(cog, x, True)
