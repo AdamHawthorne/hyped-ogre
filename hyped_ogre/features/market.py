@@ -1130,8 +1130,16 @@ def query_text(raw):
     return term, bool(prefix)
 
 
-def opening_text(path, now):
-    return market_open.opening(path, now, ESSENTIALS, BASKET_NAMES, compact)
+def opening_icons(guild):
+    """Read the guild cache on the bot loop before rendering off-thread."""
+    return {
+        e.name: str(e) for e in getattr(guild, "emojis", ())
+        if e.available and e.is_usable()
+    }
+
+
+def opening_text(path, now, icons=None):
+    return market_open.opening(path, now, ESSENTIALS, BASKET_NAMES, compact, icons)
 
 
 def slot(now):
@@ -1678,7 +1686,9 @@ class Market(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         now = time.time()
         if morning is not False:
-            text = await asyncio.to_thread(opening_text, self.path, now)
+            text = await asyncio.to_thread(
+                opening_text, self.path, now, opening_icons(interaction.guild)
+            )
             await interaction.followup.send(
                 text or "Morning report waiting for fresh prices and enough stock to quote raid supplies.",
                 ephemeral=True,
@@ -1765,7 +1775,9 @@ class Market(commands.Cog):
         key = slot(datetime.now(UK))
         due = key and await asyncio.to_thread(store.setting, self.path, "last") != key
         if due and key.endswith("-09"):
-            text = await asyncio.to_thread(opening_text, self.path, time.time())
+            text = await asyncio.to_thread(
+                opening_text, self.path, time.time(), opening_icons(channel.guild)
+            )
             if not text:
                 return "Waiting for fresh opening prices. I'll check again in a minute."
             if self.room != ROOM or not await asyncio.to_thread(store.claim, self.path, key):
