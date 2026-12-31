@@ -7,21 +7,21 @@ import time
 from .combat_consumes import EXPLOSIVES
 from ..raids.logs import WCLReportError
 
-FIRST, FLOOR, LAST, IMMORTAL, FRIENDLY, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, OVER, EDGE, SAC, MANA = (
-    "First deaths", "Seconds dead", "Last standing on wipes", "Deaths per 100 pulls",
+COMEBACK, FLOOR, LAST, IMMORTAL, FRIENDLY, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, OVER, EDGE, HEAL, MANA = (
+    "Resurrections received", "Seconds dead", "Last standing on wipes", "Deaths per 100 pulls",
     "Friendly damage", "Explosives used", "Interrupts", "Dispels", "Resurrections",
     "Low HP healthstones", "Largest hit", "Overhealing %", "Sub-5% HP survivals",
-    "Deaths on kills", "Seconds below 5% mana",
+    "Largest effective heal", "Seconds below 5% mana",
 )
 AWARDS = (
-    ("First Blood", FIRST, "first deaths"), ("Floor Inspector", FLOOR, "dead"),
+    ("The Comeback Kid", COMEBACK, "resurrections received"), ("Floor Inspector", FLOOR, "dead"),
     ("Last Man Standing", LAST, "wipes"), ("The Immortal", IMMORTAL, "deaths / 100 pulls"),
     ("Friendly Fire", FRIENDLY, "damage"), ("The Pyromaniac", PYRO, "explosives"),
     ("Unpaid Intern", INTERRUPT, "interrupts"), ("Clean Freak", DISPEL, "dispels"),
     ("The Ambulance", RES, "resurrections"), ("Panic Button", PANIC, "stones below 20% HP"),
     ("Overcompensating", HIT, "damage in one hit"), ("Thoughts and Prayers", OVER, "% overhealing"),
     ("Living on the Edge", EDGE, "pulls survived below 5% HP"),
-    ("The Sacrifice", SAC, "deaths on kills"), ("Mana Bankruptcy", MANA, "below 5% mana"),
+    ("Miracle Worker", HEAL, "effective healing in one hit"), ("Mana Bankruptcy", MANA, "below 5% mana"),
 )
 # 10052, 10057 and 10058 are mana gems, not healthstones.
 HEALTHSTONES = {6262, 6263, 5720, 5723, 11732}
@@ -46,7 +46,6 @@ class Pull:
         self.fight = fight
         self.rows = {a: Counter() for a in players.intersection(fight["friendlyPlayers"])}
         self.dead = {}
-        self.first = None
         self.last = None
         self.hp = {}
         self.mana = {}
@@ -87,12 +86,6 @@ class Pull:
             self.hp.pop(dst, None)
             self.mana.pop(dst, None)
             rows[dst]["deaths"] += 1
-            if self.first is None:
-                self.first = t
-            if self.first == t:
-                rows[dst][FIRST] += 1
-            if self.fight["kill"]:
-                rows[dst][SAC] += 1
             if len(self.dead) == len(rows):
                 self.last = dst if sum(x == t for x in self.dead.values()) == 1 else None
         if kind == "resurrect" and dst in rows:
@@ -100,6 +93,7 @@ class Pull:
                 rows[dst][FLOOR] += t - self.dead.pop(dst)
             if src in rows and src != dst:
                 rows[src][RES] += 1
+                rows[dst][COMEBACK] += 1
         if src in rows:
             row = rows[src]
             if kind in ("interrupt", "dispel"):
@@ -114,6 +108,7 @@ class Pull:
                     row[HIT] = max(row[HIT], amount)
             if kind == "heal" and number(amount) and dst in rows and number(e.get("overheal", 0)):
                 row["heals"] += 1
+                row[HEAL] = max(row[HEAL], amount)
                 row["effective"] += amount
                 row["waste"] += e.get("overheal", 0)
         self.resources(src, e.get("sourceResources"), t)
@@ -180,13 +175,12 @@ def totals(samples):
     result = {}
     for name, attempts in samples.items():
         counts = Counter()
-        peak = 0
         for row in attempts:
             counts.update(row)
-            peak = max(peak, row[HIT])
         score = {metric: counts[metric] for _, metric, _ in AWARDS if counts[metric]}
-        if peak:
-            score[HIT] = peak
+        for metric in (HIT, HEAL):
+            if metric in score:
+                score[metric] = max(row[metric] for row in attempts)
         for metric in (MANA, FLOOR):
             if metric in score:
                 score[metric] = round(score[metric] / 1000, 3)
