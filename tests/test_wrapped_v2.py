@@ -210,11 +210,9 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[v.DUNGEON_KILLS], 10)
         snap = w.Snapshot({"Big Snore": row, "Fu Ming": {"Total 5-player dungeons entered": 999}}, 1)
         self.assertEqual(snap.ranking(v.DUNGEON_KILLS), [("Big Snore", 10)])
-        board, count = v.guild_awards(snap)
+        board = v.guild_awards(snap)
         self.assertIn("10** endgame dungeon final-boss kills", board.description)
-        self.assertEqual(count, 0)
-        row["Gold looted [15]"] = 12
-        self.assertEqual(v.guild_awards(snap)[1], 1)
+        self.assertIn("1/2", board.footer.text)
 
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
@@ -393,7 +391,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("No qualifying gold", it.edit_original_response.await_args.kwargs["content"])
                 sent = it.channel.send.await_args.kwargs
                 self.assertEqual(sent["embed"].title, "Hyped Awards")
-                self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped"])
+                self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped", "Previous", "Next"])
                 self.assertEqual(self.store.preview(1, 2), self.snapshot)
                 with patch.object(v, "registered_names", return_value=["Big Snore"]), \
                         patch.object(v, "fetch_portrait", AsyncMock(return_value=self.PORTRAIT)) as fetch:
@@ -419,13 +417,13 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         row = dict.fromkeys(v.ECONOMY, 10000)
         row.update({m: 100 for _, m, _ in v.AWARDS})
         snap = w.Snapshot({letter * 60: row for letter in "ABCDE"}, 1)
-        board, count = v.guild_awards(snap)
+        board = v.guild_awards(snap)
         self.assertLessEqual(len(board.description), 4096)
         self.assertLessEqual(len(board), 6000)
-        self.assertEqual(board.description.count("### "), 10 + count)
-        for title in ("Swept Away", "Potion Master", "Dungeon Master", "Gravity Tester"):
+        self.assertEqual(board.description.count("### "), 12)
+        for title in ("Swept Away", "The Ninja", "Keyboard Warrior", "Chemical Dependency", "Professional Camper", "Dungeon Master", "Gravity Tester"):
             self.assertIn(title, board.description)
-        for title in ("Special Awards", "Professional Passenger", "The Wayfarer", "Duel Master"):
+        for title in ("Special Awards", "The Conqueror", "Potion Master", "The Critter Butcher", "The Adventurer"):
             self.assertNotIn(title, board.description)
 
     def test_personal_stats_show_zero_without_inventing_missing_data(self):

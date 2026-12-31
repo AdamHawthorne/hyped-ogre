@@ -7,7 +7,7 @@ import re
 
 import aiohttp
 
-from . import armory
+from . import armory, wrapped_events as awards
 from .combat_consumes import CONSUMES, CONSUME_IDS, POTIONS, POTION_IDS
 from ..raids.logs import API_HOST, WarcraftLogsClient, WCLReportError
 
@@ -28,7 +28,7 @@ INDEX = """query WrappedReports($guild: Int!, $start: Float!, $end: Float!, $pag
 DETAIL = """query WrappedParticipants($code: String!) {
   reportData { report(code: $code, allowUnlisted: false) {
     code startTime endTime
-    fights { name encounterID startTime endTime kill inProgress size friendlyPlayers }
+    fights { id name encounterID startTime endTime kill inProgress size friendlyPlayers }
     masterData { actors { id name type } }
   } }
 }"""
@@ -120,6 +120,7 @@ def summarize(reports, roster):
         if slug:
             matches.setdefault(slug, []).append(name)
     pulls = {}
+    samples = {}
     include_sweeps = all("tail_hits" in r for r in reports if isinstance(r, dict))
     include_items = all("item_casts" in report for report in reports if isinstance(report, dict))
     for report in reports:
@@ -174,22 +175,27 @@ def summarize(reports, roster):
             left, right = start + left, start + right
             if not YEAR_START <= left < YEAR_END or right > YEAR_END:
                 continue
-            for name in {actors[p] for p in players if p in actors}:
-                pulls.setdefault((name, encounter), []).append((left, right, kill, *counts.get(name, (0, 0)), hits.get(name, 0)))
+            for actor in set(players).intersection(actors):
+                name = actors[actor]
+                stats = fight.get("stats", {}).get(actor)
+                pulls.setdefault((name, encounter), []).append(
+                    (left, right, kill, *counts.get(name, (0, 0)), hits.get(name, 0), stats))
     result = {}
     for (name, _), attempts in pulls.items():
         # Same participant + same encounter + substantially overlapping
         # absolute time = duplicate, even when a second log has different roster.
         unique = []
-        for left, right, kill, pots, uses, taken in sorted(attempts):
+        for left, right, kill, pots, uses, taken, stats in sorted(attempts, key=lambda row: row[:2]):
             if unique:
-                a, b, won, prev_pots, prev_uses, prev_taken = unique[-1]
+                a, b, won, prev_pots, prev_uses, prev_taken, previous = unique[-1]
                 overlap = min(b, right) - max(a, left)
                 if overlap > 0 and overlap >= 0.5 * min(b-a, right-left):
                     unique[-1] = (min(a, left), max(b, right), won or kill,
-                                  max(pots, prev_pots), max(uses, prev_uses), max(taken, prev_taken))
+                                  max(pots, prev_pots), max(uses, prev_uses), max(taken, prev_taken),
+                                  previous | stats if previous is not None and stats is not None else None)
                     continue
-            unique.append((left, right, kill, pots, uses, taken))
+            unique.append((left, right, kill, pots, uses, taken, stats))
+        samples.setdefault(name, []).extend(row[-1] for row in unique)
         totals = result.setdefault(name, {KILLS: 0, PULLS: 0, HOURS: 0})
         totals[KILLS] += sum(row[2] for row in unique)
         totals[PULLS] += len(unique)
@@ -199,25 +205,34 @@ def summarize(reports, roster):
         if include_items:
             for metric, index in ((POTIONS, 3), (CONSUMES, 4)):
                 totals[metric] = totals.get(metric, 0) + sum(row[index] for row in unique)
+    complete = {name: rows for name, rows in samples.items() if all(row is not None for row in rows)}
+    for name, metrics in awards.totals(complete).items():
+        result[name].update(metrics)
     for totals in result.values():
         totals[HOURS] = round(totals[HOURS] / 3_600_000, 1)
     return result
 
 
 async def collect(roster, *, client=None, sweeps_only=False):
-    """All-or-nothing pilot: incomplete discovery or detail fetch omits raid awards."""
+    """Accept complete event groups only. Preserve earlier groups on failure."""
     client = client or WarcraftLogsClient(os.getenv("WCL_CLIENT_ID", ""),
                                          os.getenv("WCL_CLIENT_SECRET", ""))
     if not client.configured:
         return {}, "Warcraft Logs credentials unavailable."
     rows = {}
     try:
-        async with asyncio.timeout(85), aiohttp.ClientSession(
+        async with asyncio.timeout(85 if sweeps_only else 420), aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=12)
         ) as session:
             token = await client._authorise(session)
 
+            remaining = 600
+
             async def query(document, variables):
+                nonlocal remaining
+                if not remaining:
+                    raise WCLReportError("Request budget reached.")
+                remaining -= 1
                 async with session.post(
                     f"https://{API_HOST}/api/v2/client",
                     headers={"Authorization": f"Bearer {token}"},
@@ -287,6 +302,32 @@ async def collect(roster, *, client=None, sweeps_only=False):
                         break
                 else:
                     rows = summarize(reports, roster)
+            if not sweeps_only:
+                groups = []
+                for report in reports:
+                    fights = sorted((f for f in report["fights"] if f.get("encounterID")
+                        and f.get("inProgress") is False and
+                        (f["size"] if type(f.get("size")) is int else len(set(f["friendlyPlayers"]))) >= 10),
+                        key=lambda f: f["startTime"])
+                    if fights:
+                        groups.append((report, fights))
+                for detailed in (False, True):
+                    for start in range(0, len(groups), 2):
+                        batch = groups[start:start+2]
+                        pages = await asyncio.gather(*(awards.stream(report, fights, query, detailed)
+                                                       for report, fights in batch), return_exceptions=True)
+                        if any(isinstance(page, BaseException) for page in pages):
+                            label = "Damage, healing and resource" if detailed else "Raid event"
+                            return rows, status + f" {label} awards incomplete and omitted."
+                        for (_, fights), page in zip(batch, pages):
+                            for fight, data in zip(fights, page):
+                                if detailed:
+                                    for actor, metrics in data.items():
+                                        fight["stats"][actor] = fight["stats"][actor] | metrics
+                                else:
+                                    fight["stats"] = dict(data)
+                    rows = summarize(reports, roster)
+                status += " Raid events checked."
             return rows, status
     except (WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError):
         if rows:

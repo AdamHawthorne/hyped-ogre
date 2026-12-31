@@ -1,0 +1,160 @@
+from collections import Counter
+from datetime import datetime, timezone
+from types import SimpleNamespace as NS
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+from hyped_ogre.features.characters import wrapped as w, wrapped_events as e, wrapped_chat as chat
+from hyped_ogre.features.characters import wrapped_raids as r, wrapped_v2 as v
+
+
+def fight():
+    return dict(id=1, friendlyPlayers=[1, 2, 3], size=10, kill=False, inProgress=False,
+                encounterID=1084, startTime=0, endTime=60000)
+
+
+def report():
+    return dict(code="public01", fights=[fight()], startTime=r.YEAR_START, endTime=r.YEAR_START+60000,
+                masterData=dict(actors=[dict(id=n, name=name, type="Player")
+                                       for n, name in enumerate(("Big Snore", "Fu Ming", "Other Main"), 1)]))
+
+
+def event(t, kind, src, dst, **extra):
+    return dict(timestamp=t, type=kind, sourceID=src, targetID=dst, **extra)
+
+
+class EventTests(IsolatedAsyncioTestCase):
+    def test_death_order_dead_time_rez_and_wipe(self):
+        p = e.Pull(fight(), {1, 2, 3})
+        for ev in [event(1000, "death", 20, 1), event(1000, "death", 20, 1),
+                   event(8000, "resurrect", 2, 1), event(9000, "death", 20, 2),
+                   event(10000, "death", 20, 3)]:
+            p.add(ev)
+        rows = p.finish()
+        self.assertEqual(rows[1][e.FIRST], 1)
+        self.assertEqual(rows[1][e.FLOOR], 7000)
+        self.assertEqual(rows[2][e.FLOOR], 51000)
+        self.assertEqual(rows[1][e.LAST], 1)
+        self.assertEqual(rows[2][e.RES], 1)
+        self.assertEqual(rows[2][e.SAC], 0)
+
+    def test_final_death_and_tied_wipe(self):
+        for last in (5000, 6000):
+            p = e.Pull(fight(), {1, 2, 3})
+            for t, actor in [(4000, 1), (5000, 2), (last, 3)]:
+                p.add(event(t, "death", 9, actor))
+            self.assertEqual(p.finish()[3][e.LAST], int(last == 6000))
+
+    def test_damage_resources_and_success_events(self):
+        f = fight()
+        f["kill"] = True
+        p = e.Pull(f, {1, 2, 3})
+        mana = dict(classResources=[dict(type=0, amount=4, max=100)])
+        for ev in [
+            event(1, "cast", 1, 3, abilityGameID=13241), event(1, "cast", 1, 2, abilityGameID=13241),
+            event(2, "interrupt", 1, 20), event(3, "dispel", 1, 3),
+            event(4, "damage", 1, 2, amount=20), event(5, "damage", 1, 1, amount=99),
+            event(6, "damage", 1, 20, amount=500, targetIsFriendly=False),
+            event(7, "damage", 1, 20, amount=700, targetIsFriendly=False),
+            event(8, "cast", 1, 1, abilityGameID=11732, resourceActor=1, hitPoints=20, maxHitPoints=100),
+            event(10, "cast", 1, 1, abilityGameID=11732, resourceActor=1, hitPoints=4, maxHitPoints=100, **mana),
+            event(1000, "death", 20, 2), event(2010, "cast", 1, 1, sourceResources=mana),
+            event(20000, "cast", 1, 1, sourceResources=mana)]:
+            p.add(ev)
+        rows = p.finish()
+        self.assertEqual(rows[2][e.SAC], 1)
+        for metric in (e.PYRO, e.INTERRUPT, e.DISPEL, e.PANIC, e.EDGE):
+            self.assertEqual(rows[1][metric], 1, metric)
+        self.assertEqual(rows[1][e.FRIENDLY], 20)
+        self.assertEqual(rows[1][e.HIT], 700)
+        self.assertEqual(rows[1][e.MANA], 2000)
+
+    def test_rates_minimums_and_zero_deaths(self):
+        p = e.Pull(fight(), {1, 2, 3})
+        for i in range(100):
+            p.add(event(i, "heal", 1, 2, amount=30, overheal=70))
+        rows = e.totals({"A": [p.finish()[1]], "B": [Counter()] * 10, "C": [Counter(deaths=1)] * 10})
+        self.assertEqual(rows["A"][e.OVER], 70)
+        self.assertNotIn(e.IMMORTAL, rows["A"])
+        self.assertNotIn(e.OVER, rows["B"])
+        snap = w.Snapshot(dict.fromkeys(rows, {}), 1, raid_rows=rows)
+        self.assertEqual(snap.ranking(e.IMMORTAL)[0], ("B", 0))
+        self.assertIn("B · 0.00 deaths", v.wcl_board(snap).description)
+
+    async def test_stream_boundaries_cache_and_reupload(self):
+        e._CACHE.clear()
+        self.addCleanup(e._CACHE.clear)
+        a = report()
+        def page(events, cursor=None):
+            return {"report": {"code": a["code"], "events": {"data": events, "nextPageTimestamp": cursor}}}
+        query = AsyncMock(side_effect=[page([event(10, "death", 9, 1)], 20),
+                                       page([event(21, "death", 9, 2)])])
+        stats = await e.stream(a, a["fights"], query, False)
+        a["fights"][0]["stats"] = stats[0]
+        await e.stream(a, a["fights"], query, False)
+        self.assertEqual(query.await_count, 2)
+        totals = r.summarize([a, a], ["Big Snore", "Fu Ming"])
+        self.assertEqual(totals["Big Snore"][e.FIRST], 1)
+        self.assertEqual(totals["Big Snore"][e.FLOOR], 59.99)
+        with self.assertRaises(e.WCLReportError):
+            await e.stream(a, a["fights"], AsyncMock(return_value=page([], 0)), True)
+
+    async def test_next_and_back_restore_one_embed(self):
+        snap = w.Snapshot({"Big Snore": {}}, 1, raid_rows={"Big Snore": {m: 1 for _, m, _ in e.AWARDS}})
+        panel = v.Panel(NS(store=NS(preview=lambda *_: snap)))
+        it = NS(message=NS(id=1, embeds=[v.guild_awards(snap)]), guild=None,
+                response=AsyncMock(), channel_id=1, edit_original_response=AsyncMock())
+        with patch.object(v, "private_channel", return_value=True):
+            await panel.next.callback(it)
+            page = it.edit_original_response.await_args.kwargs["embed"]
+            self.assertIn("2/2", page.footer.text)
+            self.assertEqual(page.description.count("Big Snore"), 15)
+            self.assertLess(len(page.description), 4096)
+            it.message.embeds = [page]
+            await panel.previous.callback(it)
+            self.assertIn("1/2", it.edit_original_response.await_args.kwargs["embed"].footer.text)
+
+    async def test_chat_ignores_bot_and_unmatched_users(self):
+        async def history(**kwargs):
+            for uid, bot, hook in [(1, False, None), (1, True, None), (3, False, None), (5, True, 8)]:
+                yield NS(is_system=lambda: False, created_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+                         author=NS(id=uid, bot=bot, name="Fu Ming"), webhook_id=hook)
+        channel = NS(history=history, permissions_for=lambda _: NS(view_channel=True, read_message_history=True))
+        with patch.object(chat, "mains", return_value={"1": "big-snore"}):
+            counts, status = await chat.count(NS(get_channel=lambda _: channel, me=True), ["Big Snore", "Fu Ming"])
+        self.assertEqual(counts, {"Big Snore": 1, "Fu Ming": 1})
+        self.assertIn("2 unattributed", status)
+        self.assertEqual(v.chemical({"Flasks consumed [32]": 3, "Elixirs consumed [31]": 7}), 10)
+        self.assertIsNone(v.chemical({"Flasks consumed [32]": 3}))
+
+    async def test_full_collection_keeps_verified_group_on_later_failure(self):
+        from unittest.mock import MagicMock
+        for failed in [True, False]:
+            e._CACHE.clear()
+            self.addCleanup(e._CACHE.clear)
+            client = MagicMock(configured=True)
+            client._authorise = AsyncMock(return_value="token")
+            code = report()["code"]
+            def packet(events):
+                return {"report": {"code": code, "events": {"data": events, "nextPageTimestamp": None}}}
+            packets = [
+                {"reports": {"current_page": 1, "data": [{"code": code}], "has_more_pages": False}},
+                {"report": report()}, packet([]), packet([]),
+                packet([event(10, "death", 9, 1), event(12, "interrupt", 2, 9)]),
+                {} if failed else packet([event(10, "death", 9, 1),
+                    event(11, "damage", 2, 9, amount=3567, targetIsFriendly=False)])]
+            with patch.object(r.aiohttp, "ClientSession") as factory:
+                session = factory.return_value.__aenter__.return_value
+                session.post = MagicMock()
+                response = session.post.return_value.__aenter__.return_value
+                response.status = 200
+                response.json = AsyncMock(side_effect=[{"data": {"reportData": p}} for p in packets])
+                rows, status = await r.collect(["Big Snore", "Fu Ming"], client=client)
+            self.assertEqual(rows["Big Snore"][e.FIRST], 1)
+            self.assertEqual(rows["Fu Ming"][e.INTERRUPT], 1)
+            if failed:
+                self.assertNotIn(e.HIT, rows["Fu Ming"])
+                self.assertIn("incomplete", status)
+            else:
+                self.assertEqual(rows["Fu Ming"][e.HIT], 3567)
+                self.assertIn("events checked", status)

@@ -22,12 +22,19 @@ carefully: any member with access can see the awards and share their personal
 card there. This command creates one preview embed; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
 
-- The single guild board ranks kills, honourable kills, dungeon finales,
-  raid potions, Onyxia Tail Sweeps, quests completed, fishing, critters,
-  deaths and falling deaths. Up to three names per award share ranks on ties.
-  Available economy awards use spare space. The owner receives coverage details.
-  Records outside the shortlist can still appear on personal cards.
-  Older paginated previews retain their navigation controls.
+- Page one has The Warlord, Dungeon Master, The Ninja (Need rolls),
+  Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
+  Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
+  Favourite, Gravity Tester and Healthstone Enthusiast. Up to three names per
+  award share ranks on ties. Removed guild categories remain personal stats.
+- Next and Previous switch between guild and WCL in the same message. Both
+  use the saved preview after restarts. Older previews keep legacy controls.
+- Keyboard Warrior counts 2026 UTC messages in #in-game-chat. Discord members
+  map to a unique registered main. Webhook names must match a roster character.
+  Unidentified accounts, shared bots and system messages are excluded. No
+  message bodies are inspected or saved. Incomplete history is discarded.
+  Only the owner sees matched and skipped totals. Count is channel activity,
+  not proof that messages were typed inside the game.
 - My Wrapped lists only the requesting member's registered characters with
   reported stats. It highlights every curated first-place record with its
   own humorous line, plus other standout rankings up to six total if space
@@ -99,7 +106,7 @@ not parse character names from relayed text or produce a file.
 
 ### Combat consumables in Wrapped 2026
 
-New private previews rank Potion Master (offensive, mana, healing and
+Personal highlights can include Potion Master (offensive, mana, healing and
 defensive potions). Full Statistics also includes those potions plus recognised
 runes, healthstones, mana gems, explosives, buffs and other combat items.
 These are observed uses, not gold spent or a preparedness score. The spell
@@ -138,3 +145,28 @@ The owner sees the covered bosses after posting. No dungeon entries, raid kills,
 intermediate bosses or extrapolation from incomplete Warcraft Logs reports.
 These are endgame dungeons, regardless of the character's level on the kill.
 Raid Veteran and Auction House MVP are retired. Potion Master remains.
+
+
+### Warcraft Logs page
+
+Use Public Hyped 2026 boss pulls, including wipes. Page two lists the leader
+and tied count for each award. The two event scans run in sequence with at
+most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
+Retain completed groups when a later group fails. Show no qualifying data
+instead of guessing from an incomplete event group.
+
+- First Blood counts first deaths, sharing simultaneous firsts. Floor Inspector
+  adds time to recorded resurrection or pull end. Last Man Standing counts the
+  sole survivor or uniquely last to die on a wipe. The Immortal minimises deaths
+  per 100 pulls over at least ten attempts, including zero deaths. The Sacrifice
+  counts deaths on kills.
+- The Pyromaniac counts tracked explosive casts, Unpaid Intern interrupts,
+  Clean Freak dispels and The Ambulance resurrections of other players.
+- Friendly Fire sums damage to other players. Overcompensating uses the biggest
+  single hit on a hostile target. Thoughts and Prayers uses overhealing divided
+  by effective plus overhealing across at least 100 player-target heal events.
+- Panic Button requires a healthstone cast with positive HP below 20 percent
+  at cast or within the preceding second. Living on the Edge counts deathless
+  pulls with a positive HP reading below 5 percent. Mana Bankruptcy sums only
+  intervals between consecutive sub-5 percent samples up to ten seconds apart
+  while alive. These depend on the resource readings in the reports.
