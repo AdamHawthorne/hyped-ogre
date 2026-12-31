@@ -10,14 +10,15 @@ from . import market_depth as depth
 from . import market_lab as lab
 from . import market_profit as profit
 from . import market_store as store
+from . import market_usage
 
 UK = ZoneInfo("Europe/London")
-# Successful item casts by encounter participants in six distinct Hyped
+# Fallback only. Successful item casts by encounter participants in six distinct Hyped
 # sessions: two Onyxia + Hyjal runs (27 Dec 2026), two Barrow Deeps runs
 # each on 28 and 30 Dec. Excludes duplicate log perspectives, buffs and hits.
 # This snapshot only weights editorial choices. Never use it for fills, bids
 # or extrapolating a player's quote to a whole guild.
-FLASKS = {13512: 60, 13511: 33, 274274: 22, 13510: 11, 274275: 10, 274273: 1}
+FLASKS = {13512: 60, 13511: 33, 274274: 22, 13510: 11, 274275: 10, 274273: 1, 274276: 0}
 EXPLOSIVES = {
     10646: 280,
     18641: 172,
@@ -32,6 +33,27 @@ DEMON = 9224
 FOCUS = {MONGOOSE: 539, DEMON: 54, **FLASKS, **EXPLOSIVES}
 # One additional saving may surface from other high-cost raid supplies.
 EXTRAS = {
+    3826: 81,
+    6373: 74,
+    7676: 102,
+    9206: 208,
+    9264: 101,
+    12404: 70,
+    13442: 91,
+    13443: 24,
+    13446: 89,
+    13455: 14,
+    21151: 324,
+    247755: 84,
+    250329: 207,
+    250333: 139,
+    250335: 166,
+    250337: 44,
+    250338: 4,
+    250340: 5,
+    250343: 84,
+    250943: 159,
+    250955: 29,
     18262: 121,
     13444: 551,
     20520: 190,
@@ -89,7 +111,7 @@ def guild_labels(icons, names, essentials):
                     return value + " "
         return ""
 
-    def label(item, qty):
+    def label(item, qty, *, linked=False):
         name = names[item]
         keys = [name, f"item{item}", str(item), *ALIASES.get(item, ())]
         if name.endswith(" Potion"):
@@ -97,6 +119,8 @@ def guild_labels(icons, names, essentials):
         if name.startswith("Flask of "):
             keys.append(name.removeprefix("Flask of ").removeprefix("the ") + " Flask")
         keys.extend(CATEGORIES.get(categories.get(item), ()))
+        if linked:
+            return f"{icon(*keys)}[{name}](https://www.wowhead.com/forever/item={item})"
         return f"{icon(*keys)}**{qty} × {name}**"
 
     return icon, label
@@ -275,7 +299,7 @@ def investments(c, stamp, names, money, label, excluded):
     return picks
 
 
-def featured(current, usual, sizes):
+def featured(current, usual, sizes, usage):
     """Give each priority a slot. Rank within it by the impact of a price move."""
 
     def rank(i):
@@ -286,8 +310,9 @@ def featured(current, usual, sizes):
         change = max(low - total, total - high, 0)
         # Volume is only a ranking weight. Published amounts always use
         # the tier-by-tier price for the quantity shown.
-        weight = USAGE[i] / sizes[i]
+        weight = usage.get(i, 0) / sizes[i]
         return (
+            weight > 0,
             discounted,
             expensive,
             (change if discounted or expensive else total) * weight,
@@ -298,15 +323,21 @@ def featured(current, usual, sizes):
         available = sorted((i for i in group if current.get(i)), key=rank, reverse=True)
         if available:
             selected.append(available[0])
-        if len(available) > 1 and (group is FLASKS or rank(available[1])[0]):
+        if len(available) > 1 and (group is FLASKS or rank(available[1])[1]):
             selected.append(available[1])
-    extras = [i for i in EXTRAS if current.get(i) and (rank(i)[0] or not selected)]
+    extras = [
+        i
+        for i in usage
+        if i not in FOCUS and current.get(i) and (rank(i)[1] or not selected)
+    ]
     if extras:
         selected.append(max(extras, key=rank))
     return selected
 
 
-def raid_calls(items, current, usual, sizes, asks, old, close, money, label):
+def raid_calls(
+    items, current, usual, sizes, asks, old, close, money, label, usage=USAGE
+):
     buys, highs, watch = [], [], []
     for i in items:
         total, qty = current[i], sizes[i]
@@ -317,7 +348,9 @@ def raid_calls(items, current, usual, sizes, asks, old, close, money, label):
                 saving = low - total
                 qualifier = "at least " if high != low else ""
                 note = f"Save {qualifier}**{money(saving)}** ({floor(saving*100/low)}%) against the median."
-                buys.append((i in FOCUS, saving * USAGE[i] / qty, f"{line} · {note}"))
+                buys.append(
+                    (i in FOCUS, saving * usage.get(i, 0) / qty, f"{line} · {note}")
+                )
                 continue
             if total * 10 >= high * 11:
                 price, ahead = asks[i][0]
@@ -349,7 +382,6 @@ def raid_calls(items, current, usual, sizes, asks, old, close, money, label):
 def opening(path, now, essentials, names, money, icons=None):
     icon, label = guild_labels(icons, names, essentials)
     local = datetime.fromtimestamp(now, UK)
-    sizes = {i: 1 if i in FLASKS else 5 for i in USAGE if i in names}
     excluded = set(essentials["Protection potions"]) | {9036, 250954}
     with store.db(path) as c:
         c.execute("begin")
@@ -359,6 +391,12 @@ def opening(path, now, essentials, names, money, icons=None):
             for f in ("items", "commodities")
         ):
             return None
+        usage, _ = market_usage.weights(c, now, USAGE)
+        sizes = {
+            i: 1 if i in FLASKS else 5
+            for i in sorted(FOCUS.keys() | usage.keys())
+            if i in names
+        }
         t = stamps["commodities"]
         stamp = datetime.fromtimestamp(t, UK)
         close, old = previous_close(c, local)
@@ -369,9 +407,9 @@ def opening(path, now, essentials, names, money, icons=None):
         usual, windows, earlier = recent_lots(c, t, sizes, local)
         trades = investments(c, t, names, money, label, excluded)
 
-    items = featured(current, usual, sizes)
+    items = featured(current, usual, sizes, usage)
     buys, highs, limits = raid_calls(
-        items, current, usual, sizes, asks, old, close, money, label
+        items, current, usual, sizes, asks, old, close, money, label, usage
     )
     sections = []
     if buys:

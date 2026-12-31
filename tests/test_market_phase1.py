@@ -563,6 +563,7 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(watch), 1024)
 
     async def test_public_requests_and_refresh(self):
+        s.setting(self.path, "raid_board", 0)  # Explicit legacy embed override.
         self.add([listing() | {"item": {"id": 13468}}], 7200)
         self.add([], 7200, "commodities")
         cog = object.__new__(market.Market)
@@ -1398,45 +1399,22 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             self.path, now, {"moveto": "<:MoveTo:456>", "telescope": "<:telescope:123>"}
         )
         header, body = payload
-        self.assertTrue(header.startswith("## Ogre AH Trends and Checker"))
+        self.assertTrue(header.startswith("## Raid consumes\n"))
         self.assertLessEqual(len((header + body).encode("utf-16-le")) // 2, 3900)
-        for label in (
-            "Flasks",
-            "Elixirs",
-            "Weapon imbues",
-            "Protection potions",
-            "Combat potions",
-            "Raid utility",
-            "Enchant materials",
-        ):
-            self.assertIn("### " + label + " · ", body)
-        self.assertIn(
-            "### <:telescope:123> Watchlist - Message chat for a price check.", body
-        )
-        self.assertNotRegex(body, r"\d+ checks?\b")
-        self.assertIn("10. [Long auction", body)
-        for old in (
-            "Big movers",
-            "### Food",
-            "Arcanum supplies",
-            "BiS & pre-raid BoEs",
-            "Buy/sell based",
-        ):
-            self.assertNotIn(old, header + body)
-        self.assertIn("Low: ", body)
-        self.assertIn("High: ", body)
+        self.assertNotIn("###", body)
+        self.assertNotIn("Protection Potion", body)
+        self.assertNotIn("Enchant materials", body)
+        self.assertNotIn("Watchlist", body)
+        self.assertIn("<:telescope:123> Recent price checks", body)
+        self.assertIn("Long auction", body)
+        self.assertGreaterEqual(body.count("forever/item="), 12)
+        for item in ("Mongoose", "Demon Slaying", "Goblin Sapper Charge", "Flask of"):
+            self.assertIn(item, "\n".join(body.splitlines()[:4]))
         for line in body.splitlines():
             if "forever/item=" in line:
                 self.assertIn("↗ 23.5%", line)
-        self.assertIn("-# 1. [", body)
-        self.assertNotIn("Profession trends", body)
+                self.assertIn("10 listed", line)
         self.assertTrue(body.endswith(f"Last updated: <t:{now}:R>"))
-        self.assertTrue(
-            all(
-                any(f"item={i})" in body for i in market.guide_items(key))
-                for key in market.GUIDES
-            )
-        )
         view = market.raid_view(payload)
         self.assertEqual(len(view.to_components()), 1)
         self.assertFalse(view.is_dispatchable())
@@ -1470,10 +1448,13 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
             await market.Market.bulletin.coro(cog)
             edit.assert_awaited_once()
             self.add([listing(p=333) | {"item": {"id": 13512}}], 7260)
-            await market.Market.bulletin.coro(cog)
+            with patch.object(market.time, "time", return_value=self.t + 7260):
+                await market.Market.bulletin.coro(cog)
             self.assertEqual(edit.await_count, 2)
             x.channel.send.assert_not_awaited()
-        with patch.object(market, "slot", return_value="2026-12-24-21"):
+        with patch.object(market, "slot", return_value="2026-12-24-21"), patch.object(
+            market.time, "time", return_value=self.t + 7260
+        ):
             await market.Market.bulletin.coro(cog)
             sent = x.channel.send.await_args.kwargs
             self.assertTrue(sent["silent"])
@@ -1501,8 +1482,10 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([listing(i, p=45) | {"item": {"id": i}} for i in ids], 7200)
         self.add([], 7200, "commodities")
         _, body = market.raid_brief(self.path, self.t + 7200)
-        for i in ids:
-            self.assertIn(f"item={i}) · 45c", body)
+        for i in (250338, 12404, 250955, 18641):
+            self.assertIn(f"item={i}) · **45c**", body)
+        self.assertNotIn("item=250954)", body)
+        self.assertNotIn("item=13513)", body)
         self.assertNotIn("→", body)
 
     def test_index_queue_priority_and_daily_cooldown(self):
