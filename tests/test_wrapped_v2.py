@@ -227,6 +227,14 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
         ])
         self.assertEqual(v.category_icon(v.guild_icons(guild), v.raids.SWEEPS), "<:Booba:104> ")
+        self.snapshot.raid_rows = {"Big Snore": {v.events.HEAL: 5200}}
+        page = v.wcl_board(self.snapshot, guild=guild)
+        self.assertEqual(page.thumbnail.url, v.IMAGE)
+        self.assertIn("<:ogrecrown:100> **Big Snore**", page.description)
+        self.assertIn("<:Warrior:101> Overcompensating", page.description)
+        self.assertNotIn("First Blood", page.description)
+        self.assertNotIn("The Sacrifice", page.description)
+        self.assertEqual(page.description.count("### "), 15)
         e = v.awards_pages(self.snapshot, guild=guild)[0]
         self.assertIn("### <:Warrior:101> The Conqueror", e.description)
         self.assertIn("`#1` <:ogrecrown:100> **Big Snore** · **56,079** kills", e.description)
@@ -329,6 +337,14 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v.category_icon(icons, "Times camped"), "<:check:11> ")
         self.assertEqual(v.category_icon({}, "Deaths from fire and lava"), "🔥 ")
 
+    def test_chat_leaders_survive_restart_without_roster_match(self):
+        self.store.save(self.snapshot)
+        self.store.bind(1, 2, self.snapshot.stamp, chat_leaders=[("Discord Only", 1360)])
+        snap = v.Store(self.store.path).preview(1, 2)
+        self.assertIn("Discord Only", v.guild_awards(snap).description)
+        self.assertNotIn("Discord Only", snap.rows)
+        self.assertEqual(snap.raid_rows, {})
+
     def test_snapshot_restart_daily_and_expiry(self):
         self.assertTrue(self.store.daily_due(self.snapshot.stamp))
         self.store.save(self.snapshot, daily=True)
@@ -421,9 +437,9 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(board.description), 4096)
         self.assertLessEqual(len(board), 6000)
         self.assertEqual(board.description.count("### "), 12)
-        for title in ("Swept Away", "The Ninja", "Keyboard Warrior", "Chemical Dependency", "Professional Camper", "Dungeon Master", "Gravity Tester"):
+        for title in ("Swept Away", "Commitment Issues", "Keyboard Warrior", "Chemical Dependency", "Professional Camper", "Dungeon Master", "Gravity Tester"):
             self.assertIn(title, board.description)
-        for title in ("Special Awards", "The Conqueror", "Potion Master", "The Critter Butcher", "The Adventurer"):
+        for title in ("Special Awards", "The Ninja", "The Conqueror", "Potion Master", "The Critter Butcher", "The Adventurer"):
             self.assertNotIn(title, board.description)
 
     def test_personal_stats_show_zero_without_inventing_missing_data(self):

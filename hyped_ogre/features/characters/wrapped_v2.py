@@ -61,7 +61,6 @@ def chemical(row):
 # Curated awards only; new metrics are discoverable in the full leaderboard.
 POSITIVE = (
     ("The Conqueror", "Total kills", "kills"),
-    ("The Ninja", "Need rolls made on loot", "Need rolls"),
     ("Chemical Dependency", CHEMICAL, "flasks and elixirs"),
     ("Keyboard Warrior", CHAT, "messages in #in-game-chat (2026)"),
     ("The Warlord", "Total Honorable Kills", "honourable kills"),
@@ -133,9 +132,11 @@ class Store:
             if daily and not snapshot.warning:
                 con.execute("UPDATE snapshots SET daily=1 WHERE stamp=?", (snapshot.stamp,))
 
-    def bind(self, message_id, channel_id, stamp, *, raid_rows=None):
+    def bind(self, message_id, channel_id, stamp, *, raid_rows=None, chat_leaders=None):
         with self.connection() as con:
             con.execute("INSERT INTO previews VALUES(?,?,?)", (message_id, channel_id, stamp))
+            if chat_leaders:
+                raid_rows = {**(raid_rows or {}), "_chat_leaders": chat_leaders}
             if raid_rows:
                 con.execute("INSERT INTO preview_raid_stats VALUES(?,?)",
                             (message_id, json.dumps(raid_rows, allow_nan=False)))
@@ -148,7 +149,9 @@ class Store:
                 (message_id, channel_id, int(time.time()) - RETENTION_DAYS * DAY)).fetchone()
         if row:
             data = json.loads(row[1])
-            return Snapshot(data["rows"], row[0], data["warning"], data["members"], json.loads(row[2] or "{}"))
+            stats = json.loads(row[2] or "{}")
+            leaders = stats.pop("_chat_leaders", [])
+            return Snapshot(data["rows"], row[0], data["warning"], data["members"], stats, leaders)
         return None
 
 
@@ -178,7 +181,6 @@ def safe(value):
 # Preferred existing guild emoji names, in order. No guessed Discord IDs,
 # no uploads and no unusable external emoji references.
 AWARD_ICONS = {
-    "Need rolls made on loot": ("Rogue", "loot"),
     CHEMICAL: ("alchemy", "drink"),
     CHAT: ("chat", "keyboard"),
     "Total kills": ("swords", "sword", "Warrior"),
@@ -217,7 +219,6 @@ FACTION_DEATH_LABELS = {
     "deaths from the opposing faction", "deaths from the opposite faction",
 }
 WINNER_LINES = {
-    "Need rolls made on loot": "Ogre wonders where you keep everything you need.",
     CHEMICAL: "Ogre found your shopping list at the alchemist.",
     CHAT: "Ogre had to scroll back a long way.",
     "Total kills": "Ogre says leave some mobs for rest of guild. Or not. Good smashing.",
@@ -370,18 +371,33 @@ def award_line(snapshot, award, icons, *, places=3):
 
 # Keep personal records independent of the shorter guild shortlist.
 GUILD_METRICS = (
-    "Total Honorable Kills", DUNGEON_KILLS, "Need rolls made on loot", CHEMICAL,
+    "Total Honorable Kills", DUNGEON_KILLS, "Quests abandoned", CHEMICAL,
     CHAT, "Times camped", raids.SWEEPS, "Fish caught", "Duels won",
     "Total deaths", "Deaths from falling", "Healthstones used",
 )
 
 
-def wcl_board(snapshot):
+WCL_ICONS = {
+    events.COMEBACK: ("rebirth", "Druid"), events.FLOOR: ("skull", "death", "Priest"),
+    events.LAST: ("Tank", "Warrior"), events.IMMORTAL: ("Paladin", "Tank"),
+    events.FRIENDLY: ("pepebadman", "swords"), events.PYRO: ("flame", "Goblin"),
+    events.INTERRUPT: ("Rogue", "Melee"), events.DISPEL: ("Priest", "Shaman"),
+    events.RES: ("Druid", "rebirth"), events.PANIC: ("healthstone", "Warlock"),
+    events.HIT: ("swords", "Warrior"), events.OVER: ("Priest", "Paladin"),
+    events.EDGE: ("pepeMeltdown", "Booba"), events.HEAL: ("Shaman", "Priest"),
+    events.MANA: ("Mage", "drink"),
+}
+
+
+def wcl_board(snapshot, *, guild=None):
+    icons = guild_icons(guild)
+    crown = icon(icons, "ogrecrown")
     blocks = []
     for title, metric, unit in events.AWARDS:
+        heading = f"### {icon(icons, *WCL_ICONS[metric])}{title}"
         ranked = snapshot.ranking(metric)
         if not ranked:
-            blocks.append(f"**{title}** · No qualifying data")
+            blocks.append(f"{heading}\nNo qualifying data")
             continue
         name, value = ranked[0]
         ties = sum(n == value for _, n in ranked) - 1
@@ -395,8 +411,11 @@ def wcl_board(snapshot):
             detail = f"{value:.2f} {unit}"
         else:
             detail = f"{value:,} {unit}"
-        blocks.append(f"**{title}**\n{safe(name[:60])}{suffix} · {detail}")
+        blocks.append(f"{heading}\n{crown}**{safe(name[:60])}**{suffix} · {detail}")
+    if guild is not None and len("\n\n".join(blocks)) > 4096:
+        return wcl_board(snapshot)
     board = embed("Warcraft Logs · 2026", "\n\n".join(blocks))
+    board.set_thumbnail(url=IMAGE)
     board.set_footer(text="WCL · 2/2 · Public Hyped boss pulls · Immortal 10+ pulls · Overhealing 100+ heals · Mana sampled")
     return board
 
@@ -804,7 +823,7 @@ class Panel(discord.ui.View):
             if not private_channel(interaction):
                 return
             target = 1 if step > 0 else 0
-            board = wcl_board(snap) if target else guild_awards(snap, guild=interaction.guild)
+            board = wcl_board(snap, guild=interaction.guild) if target else guild_awards(snap, guild=interaction.guild)
             await interaction.edit_original_response(embed=board,
                 view=Panel(self.cog, page=target, count=2), allowed_mentions=MENTIONS)
             return

@@ -31,12 +31,12 @@ class EventTests(IsolatedAsyncioTestCase):
                    event(10000, "death", 20, 3)]:
             p.add(ev)
         rows = p.finish()
-        self.assertEqual(rows[1][e.FIRST], 1)
+        self.assertEqual(rows[1][e.COMEBACK], 1)
         self.assertEqual(rows[1][e.FLOOR], 7000)
         self.assertEqual(rows[2][e.FLOOR], 51000)
         self.assertEqual(rows[1][e.LAST], 1)
         self.assertEqual(rows[2][e.RES], 1)
-        self.assertEqual(rows[2][e.SAC], 0)
+        self.assertEqual(rows[2][e.COMEBACK], 0)
 
     def test_final_death_and_tied_wipe(self):
         for last in (5000, 6000):
@@ -62,7 +62,7 @@ class EventTests(IsolatedAsyncioTestCase):
             event(20000, "cast", 1, 1, sourceResources=mana)]:
             p.add(ev)
         rows = p.finish()
-        self.assertEqual(rows[2][e.SAC], 1)
+        self.assertEqual(rows[2]["deaths"], 1)
         for metric in (e.PYRO, e.INTERRUPT, e.DISPEL, e.PANIC, e.EDGE):
             self.assertEqual(rows[1][metric], 1, metric)
         self.assertEqual(rows[1][e.FRIENDLY], 20)
@@ -75,11 +75,12 @@ class EventTests(IsolatedAsyncioTestCase):
             p.add(event(i, "heal", 1, 2, amount=30, overheal=70))
         rows = e.totals({"A": [p.finish()[1]], "B": [Counter()] * 10, "C": [Counter(deaths=1)] * 10})
         self.assertEqual(rows["A"][e.OVER], 70)
+        self.assertEqual(rows["A"][e.HEAL], 30)
         self.assertNotIn(e.IMMORTAL, rows["A"])
         self.assertNotIn(e.OVER, rows["B"])
         snap = w.Snapshot(dict.fromkeys(rows, {}), 1, raid_rows=rows)
         self.assertEqual(snap.ranking(e.IMMORTAL)[0], ("B", 0))
-        self.assertIn("B · 0.00 deaths", v.wcl_board(snap).description)
+        self.assertIn("**B** · 0.00 deaths", v.wcl_board(snap).description)
 
     async def test_stream_boundaries_cache_and_reupload(self):
         e._CACHE.clear()
@@ -94,7 +95,7 @@ class EventTests(IsolatedAsyncioTestCase):
         await e.stream(a, a["fights"], query, False)
         self.assertEqual(query.await_count, 2)
         totals = r.summarize([a, a], ["Big Snore", "Fu Ming"])
-        self.assertEqual(totals["Big Snore"][e.FIRST], 1)
+        self.assertEqual(totals["Fu Ming"][e.FLOOR], 59.979)
         self.assertEqual(totals["Big Snore"][e.FLOOR], 59.99)
         with self.assertRaises(e.WCLReportError):
             await e.stream(a, a["fights"], AsyncMock(return_value=page([], 0)), True)
@@ -118,12 +119,13 @@ class EventTests(IsolatedAsyncioTestCase):
         async def history(**kwargs):
             for uid, bot, hook in [(1, False, None), (1, True, None), (3, False, None), (5, True, 8)]:
                 yield NS(is_system=lambda: False, created_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
-                         author=NS(id=uid, bot=bot, name="Fu Ming"), webhook_id=hook)
+                         author=NS(id=uid, bot=bot, display_name="Fu Ming"), webhook_id=hook)
         channel = NS(history=history, permissions_for=lambda _: NS(view_channel=True, read_message_history=True))
         with patch.object(chat, "mains", return_value={"1": "big-snore"}):
-            counts, status = await chat.count(NS(get_channel=lambda _: channel, me=True), ["Big Snore", "Fu Ming"])
-        self.assertEqual(counts, {"Big Snore": 1, "Fu Ming": 1})
-        self.assertIn("2 unattributed", status)
+            counts, leaders, status = await chat.count(NS(get_channel=lambda _: channel, me=True), ["Big Snore", "Fu Ming"])
+        self.assertEqual(counts, {"Big Snore": 1})
+        self.assertEqual(leaders, [("Fu Ming", 1), ("Fu Ming", 1)])
+        self.assertIn("2 Discord authors", status)
         self.assertEqual(v.chemical({"Flasks consumed [32]": 3, "Elixirs consumed [31]": 7}), 10)
         self.assertIsNone(v.chemical({"Flasks consumed [32]": 3}))
 
@@ -150,7 +152,7 @@ class EventTests(IsolatedAsyncioTestCase):
                 response.status = 200
                 response.json = AsyncMock(side_effect=[{"data": {"reportData": p}} for p in packets])
                 rows, status = await r.collect(["Big Snore", "Fu Ming"], client=client)
-            self.assertEqual(rows["Big Snore"][e.FIRST], 1)
+            self.assertEqual(rows["Big Snore"][e.FLOOR], 59.99)
             self.assertEqual(rows["Fu Ming"][e.INTERRUPT], 1)
             if failed:
                 self.assertNotIn(e.HIT, rows["Fu Ming"])
@@ -158,3 +160,28 @@ class EventTests(IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(rows["Fu Ming"][e.HIT], 3567)
                 self.assertIn("events checked", status)
+
+    async def test_unregistered_discord_authors_and_full_year_history(self):
+        leaders = [1360, 1004, 991, 610, 607]
+        rest, extra = divmod(15630 - sum(leaders), 189)
+        async def history(**kwargs):
+            for uid, total in enumerate(leaders + [rest + (i < extra) for i in range(189)]):
+                msg = NS(author=NS(id=uid, display_name=f"User {uid}", bot=False), webhook_id=None,
+                         created_at=datetime(2026, 12, 31, tzinfo=timezone.utc), is_system=lambda: False)
+                for _ in range(total):
+                    yield msg
+        channel = NS(history=history, permissions_for=lambda _: NS(view_channel=True, read_message_history=True))
+        with patch.object(chat, "mains", side_effect=OSError):
+            personal, podium, status = await chat.count(NS(get_channel=lambda _: channel, me=True), {})
+        self.assertFalse(personal)
+        self.assertEqual([n for _, n in podium[:5]], leaders)
+        self.assertIn("15,630 member messages from 194", status)
+        self.assertFalse(podium[5][0])
+        self.assertIn("1,360", v.guild_awards(w.Snapshot({}, 1, chat_leaders=podium)).description)
+
+    def test_largest_effective_heal_is_peak_not_sum(self):
+        p = e.Pull(fight(), {1, 2})
+        p.add(event(30, "heal", 1, 2, amount=900, overheal=4000))
+        p.add(event(40, "heal", 1, 2, amount=1200))
+        rows = e.totals({"A": [p.finish()[1], Counter({e.HEAL: 800})]})
+        self.assertEqual(rows["A"][e.HEAL], 1200)

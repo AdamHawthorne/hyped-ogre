@@ -101,11 +101,14 @@ class Snapshot:
     warning: str = ""
     members: dict = field(default_factory=dict)
     raid_rows: dict = field(default_factory=dict)
+    chat_leaders: list = field(default_factory=list)
 
     def records(self, name):
         return {**self.rows.get(name, {}), **self.raid_rows.get(name, {})}
 
     def ranking(self, metric):
+        if metric == wrapped_chat.CHAT and self.chat_leaders:
+            return self.chat_leaders
         return sorted(((name, row[metric]) for name, row in
                        ((name, self.records(name)) for name in self.rows)
                        if metric in row), key=lambda pair: (pair[1] if metric == v2.events.IMMORTAL else -pair[1], pair[0].casefold()))
@@ -306,11 +309,11 @@ class Wrapped(commands.Cog):
             await asyncio.to_thread(self.store.save, snapshot)
             # Collect raid participation only for the owner preview, never
             # change the cached Blizzard scan or the weekly snapshot baseline.
-            (raid_rows, raid_status), (messages, chat_status) = await asyncio.gather(
+            (raid_rows, raid_status), (messages, chat_leaders, chat_status) = await asyncio.gather(
                 wrapped_raids.collect(snapshot.rows), wrapped_chat.count(interaction.guild, snapshot.rows))
             for name, n in messages.items():
                 raid_rows.setdefault(name, {})[wrapped_chat.CHAT] = n
-            snapshot = replace(snapshot, raid_rows=raid_rows)
+            snapshot = replace(snapshot, raid_rows=raid_rows, chat_leaders=chat_leaders)
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             try:
@@ -322,7 +325,7 @@ class Wrapped(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none())
             try:
                 await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id,
-                                        snapshot.stamp, raid_rows=snapshot.raid_rows)
+                                        snapshot.stamp, raid_rows=snapshot.raid_rows, chat_leaders=chat_leaders)
             except (OSError, v2.sqlite3.Error):
                 await message.delete()
                 raise

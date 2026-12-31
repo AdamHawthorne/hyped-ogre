@@ -22,19 +22,20 @@ carefully: any member with access can see the awards and share their personal
 card there. This command creates one preview embed; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
 
-- Page one has The Warlord, Dungeon Master, The Ninja (Need rolls),
+- Page one has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
   Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
   Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
   Favourite, Gravity Tester and Healthstone Enthusiast. Up to three names per
   award share ranks on ties. Removed guild categories remain personal stats.
 - Next and Previous switch between guild and WCL in the same message. Both
   use the saved preview after restarts. Older previews keep legacy controls.
-- Keyboard Warrior counts 2026 UTC messages in #in-game-chat. Discord members
-  map to a unique registered main. Webhook names must match a roster character.
-  Unidentified accounts, shared bots and system messages are excluded. No
-  message bodies are inspected or saved. Incomplete history is discarded.
-  Only the owner sees matched and skipped totals. Count is channel activity,
-  not proof that messages were typed inside the game.
+- Keyboard Warrior ranks 2026 UTC #in-game-chat messages by Discord author ID,
+  including members without a registered character. Only member messages count.
+  Exclude bots, webhooks and system messages. This can differ from /channelstats,
+  which includes all available history and all authors. No message bodies or IDs
+  are saved. Keep five display names plus anonymous counts for ties and ranks.
+  Registered mains optionally receive a personal count. An unavailable roster
+  database does not block the podium. Incomplete history is discarded.
 - My Wrapped lists only the requesting member's registered characters with
   reported stats. It highlights every curated first-place record with its
   own humorous line, plus other standout rankings up to six total if space
@@ -150,16 +151,16 @@ Raid Veteran and Auction House MVP are retired. Potion Master remains.
 ### Warcraft Logs page
 
 Use Public Hyped 2026 boss pulls, including wipes. Page two lists the leader
-and tied count for each award. The two event scans run in sequence with at
+and tied count for each award with the guild thumbnail and available guild emojis. The two event scans run in sequence with at
 most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
 Retain completed groups when a later group fails. Show no qualifying data
 instead of guessing from an incomplete event group.
 
-- First Blood counts first deaths, sharing simultaneous firsts. Floor Inspector
+- The Comeback Kid counts resurrections received from other players. Floor Inspector
   adds time to recorded resurrection or pull end. Last Man Standing counts the
   sole survivor or uniquely last to die on a wipe. The Immortal minimises deaths
-  per 100 pulls over at least ten attempts, including zero deaths. The Sacrifice
-  counts deaths on kills.
+  per 100 pulls over at least ten attempts, including zero deaths. Miracle Worker
+  ranks each player’s largest single effective heal on a raid player, excluding overheal.
 - The Pyromaniac counts tracked explosive casts, Unpaid Intern interrupts,
   Clean Freak dispels and The Ambulance resurrections of other players.
 - Friendly Fire sums damage to other players. Overcompensating uses the biggest
