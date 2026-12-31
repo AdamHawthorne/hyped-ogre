@@ -87,6 +87,10 @@ def parse_counters(payload, member, *, discover=False):
             if key and (type(value) is int or (discover and not known and
                     type(value) is float and math.isfinite(value))) and value >= 0:
                 result[key] = value
+    if discover:
+        food = [key for key in result if v2.base_metric(key) == "food eaten"]
+        if len(food) == 1:
+            result["Food eaten"] = result.pop(food[0])
     if discover and (combined := v2.chemical(result)) is not None:
         result[v2.CHEMICAL] = combined
     if discover and (bosses := v2.dungeon_counts(result)):

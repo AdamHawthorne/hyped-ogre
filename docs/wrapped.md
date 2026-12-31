@@ -32,7 +32,7 @@ The original /wrapped command only replies to its caller.
 - Page two has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
   Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
   Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
-  Favourite, Gravity Tester and Healthstone Enthusiast. Up to three names per
+  Favourite, Gravity Tester and Bottomless Pit (food eaten). Up to three names per
   award share ranks on ties. Removed guild categories remain personal stats.
 - Next and Previous switch between guild and WCL in the same message. Both
   use the saved preview after restarts. Older previews keep legacy controls.
@@ -175,8 +175,8 @@ instead of guessing from an incomplete event group.
 - The Pyromaniac counts tracked explosive casts, Unpaid Intern interrupts,
   Clean Freak dispels and The Ambulance resurrections of other players.
 - The Punching Bag ranks the largest single hit received from an enemy. Overcompensating uses the biggest
-  single hit on a hostile target. Thoughts and Prayers uses overhealing divided
-  by effective plus overhealing across at least 100 player-target heal events.
+  single hit on a hostile target. Life Support totals effective healing to other
+  raiders across boss pulls, excluding self-heals, pets and overhealing.
 - Panic Button requires a healthstone cast with positive HP below 20 percent
   at cast or within the preceding second. Living on the Edge counts deathless
   pulls with a positive HP reading below 5 percent. Mana Bankruptcy sums only

@@ -7,10 +7,10 @@ import time
 from .combat_consumes import EXPLOSIVES
 from ..raids.logs import WCLReportError
 
-COMEBACK, FLOOR, LAST, IMMORTAL, TAKEN, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, OVER, EDGE, HEAL, MANA = (
+COMEBACK, FLOOR, LAST, IMMORTAL, TAKEN, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, SUPPORT, EDGE, HEAL, MANA = (
     "Resurrections received", "Seconds dead", "Last standing on wipes", "Deaths per 100 pulls",
     "Largest enemy hit taken", "Explosives used", "Interrupts", "Dispels", "Resurrections",
-    "Low HP healthstones", "Largest hit", "Overhealing %", "Sub-5% HP survivals",
+    "Low HP healthstones", "Largest hit", "Effective healing to other raiders", "Sub-5% HP survivals",
     "Largest effective heal", "Seconds below 5% mana",
 )
 AWARDS = (
@@ -19,7 +19,7 @@ AWARDS = (
     ("The Punching Bag", TAKEN, "damage in one enemy hit"), ("The Pyromaniac", PYRO, "explosives"),
     ("Unpaid Intern", INTERRUPT, "interrupts"), ("Clean Freak", DISPEL, "dispels"),
     ("The Ambulance", RES, "resurrections"), ("Panic Button", PANIC, "stones below 20% HP"),
-    ("Overcompensating", HIT, "damage in one hit"), ("Thoughts and Prayers", OVER, "% overhealing"),
+    ("Overcompensating", HIT, "damage in one hit"), ("Life Support", SUPPORT, "healing to other raiders"),
     ("Living on the Edge", EDGE, "pulls survived below 5% HP"),
     ("Miracle Worker", HEAL, "effective healing in one hit"), ("Mana Bankruptcy", MANA, "below 5% mana"),
 )
@@ -106,11 +106,10 @@ class Pull:
                 row[PYRO] += 1
             if kind == "damage" and number(amount) and dst not in rows and e.get("targetIsFriendly") is False:
                 row[HIT] = max(row[HIT], amount)
-            if kind == "heal" and number(amount) and dst in rows and number(e.get("overheal", 0)):
-                row["heals"] += 1
+            if kind == "heal" and number(amount) and dst in rows:
                 row[HEAL] = max(row[HEAL], amount)
-                row["effective"] += amount
-                row["waste"] += e.get("overheal", 0)
+                if src != dst:
+                    row[SUPPORT] += amount
         self.resources(src, e.get("sourceResources"), t)
         self.resources(dst, e.get("targetResources"), t)
         actor = {1: src, 2: dst}.get(e.get("resourceActor"))
@@ -186,8 +185,5 @@ def totals(samples):
                 score[metric] = round(score[metric] / 1000, 3)
         if len(attempts) >= 10:
             score[IMMORTAL] = round(100 * counts["deaths"] / len(attempts), 6)
-        raw = counts["effective"] + counts["waste"]
-        if counts["heals"] >= 100 and raw:
-            score[OVER] = round(100 * counts["waste"] / raw, 6)
         result[name] = score
     return result

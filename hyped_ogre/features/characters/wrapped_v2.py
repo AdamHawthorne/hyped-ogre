@@ -84,7 +84,7 @@ FUNNY = (
     ("Professional Camper", "Times camped", "times camped"),
     ("Home Sweet Home", "Number of times hearthed", "hearths used"),
     ("Playing with Fire", "Deaths from fire and lava", "fire/lava deaths"),
-    ("Healthstone Enthusiast", "Healthstones used", "healthstones used"),
+    ("Bottomless Pit", "Food eaten", "food items eaten"),
 )
 AWARDS = POSITIVE + FUNNY
 
@@ -203,6 +203,7 @@ AWARD_ICONS = {
     "Summons accepted": ("summon", "Warlock"),
     "Times camped": ("check", "campfire", "camp"),
     "Deaths from fire and lava": ("flame", "fire", "lava"),
+    "Food eaten": ("food", "cooking", "fish"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
 
@@ -241,7 +242,7 @@ WINNER_LINES = {
     "Summons accepted": "Ogre says legs are optional when warlock online.",
     "Times camped": "Ogre impressed. You even grind logging out.",
     "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
-    "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
+    "Food eaten": "Ogre left you a seat at the feast. You ate that too.",
 }
 
 
@@ -373,7 +374,7 @@ def award_line(snapshot, award, icons, *, places=3):
 GUILD_METRICS = (
     "Total Honorable Kills", DUNGEON_KILLS, "Quests abandoned", CHEMICAL,
     CHAT, "Times camped", raids.SWEEPS, "Fish caught", "Duels won",
-    "Total deaths", "Deaths from falling", "Healthstones used",
+    "Total deaths", "Deaths from falling", "Food eaten",
 )
 
 
@@ -383,7 +384,7 @@ WCL_ICONS = {
     events.TAKEN: ("Tank", "pepebadman"), events.PYRO: ("flame", "Goblin"),
     events.INTERRUPT: ("Rogue", "Melee"), events.DISPEL: ("Priest", "Shaman"),
     events.RES: ("Druid", "rebirth"), events.PANIC: ("healthstone", "Warlock"),
-    events.HIT: ("swords", "Warrior"), events.OVER: ("Priest", "Paladin"),
+    events.HIT: ("swords", "Warrior"), events.SUPPORT: ("Priest", "Paladin"),
     events.EDGE: ("pepeMeltdown", "Booba"), events.HEAL: ("Shaman", "Priest"),
     events.MANA: ("Mage", "drink"),
 }
@@ -393,8 +394,6 @@ def wcl_reading(metric, value, unit):
     if metric in (events.FLOOR, events.MANA):
         minutes, seconds = divmod(round(value), 60)
         return f"{minutes}m {seconds:02d}s {unit}"
-    if metric == events.OVER:
-        return f"{value:.2f}% overhealing"
     if metric == events.IMMORTAL:
         return f"{value:.2f} {unit}"
     return f"{value:,} {unit}"

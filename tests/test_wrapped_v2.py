@@ -42,6 +42,22 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             {"New stat [99]": 2.5, "New stat [100]": 0, "Total kills": 12})
         self.assertEqual(w.parse_counters(payload, {"id": 42}), {"Total kills": 12})
 
+    def test_food_award_uses_discovered_counter_and_keeps_healthstone_stat(self):
+        payload = {"statistics": [{"name": "Food eaten", "id": 55, "quantity": 278.0},
+                                  {"name": "Healthstones used", "quantity": 72}]}
+        row = w.parse_counters(payload, {}, discover=True)
+        snap = w.Snapshot({"Big Snore": row}, 1)
+        board = v.guild_awards(snap)
+        self.assertIn("Bottomless Pit", board.description)
+        self.assertIn("278** food items eaten", board.description)
+        self.assertNotIn("Healthstone Enthusiast", board.description)
+        self.assertIn("Bottomless Pit", v.personal(snap, "Big Snore").description)
+        self.assertEqual(row["Healthstones used"], 72)
+        self.assertEqual(len(v.GUILD_METRICS), 12)
+        self.assertEqual(len(v.events.AWARDS), 15)
+        payload["statistics"].append({"name": "Food eaten", "id": 56, "quantity": 100})
+        self.assertNotIn("Food eaten", w.parse_counters(payload, {}, discover=True))
+
     def test_awards_and_personal(self):
         e = v.awards_pages(self.snapshot)[0]
         self.assertEqual(e.thumbnail.url, v.IMAGE)
