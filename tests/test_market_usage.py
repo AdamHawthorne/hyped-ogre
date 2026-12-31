@@ -150,8 +150,12 @@ class RaidWeights(unittest.IsolatedAsyncioTestCase):
         title, body = market.raid_brief(
             self.db, NOW, {"engineering": "<:engineering:123>"}
         )
-        self.assertIn("1 recent raid log", title)
-        self.assertIn("<:engineering:123> [Dense Dynamite]", body)
+        self.assertEqual(title, "## Raid consumes")
+        self.assertTrue(
+            body.startswith("**<:engineering:123> Engineering**\n• [Dense Dynamite]")
+        )
+        self.assertNotIn("**Alchemy", body)
+        self.assertNotIn("**Misc", body)
         self.assertIn("1 listed · 10 used", body)
         self.assertNotIn("Protection", body)
         cog = object.__new__(market.Market)

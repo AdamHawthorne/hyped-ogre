@@ -1395,25 +1395,47 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
                     "insert into names values(?,?,?)",
                     (i, "Long auction item name " * 2, now),
                 )
-        payload = market.raid_brief(
-            self.path, now, {"moveto": "<:MoveTo:456>", "telescope": "<:telescope:123>"}
-        )
+        icons = {
+            "alchemy": "<:alchemy:111>",
+            "engineering": "<:engineering:222>",
+            "ogrecoin": "<:ogrecoin:333>",
+        }
+        payload = market.raid_brief(self.path, now, icons)
         header, body = payload
-        self.assertTrue(header.startswith("## Raid consumes\n"))
+        self.assertEqual(header, "## Raid consumes")
         self.assertLessEqual(len((header + body).encode("utf-16-le")) // 2, 3900)
-        self.assertNotIn("###", body)
-        self.assertNotIn("Protection Potion", body)
-        self.assertNotIn("Enchant materials", body)
-        self.assertNotIn("Watchlist", body)
-        self.assertIn("<:telescope:123> Recent price checks", body)
-        self.assertIn("Long auction", body)
+        for word in (
+            "raid log",
+            "Price each",
+            "3h change",
+            "Stock at that price",
+            "December raid sample",
+            "Protection Potion",
+            "Enchant materials",
+            "Watchlist",
+        ):
+            self.assertNotIn(word, header + body)
+        for emoji in icons.values():
+            self.assertEqual(body.count(emoji), 1)
+        alchemy, engineering, misc, footer = body.split("\n\n")
+        self.assertTrue(alchemy.startswith("**<:alchemy:111> Alchemy**\n"))
+        self.assertTrue(engineering.startswith("**<:engineering:222> Engineering**\n"))
+        self.assertTrue(misc.startswith("**<:ogrecoin:333> Misc**\n"))
+        self.assertIn("Long auction", misc)
+        self.assertEqual(misc.count(" · price check"), 3)
         self.assertGreaterEqual(body.count("forever/item="), 12)
-        for item in ("Mongoose", "Demon Slaying", "Goblin Sapper Charge", "Flask of"):
-            self.assertIn(item, "\n".join(body.splitlines()[:4]))
-        for line in body.splitlines():
-            if "forever/item=" in line:
-                self.assertIn("↗ 23.5%", line)
-                self.assertIn("10 listed", line)
+        for item in ("Mongoose", "Demon Slaying", "Flask of"):
+            self.assertIn(item, "\n".join(alchemy.splitlines()[1:4]))
+        self.assertIn("Goblin Sapper Charge", engineering.splitlines()[1])
+        self.assertIn("Elemental Sharpening Stone", misc)
+        for section in (alchemy, engineering, misc):
+            for line in section.splitlines()[1:]:
+                self.assertRegex(
+                    line, r"^• \[.+?\]\(https://www\.wowhead\.com/forever/item=\d+\) · "
+                )
+                if not line.endswith(" · price check"):
+                    self.assertIn("↗ 23.5%", line)
+                    self.assertIn("10 listed", line)
         self.assertTrue(body.endswith(f"Last updated: <t:{now}:R>"))
         view = market.raid_view(payload)
         self.assertEqual(len(view.to_components()), 1)
@@ -1482,6 +1504,9 @@ class MarketTest(unittest.IsolatedAsyncioTestCase):
         self.add([listing(i, p=45) | {"item": {"id": i}} for i in ids], 7200)
         self.add([], 7200, "commodities")
         _, body = market.raid_brief(self.path, self.t + 7200)
+        self.assertIn("**Alchemy**\n• [", body)
+        self.assertIn("**Engineering**\n• [", body)
+        self.assertIn("**Misc**\n• [Dense Sharpening Stone]", body)
         for i in (250338, 12404, 250955, 18641):
             self.assertIn(f"item={i}) · **45c**", body)
         self.assertNotIn("item=250954)", body)

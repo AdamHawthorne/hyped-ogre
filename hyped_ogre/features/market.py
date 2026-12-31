@@ -994,8 +994,8 @@ def brief(path, now, icons=None) -> discord.Embed | None:
 
 
 def raid_brief(path, now, icons=None):
-    """One consumables list, followed by compact user-requested quotes."""
-    icon, label = market_open.guild_labels(icons, BASKET_NAMES, ESSENTIALS)
+    """Rank by raid use first, then group the selected quotes for the 21:00 board."""
+    icon, _ = market_open.guild_labels(icons, BASKET_NAMES, ESSENTIALS)
     with store.db(path) as c:
         c.execute("begin")
         stamps = dict(c.execute("select f,stamp from feed"))
@@ -1005,7 +1005,7 @@ def raid_brief(path, now, icons=None):
         ):
             return None
         end = min(stamps[f] for f in FEEDS)
-        usage, reports = market_usage.weights(c, now, market_open.USAGE)
+        usage, _ = market_usage.weights(c, now, market_open.USAGE)
         # Keep the four priority groups even on nights with a different boss mix.
         candidates = set(usage) | market_open.FOCUS.keys()
         prices, lines = {}, {}
@@ -1022,7 +1022,7 @@ def raid_brief(path, now, icons=None):
             prices[item] = price
             uses = f" · {usage[item]:,} used" if usage.get(item) else ""
             lines[item] = (
-                f"{label(item, 1, linked=True)} · **{compact(price)}**"
+                f"• {link(item)} · **{compact(price)}**"
                 f"{raid_trend(c, item, price)} · {stock:,} listed{uses}"
             )
         requests = store.most_requested(c, now)
@@ -1038,43 +1038,66 @@ def raid_brief(path, now, icons=None):
     first = {next((i for i in ranked if i in group), None) for group in groups}
     ranked = [i for i in ranked if usage.get(i) or i in first]
     ranked.sort(key=lambda i: i not in first)
-    checks = []
+    heading = "## Raid consumes"
+    footer = f"-# Last updated: <t:{end}:R>"
+    alchemy = (
+        CLASS_OPTIONS["Flasks"]
+        + CLASS_OPTIONS["Elixirs"]
+        + CLASS_OPTIONS["Combat potions"]
+        + (13443,)  # Superior Mana Potion
+    )
+    headers = {
+        "Alchemy": icon("alchemy"),
+        "Engineering": icon("engineering"),
+        "Misc": icon("misc", "ogrecoin", "ogrecrown"),
+    }
+    sections = {name: [] for name in headers}
+
+    def render():
+        blocks = [
+            "\n".join([f"**{headers[name]}{name}**", *rows])
+            for name, rows in sections.items()
+            if rows
+        ]
+        return "\n\n".join([*blocks, footer])
+
+    def add(group, line):
+        # Include every header and line break in Discord's shared text limit.
+        sections[group].append(line)
+        if len((heading + render()).encode("utf-16-le")) > 3900 * 2:
+            sections[group].pop()
+            return False
+        return True
+
+    shown = set()
+    for item in ranked[:18]:
+        if item in market_open.EXPLOSIVES:
+            group = "Engineering"
+        elif item in alchemy:
+            group = "Alchemy"
+        else:
+            group = "Misc"
+        if add(group, lines[item]):
+            shown.add(item)
+
+    checks = 0
     for item, _, name, price in requests:
-        if item in ranked[:18]:
+        if item in shown:
             continue
         title = discord.utils.escape_markdown(
             (name or BASKET_NAMES.get(item) or f"Item {item}")[:36]
         )
         cost = compact(price) if price else "no buyout"
-        checks.append(f"-# {title} · {cost}")
-        if len(checks) == 3:
+        if add(
+            "Misc",
+            f"• [{title}](https://www.wowhead.com/forever/item={item}) · {cost} · price check",
+        ):
+            checks += 1
+        if checks == 3:
             break
-    if not prices and not checks:
+    if not shown and not checks:
         return None
-
-    source = (
-        f"{reports} recent raid log{'s' if reports != 1 else ''}"
-        if reports
-        else "December raid sample"
-    )
-    heading = (
-        f"## Raid consumes\n-# {source} · Price each · 3h change · Stock at that price"
-    )
-    tail = []
-    if checks:
-        tail = [f"-# {icon('telescope')}Recent price checks", *checks]
-    tail.append(f"-# Last updated: <t:{end}:R>")
-    budget = 3900 - len((heading + "\n".join(tail)).encode("utf-16-le")) // 2
-    body = []
-    for i in ranked[:18]:
-        line = lines[i]
-        size = len(line.encode("utf-16-le")) // 2 + 1
-        if size <= budget:
-            body.append(line)
-            budget -= size
-    if not body:
-        body.append("No raid consumables listed.")
-    return heading, "\n".join(body + tail)
+    return heading, render()
 
 
 def raid_view(payload):
