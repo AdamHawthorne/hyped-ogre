@@ -355,6 +355,34 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             await panel.next.callback(it)
             it.edit_original_response.assert_not_called()
 
+    def test_assigned_log_award_reactions_with_and_without_other_pepes(self):
+        def emoji(name, ident, usable=True):
+            obj = MagicMock()
+            obj.name, obj.available = name, True
+            obj.is_usable.return_value = usable
+            obj.__str__.return_value = f"<:{name}:{ident}>"
+            return obj
+
+        guild = SimpleNamespace(emojis=[
+            emoji("sumSmash", 101), emoji("LetsFuckingSco", 102), emoji("Mhm", 103),
+        ])
+        for with_pepes in (False, True):
+            if with_pepes:
+                guild.emojis.extend([emoji("pepelaughL", 104), emoji("pepeSad", 105),
+                                     emoji("pepebadman", 106), emoji("pepeFire", 107),
+                                     emoji("pepeClean", 108)])
+            page = v.wcl_board(self.snapshot, guild=guild)
+            self.assertEqual(page.title, "Hyped Log Awards")
+            self.assertIn("### <:sumSmash:101> The Punching Bag", page.description)
+            self.assertIn("### <:LetsFuckingSco:102> The Pyromaniac", page.description)
+            self.assertIn("### <:Mhm:103> Clean Freak", page.description)
+            if with_pepes:
+                self.assertIn("### <:pepelaughL:104> Floor Inspector", page.description)
+        guild.emojis = [emoji("Mhm", 103, usable=False), emoji("pepeClean", 108)]
+        fallback = v.wcl_board(self.snapshot, guild=guild)
+        self.assertIn("### <:pepeClean:108> Clean Freak", fallback.description)
+        self.assertNotIn("Mhm", fallback.description)
+
     def test_new_award_icons(self):
         icons = {"flame": "<:flame:10>", "check": "<:check:11>",
                  "pepemeltdown": "<:pepeMeltdown:12>"}
@@ -431,7 +459,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("embeds", it.channel.send.await_args.kwargs)
                 self.assertIn("No qualifying gold", it.edit_original_response.await_args.kwargs["content"])
                 sent = it.channel.send.await_args.kwargs
-                self.assertEqual(sent["embed"].title, "Warcraft Logs · 2026")
+                self.assertEqual(sent["embed"].title, "Hyped Log Awards")
                 self.assertTrue(sent["view"].previous.disabled)
                 self.assertFalse(sent["view"].next.disabled)
                 self.assertEqual([b.label for b in sent["view"].children], ["My Wrapped", "Previous", "Next"])

@@ -28,7 +28,7 @@ intended guild roles. Leave @everyone denied so the buttons continue working.
 Use the same post. Running the command again creates another message.
 The original /wrapped command only replies to its caller.
 
-- New boards open on Warcraft Logs. Next shows the guild awards and Previous returns to Warcraft Logs.
+- New boards open on Hyped Log Awards. Next shows the guild awards and Previous returns to Hyped Log Awards.
 - Page two has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
   Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
   Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
@@ -157,12 +157,14 @@ These are endgame dungeons, regardless of the character's level on the kill.
 Raid Veteran and Auction House MVP are retired. Potion Master remains.
 
 
-### Warcraft Logs page
+### Hyped Log Awards
 
 Use public Hyped 2026 boss pulls, including wipes. Page one shows up to three
 characters per award, shared ranks and a count of further ties at the cutoff.
-Both boards use the guild thumbnail. WCL headings use available guild Pepe
-emojis only. Winners keep their crowns.
+Both boards use the guild thumbnail. Floor Inspector uses `pepelaughL`, The
+Punching Bag uses `sumSmash`, The Pyromaniac uses `LetsFuckingSco` and Clean
+Freak uses `Mhm`. Other headings and missing reactions use available guild
+Pepe emojis. Winners keep their crowns.
 The two event scans run in sequence with at
 most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
 Retain completed groups when a later group fails. Show no qualifying data
