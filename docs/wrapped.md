@@ -21,8 +21,15 @@ where the default @everyone role cannot view the channel. Choose the channel
 carefully: any member with access can see the awards and share their personal
 card there. This command creates one preview embed; it does not alter other
 messages or publish weekly boards. Delete obsolete preview posts manually.
+To check the post before making it visible, allow only the owner and Ogre
+initially. Give Ogre View Channel, Send Messages, Embed Links and Read Message
+History. After review, grant View Channel and Read Message History to the
+intended guild roles. Leave @everyone denied so the buttons continue working.
+Use the same post. Running the command again creates another message.
+The original /wrapped command only replies to its caller.
 
-- Page one has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
+- New boards open on Warcraft Logs. Next shows the guild awards and Previous returns to Warcraft Logs.
+- Page two has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
   Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
   Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
   Favourite, Gravity Tester and Healthstone Enthusiast. Up to three names per
@@ -152,7 +159,7 @@ Raid Veteran and Auction House MVP are retired. Potion Master remains.
 
 ### Warcraft Logs page
 
-Use public Hyped 2026 boss pulls, including wipes. Page two shows up to three
+Use public Hyped 2026 boss pulls, including wipes. Page one shows up to three
 characters per award, shared ranks and a count of further ties at the cutoff.
 Both boards use the guild thumbnail and available guild emojis.
 The two event scans run in sequence with at

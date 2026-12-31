@@ -400,11 +400,14 @@ def wcl_reading(metric, value, unit):
     return f"{value:,} {unit}"
 
 
+WCL_TITLE = "Warcraft Logs · 2026"
+
+
 def wcl_board(snapshot, *, guild=None):
     icons = guild_icons(guild)
     # Keep the podium intact even when long names and custom emoji fill the description.
     for style, width in ((icons, 60), ({}, 60), ({}, 26)):
-        board = discord.Embed(title="Warcraft Logs · 2026", colour=GOLD)
+        board = discord.Embed(title=WCL_TITLE, colour=GOLD)
         board.set_thumbnail(url=IMAGE)
         for title, metric, unit in events.AWARDS:
             heading = icon(style, *WCL_ICONS[metric]) + title
@@ -843,7 +846,10 @@ class Panel(discord.ui.View):
             if not private_channel(interaction):
                 return
             target = 1 if step > 0 else 0
-            board = wcl_board(snap, guild=interaction.guild) if target else guild_awards(snap, guild=interaction.guild)
+            # Old posts started on Hyped Awards. Render the opposite board
+            # from the message so both orders work after a restart.
+            render = guild_awards if shown[0].title == WCL_TITLE else wcl_board
+            board = render(snap, guild=interaction.guild)
             await interaction.edit_original_response(embed=board,
                 view=Panel(self.cog, page=target, count=2), allowed_mentions=MENTIONS)
             return

@@ -317,7 +317,7 @@ class Wrapped(commands.Cog):
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             try:
-                board = v2.guild_awards(snapshot, guild=interaction.guild)
+                board = v2.wcl_board(snapshot, guild=interaction.guild)
             except ValueError as exc:
                 raise Unavailable(str(exc)) from exc
             message = await interaction.channel.send(

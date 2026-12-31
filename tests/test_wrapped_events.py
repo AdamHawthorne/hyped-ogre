@@ -105,7 +105,27 @@ class EventTests(IsolatedAsyncioTestCase):
         with self.assertRaises(e.WCLReportError):
             await e.stream(a, a["fights"], AsyncMock(return_value=page([], 0)), True)
 
-    async def test_next_and_back_restore_one_embed(self):
+    async def test_new_wcl_first_then_guild_and_back_after_restart(self):
+        snap = w.Snapshot({"Big Snore": {"Fish caught": 12}}, 1, raid_rows={"Big Snore": {e.HIT: 9851}})
+        cog = NS(store=NS(preview=lambda *_: snap))
+        it = NS(message=NS(id=1, embeds=[v.wcl_board(snap)]), guild=None,
+                response=AsyncMock(), channel_id=1, edit_original_response=AsyncMock())
+        with patch.object(v, "private_channel", return_value=True):
+            await v.Panel(cog).next.callback(it)
+            edited = it.edit_original_response.await_args.kwargs
+            self.assertEqual(edited["embed"].title, "Hyped Awards")
+            self.assertIn("12** fish caught", edited["embed"].description)
+            self.assertFalse(edited["view"].previous.disabled)
+            self.assertTrue(edited["view"].next.disabled)
+            it.message.embeds = [edited["embed"]]
+            await v.Panel(cog).previous.callback(it)
+            restored = it.edit_original_response.await_args.kwargs
+            self.assertEqual(restored["embed"].title, "Warcraft Logs · 2026")
+            self.assertIn("9,851", restored["embed"].description)
+            self.assertTrue(restored["view"].previous.disabled)
+            self.assertFalse(restored["view"].next.disabled)
+
+    async def test_legacy_guild_first_next_and_back_restore_one_embed(self):
         snap = w.Snapshot({"Big Snore": {}}, 1, raid_rows={"Big Snore": {m: 1 for _, m, _ in e.AWARDS}})
         panel = v.Panel(NS(store=NS(preview=lambda *_: snap)))
         it = NS(message=NS(id=1, embeds=[v.guild_awards(snap)]), guild=None,
