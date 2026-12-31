@@ -42,6 +42,22 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             {"New stat [99]": 2.5, "New stat [100]": 0, "Total kills": 12})
         self.assertEqual(w.parse_counters(payload, {"id": 42}), {"Total kills": 12})
 
+    def test_food_award_uses_discovered_counter_and_keeps_healthstone_stat(self):
+        payload = {"statistics": [{"name": "Food eaten", "id": 55, "quantity": 278.0},
+                                  {"name": "Healthstones used", "quantity": 72}]}
+        row = w.parse_counters(payload, {}, discover=True)
+        snap = w.Snapshot({"Big Snore": row}, 1)
+        board = v.guild_awards(snap)
+        self.assertIn("Bottomless Pit", board.description)
+        self.assertIn("278** food items eaten", board.description)
+        self.assertNotIn("Healthstone Enthusiast", board.description)
+        self.assertIn("Bottomless Pit", v.personal(snap, "Big Snore").description)
+        self.assertEqual(row["Healthstones used"], 72)
+        self.assertEqual(len(v.GUILD_METRICS), 12)
+        self.assertEqual(len(v.events.AWARDS), 15)
+        payload["statistics"].append({"name": "Food eaten", "id": 56, "quantity": 100})
+        self.assertNotIn("Food eaten", w.parse_counters(payload, {}, discover=True))
+
     def test_awards_and_personal(self):
         e = v.awards_pages(self.snapshot)[0]
         self.assertEqual(e.thumbnail.url, v.IMAGE)
@@ -231,7 +247,16 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         page = v.wcl_board(self.snapshot, guild=guild)
         self.assertEqual(page.thumbnail.url, v.IMAGE)
         self.assertIn("<:ogrecrown:100> **Big Snore**", page.description)
-        self.assertIn("<:Warrior:101> Overcompensating", page.description)
+        self.assertNotIn("<:Warrior:101>", page.description)
+        guild.emojis.extend([emoji("PepeMeltdown", 105), emoji("pepePinch", 106),
+                             emoji("pepeHappy", 107, usable=False)])
+        themed = v.wcl_board(self.snapshot, guild=guild)
+        self.assertEqual(themed.description.lower().count("### <:pepe"), 15)
+        self.assertIn("<:PepeMeltdown:105> Panic Button", themed.description)
+        self.assertIn("<:pepePinch:106> Unpaid Intern", themed.description)
+        self.assertNotIn("pepeHappy", themed.description)
+        self.assertNotIn("<:Warrior:101>", themed.description)
+        self.assertIn("<:ogrecrown:100>", themed.description)
         self.assertNotIn("First Blood", page.description)
         self.assertNotIn("The Sacrifice", page.description)
         self.assertEqual(page.description.count("### "), 15)

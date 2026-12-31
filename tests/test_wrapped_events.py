@@ -38,6 +38,17 @@ class EventTests(IsolatedAsyncioTestCase):
         self.assertEqual(rows[2][e.RES], 1)
         self.assertEqual(rows[2][e.COMEBACK], 0)
 
+    def test_combat_resurrection_counts_one_recipient_inside_pull(self):
+        p = e.Pull(fight(), {1, 2, 3})
+        for t, src, dst in [(20, 1, 2), (20, 1, 2), (30, 2, 2), (40, 99, 2),
+                            (50, 1, 99), (60000, 1, 2)]:
+            p.add(event(t, "resurrect", src, dst))
+        rows = p.finish()
+        self.assertEqual(rows[2][e.COMEBACK], 1)
+        self.assertEqual(rows[1][e.COMEBACK], 0)
+        snap = w.Snapshot({"A": {}}, 1, raid_rows={"A": rows[2]})
+        self.assertIn("combat resurrections received", v.wcl_board(snap).description)
+
     def test_final_death_and_tied_wipe(self):
         for last in (5000, 6000):
             p = e.Pull(fight(), {1, 2, 3})
@@ -79,10 +90,10 @@ class EventTests(IsolatedAsyncioTestCase):
         for i in range(100):
             p.add(event(i, "heal", 1, 2, amount=30, overheal=70))
         rows = e.totals({"A": [p.finish()[1]], "B": [Counter()] * 10, "C": [Counter(deaths=1)] * 10})
-        self.assertEqual(rows["A"][e.OVER], 70)
+        self.assertEqual(rows["A"][e.SUPPORT], 3000)
         self.assertEqual(rows["A"][e.HEAL], 30)
         self.assertNotIn(e.IMMORTAL, rows["A"])
-        self.assertNotIn(e.OVER, rows["B"])
+        self.assertNotIn(e.SUPPORT, rows["B"])
         snap = w.Snapshot(dict.fromkeys(rows, {}), 1, raid_rows=rows)
         self.assertEqual(snap.ranking(e.IMMORTAL)[0], ("B", 0))
         self.assertIn("**B** · 0.00 deaths", v.wcl_board(snap).description)
@@ -205,6 +216,21 @@ class EventTests(IsolatedAsyncioTestCase):
         self.assertIn("15,630 member messages from 194", status)
         self.assertFalse(podium[5][0])
         self.assertIn("1,360", v.guild_awards(w.Snapshot({}, 1, chat_leaders=podium)).description)
+
+    def test_life_support_only_counts_effective_healing_to_other_raiders(self):
+        p = e.Pull(fight(), {1, 2})
+        p.add(event(10, "heal", 1, 1, amount=7900))
+        p.add(event(20, "heal", 1, 50, amount=8800))
+        p.add(event(30, "heal", 1, 2, amount=900, overheal=4000))
+        p.add(event(40, "heal", 1, 2, amount=0, overheal=600))
+        p.add(event(50, "heal", 1, 2, amount=1200))
+        rows = e.totals({"A": [p.finish()[1], Counter({e.SUPPORT: 800})]})
+        self.assertEqual(rows["A"][e.SUPPORT], 2900)
+        self.assertEqual(rows["A"][e.HEAL], 7900)
+        board = v.wcl_board(w.Snapshot({"A": {}}, 1, raid_rows=rows))
+        self.assertIn("Life Support", board.description)
+        self.assertIn("2,900 healing to other raiders", board.description)
+        self.assertNotIn("Thoughts and Prayers", board.description)
 
     def test_largest_effective_heal_is_peak_not_sum(self):
         p = e.Pull(fight(), {1, 2})

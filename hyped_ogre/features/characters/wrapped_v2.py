@@ -84,7 +84,7 @@ FUNNY = (
     ("Professional Camper", "Times camped", "times camped"),
     ("Home Sweet Home", "Number of times hearthed", "hearths used"),
     ("Playing with Fire", "Deaths from fire and lava", "fire/lava deaths"),
-    ("Healthstone Enthusiast", "Healthstones used", "healthstones used"),
+    ("Bottomless Pit", "Food eaten", "food items eaten"),
 )
 AWARDS = POSITIVE + FUNNY
 
@@ -203,6 +203,7 @@ AWARD_ICONS = {
     "Summons accepted": ("summon", "Warlock"),
     "Times camped": ("check", "campfire", "camp"),
     "Deaths from fire and lava": ("flame", "fire", "lava"),
+    "Food eaten": ("food", "cooking", "fish"),
     "Healthstones used": ("healthstone", "Warlock"),
 }
 
@@ -241,7 +242,7 @@ WINNER_LINES = {
     "Summons accepted": "Ogre says legs are optional when warlock online.",
     "Times camped": "Ogre impressed. You even grind logging out.",
     "Deaths from fire and lava": "Ogre says FIRE BAD. Apparently needs another demonstration.",
-    "Healthstones used": "Ogre salutes warlocks. They have been feeding you rocks.",
+    "Food eaten": "Ogre left you a seat at the feast. You ate that too.",
 }
 
 
@@ -373,28 +374,35 @@ def award_line(snapshot, award, icons, *, places=3):
 GUILD_METRICS = (
     "Total Honorable Kills", DUNGEON_KILLS, "Quests abandoned", CHEMICAL,
     CHAT, "Times camped", raids.SWEEPS, "Fish caught", "Duels won",
-    "Total deaths", "Deaths from falling", "Healthstones used",
+    "Total deaths", "Deaths from falling", "Food eaten",
 )
 
 
-WCL_ICONS = {
-    events.COMEBACK: ("rebirth", "Druid"), events.FLOOR: ("skull", "death", "Priest"),
-    events.LAST: ("Tank", "Warrior"), events.IMMORTAL: ("Paladin", "Tank"),
-    events.TAKEN: ("Tank", "pepebadman"), events.PYRO: ("flame", "Goblin"),
-    events.INTERRUPT: ("Rogue", "Melee"), events.DISPEL: ("Priest", "Shaman"),
-    events.RES: ("Druid", "rebirth"), events.PANIC: ("healthstone", "Warlock"),
-    events.HIT: ("swords", "Warrior"), events.OVER: ("Priest", "Paladin"),
-    events.EDGE: ("pepeMeltdown", "Booba"), events.HEAL: ("Shaman", "Priest"),
-    events.MANA: ("Mage", "drink"),
+WCL_PEPES = {
+    events.COMEBACK: "pepeHappy", events.FLOOR: "pepeSad",
+    events.LAST: "pepeSweat", events.IMMORTAL: "pepeChad",
+    events.TAKEN: "pepebadman", events.PYRO: "pepeFire",
+    events.INTERRUPT: "pepepinch", events.DISPEL: "pepeClean",
+    events.RES: "pepeHeart", events.PANIC: "pepeMeltdown",
+    events.HIT: "pepeStrong", events.SUPPORT: "pepeLove",
+    events.EDGE: "pepePanic", events.HEAL: "pepeBless",
+    events.MANA: "pepeCry",
 }
+
+
+def wcl_pepes(icons):
+    """Prefer a matching reaction, rotating usable guild Pepes for missing ones."""
+    pool = sorted(key for key in icons if key.startswith("pepe"))
+    if not pool:
+        return {}
+    return {metric: icon(icons, WCL_PEPES[metric], pool[i % len(pool)])
+            for i, (_, metric, _) in enumerate(events.AWARDS)}
 
 
 def wcl_reading(metric, value, unit):
     if metric in (events.FLOOR, events.MANA):
         minutes, seconds = divmod(round(value), 60)
         return f"{minutes}m {seconds:02d}s {unit}"
-    if metric == events.OVER:
-        return f"{value:.2f}% overhealing"
     if metric == events.IMMORTAL:
         return f"{value:.2f} {unit}"
     return f"{value:,} {unit}"
@@ -406,11 +414,12 @@ WCL_TITLE = "Warcraft Logs · 2026"
 def wcl_board(snapshot, *, guild=None):
     icons = guild_icons(guild)
     # Keep the podium intact even when long names and custom emoji fill the description.
-    for style, width in ((icons, 60), ({}, 60), ({}, 26)):
+    for style, width in ((icons, 60), (icons, 26), ({}, 26)):
+        reactions = wcl_pepes(style)
         board = discord.Embed(title=WCL_TITLE, colour=GOLD)
         board.set_thumbnail(url=IMAGE)
         for title, metric, unit in events.AWARDS:
-            heading = icon(style, *WCL_ICONS[metric]) + title
+            heading = reactions.get(metric, "") + title
             ranked = snapshot.ranking(metric)
             lines = []
             for index, (name, value) in enumerate(ranked[:3]):

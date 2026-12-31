@@ -32,7 +32,7 @@ The original /wrapped command only replies to its caller.
 - Page two has The Warlord, Dungeon Master, Commitment Issues (quests abandoned),
   Chemical Dependency (flasks plus elixirs, both required), Keyboard Warrior,
   Professional Camper, Swept Away, Master Angler, Duel Master, Spirit Healer's
-  Favourite, Gravity Tester and Healthstone Enthusiast. Up to three names per
+  Favourite, Gravity Tester and Bottomless Pit (food eaten). Up to three names per
   award share ranks on ties. Removed guild categories remain personal stats.
 - Next and Previous switch between guild and WCL in the same message. Both
   use the saved preview after restarts. Older previews keep legacy controls.
@@ -161,13 +161,16 @@ Raid Veteran and Auction House MVP are retired. Potion Master remains.
 
 Use public Hyped 2026 boss pulls, including wipes. Page one shows up to three
 characters per award, shared ranks and a count of further ties at the cutoff.
-Both boards use the guild thumbnail and available guild emojis.
+Both boards use the guild thumbnail. WCL headings use available guild Pepe
+emojis only. Winners keep their crowns.
 The two event scans run in sequence with at
 most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
 Retain completed groups when a later group fails. Show no qualifying data
 instead of guessing from an incomplete event group.
 
-- Back from the Dead counts resurrections received from other players. Floor Inspector
+- Back from the Dead counts combat resurrection events received from other
+  players during boss pulls, excluding self-resurrections and events at or after
+  the end of combat. Floor Inspector
   adds time to recorded resurrection or pull end. Last Man Standing counts the
   sole survivor or uniquely last to die on a wipe. The Immortal minimises deaths
   per 100 pulls over at least ten attempts, including zero deaths. Miracle Worker
@@ -175,8 +178,8 @@ instead of guessing from an incomplete event group.
 - The Pyromaniac counts tracked explosive casts, Unpaid Intern interrupts,
   Clean Freak dispels and The Ambulance resurrections of other players.
 - The Punching Bag ranks the largest single hit received from an enemy. Overcompensating uses the biggest
-  single hit on a hostile target. Thoughts and Prayers uses overhealing divided
-  by effective plus overhealing across at least 100 player-target heal events.
+  single hit on a hostile target. Life Support totals effective healing to other
+  raiders across boss pulls, excluding self-heals, pets and overhealing.
 - Panic Button requires a healthstone cast with positive HP below 20 percent
   at cast or within the preceding second. Living on the Edge counts deathless
   pulls with a positive HP reading below 5 percent. Mana Bankruptcy sums only
