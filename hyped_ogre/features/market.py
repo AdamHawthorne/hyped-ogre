@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.emojis import markup
-from . import market_insights, market_lab, market_open, raid_market
+from . import market_insights, market_lab, market_open, market_usage, raid_market
 from . import market_store as store
 from .characters.guild_craft_sync import access_token
 from .classrooms.config import GUILD_ID
@@ -994,98 +994,87 @@ def brief(path, now, icons=None) -> discord.Embed | None:
 
 
 def raid_brief(path, now, icons=None):
-    """One raid board. Reserve the entire Watchlist before allocating rows."""
-    icons = icons or {}
-    categories = raid_market.categories(ESSENTIALS)
-    ids = set().union(*categories.values())
-    guides = {key: guide_items(key) for key in GUIDES}
-    coverage = {i: {key for key, items in guides.items() if i in items} for i in ids}
+    """One consumables list, followed by compact user-requested quotes."""
+    icon, label = market_open.guild_labels(icons, BASKET_NAMES, ESSENTIALS)
     with store.db(path) as c:
         c.execute("begin")
         stamps = dict(c.execute("select f,stamp from feed"))
-        if any(f not in stamps or now - stamps[f] > store.MAX_INTERVAL for f in FEEDS):
+        if any(
+            f not in stamps or not 0 <= now - stamps[f] <= store.MAX_INTERVAL
+            for f in FEEDS
+        ):
             return None
         end = min(stamps[f] for f in FEEDS)
-        requests = watch_lines(c, now, raid=True)
-        sales = popularity(c, now, ids)
-        prices = {}
-        history = {}
-        trends = {}
-        for item in sorted(ids):
-            p = c.execute(
-                "select min(p) from live where item=? and p>0 and q>0", (item,)
-            ).fetchone()[0]
-            if not p:
+        usage, reports = market_usage.weights(c, now, market_open.USAGE)
+        # Keep the four priority groups even on nights with a different boss mix.
+        candidates = set(usage) | market_open.FOCUS.keys()
+        prices, lines = {}, {}
+        for item in sorted(candidates):
+            if item not in BASKET_NAMES:
                 continue
-            prices[item] = p
-            trends[item] = raid_trend(c, item, p)
-            points = c.execute(
-                """select t,min(p) from history where item=? and t>? and t<=?
-                and p>0 and q>0 group by t order by t""",
-                (item, end - 7 * store.DAY, end),
-            ).fetchall()
-            history[item] = points
-    if not prices and not requests:
-        return None
-    # Match the requested recipes board (Components V2). All TextDisplays
-    # together share a single text limit. Keep whole rows and all ten checks.
-    heading = "## Ogre AH Trends and Checker\n-# UK time · 24h lows/highs"
-    footer = f"-# Last updated: <t:{end}:R>"
-    watch = f"### {watch_title(icons)}"
-
-    def local_time(match):
-        dt = datetime.fromtimestamp(int(match[1]), UK)
-        return raid_market.clock(dt.hour, dt.minute)
-
-    watch_rows = []
-    for entry in requests:
-        first, _, last = entry.partition("\n")
-        last = re.sub(
-            r"<t:(\d+):t>",
-            local_time,
-            last.strip().replace("Low ", "Low: ").replace("High ", "High: "),
+            row = c.execute(
+                "select p,sum(q) from live where item=? and p>0 and q>0 group by p order by p limit 1",
+                (item,),
+            ).fetchone()
+            if not row:
+                continue
+            price, stock = row
+            prices[item] = price
+            uses = f" · {usage[item]:,} used" if usage.get(item) else ""
+            lines[item] = (
+                f"{label(item, 1, linked=True)} · **{compact(price)}**"
+                f"{raid_trend(c, item, price)} · {stock:,} listed{uses}"
+            )
+        requests = store.most_requested(c, now)
+    # Rank by replacement value. Reserve one quote per priority before filling
+    # remaining space with the highest-impact supplies across all categories.
+    ranked = sorted(prices, key=lambda i: usage.get(i, 0) * prices[i], reverse=True)
+    groups = (
+        (market_open.MONGOOSE,),
+        market_open.FLASKS,
+        (market_open.DEMON,),
+        market_open.EXPLOSIVES,
+    )
+    first = {next((i for i in ranked if i in group), None) for group in groups}
+    ranked = [i for i in ranked if usage.get(i) or i in first]
+    ranked.sort(key=lambda i: i not in first)
+    checks = []
+    for item, _, name, price in requests:
+        if item in ranked[:18]:
+            continue
+        title = discord.utils.escape_markdown(
+            (name or BASKET_NAMES.get(item) or f"Item {item}")[:36]
         )
-        watch_rows.append(f"-# {first}\n-# {last}")
-    tail = [
-        watch,
-        *(watch_rows or ["-# No items yet."]),
-        footer,
-    ]
-    groups = {}
-    for title, items in categories.items():
-        ranked_ids = list(raid_market.rank(items, prices, coverage, sales))
-        if ranked_ids:
-            groups["Weapon imbues" if title == "Weapon buffs" else title] = ranked_ids
+        cost = compact(price) if price else "no buyout"
+        checks.append(f"-# {title} · {cost}")
+        if len(checks) == 3:
+            break
+    if not prices and not checks:
+        return None
 
-    def line(i, rank):
-        return f"-# {rank}. {link(i)} · {compact(prices[i])}{trends[i]}"
-
-    # Reserve the longest timing label up front. Use UTF-16 units to
-    # leave enough room for supplementary characters in names and emoji.
-    def size(s):
-        return len(s.encode("utf-16-le")) // 2 + 1
-
-    budget = 3900 - size(heading) - sum(map(size, tail))
-    budget -= sum(size(f"### {k} · Buy: 12am · Sell: 12pm") for k in groups)
-    chosen = {k: [] for k in groups}
-
-    for idx in range(max(map(len, groups.values()), default=0)):
-        for title, items in groups.items():
-            if idx >= len(items):
-                continue
-            item = items[idx]
-            n = size(line(item, len(chosen[title]) + 1))
-            if n <= budget:
-                chosen[title].append(item)
-                budget -= n
-
-    lines = []
-    for title, items in chosen.items():
-        if items:
-            timing = raid_market.timing([history[i] for i in items], end)
-            lines.append(f"### {title} · {timing}")
-            lines.extend(line(i, n) for n, i in enumerate(items, 1))
-    return heading, "\n".join(lines + tail)
+    source = (
+        f"{reports} recent raid log{'s' if reports != 1 else ''}"
+        if reports
+        else "December raid sample"
+    )
+    heading = (
+        f"## Raid consumes\n-# {source} · Price each · 3h change · Stock at that price"
+    )
+    tail = []
+    if checks:
+        tail = [f"-# {icon('telescope')}Recent price checks", *checks]
+    tail.append(f"-# Last updated: <t:{end}:R>")
+    budget = 3900 - len((heading + "\n".join(tail)).encode("utf-16-le")) // 2
+    body = []
+    for i in ranked[:18]:
+        line = lines[i]
+        size = len(line.encode("utf-16-le")) // 2 + 1
+        if size <= budget:
+            body.append(line)
+            budget -= size
+    if not body:
+        body.append("No raid consumables listed.")
+    return heading, "\n".join(body + tail)
 
 
 def raid_view(payload):
@@ -1345,14 +1334,30 @@ class Market(commands.Cog):
         self.previewed = False
         self.board_lock = asyncio.Lock()
         self.last_board = None
+        self.usage_status = "Checking archived raids"
+        self.usage_client = market_usage.WarcraftLogsClient(
+            os.getenv("WCL_CLIENT_ID", ""), os.getenv("WCL_CLIENT_SECRET", "")
+        )
+        self.raid_usage.start()
         self.poll.start()
         self.bulletin.start()
         self.refresh_replies.start()
 
     def cog_unload(self):
+        self.raid_usage.cancel()
         self.poll.cancel()
         self.bulletin.cancel()
         self.refresh_replies.cancel()
+
+    @tasks.loop(minutes=1)
+    async def raid_usage(self):
+        try:
+            self.usage_status = await market_usage.sync(
+                self.path, market_usage.raid_path(), self.usage_client, int(time.time())
+            )
+        except Exception as exc:
+            # Keep failures independent of the AH poll and raid completion.
+            self.usage_status = f"Update delayed ({type(exc).__name__})"
 
     async def get_feed(self, session, f, suffix, state):
         headers = {}
@@ -1699,7 +1704,7 @@ class Market(commands.Cog):
             if morning is True:
                 return
         card = await asyncio.to_thread(
-            raid_brief, self.path, now, profession_icons(interaction.guild)
+            raid_brief, self.path, now, opening_icons(interaction.guild)
         )
         if card is None:
             await interaction.followup.send(
@@ -1800,11 +1805,15 @@ class Market(commands.Cog):
         ):
             return
         raid = await asyncio.to_thread(store.setting, self.path, "raid_board")
+        if raid is None:
+            # Use the new board from the next evening slot, keeping an explicit
+            # legacy layout override and an existing message's format intact.
+            raid = bool(due or await asyncio.to_thread(store.setting, self.path, "board_v2"))
         card = await asyncio.to_thread(
             raid_brief if raid else brief,
             self.path,
             time.time(),
-            profession_icons(channel.guild),
+            opening_icons(channel.guild) if raid else profession_icons(channel.guild),
         )
         if card is None:
             if initial and not board:
@@ -2079,6 +2088,7 @@ class Market(commands.Cog):
             lines.append(f"{feed} time left · {known:,}/{total:,} listings")
         if self.retry > time.time():
             lines.append(f"Retry <t:{int(self.retry)}:R>")
+        lines.append(f"Raid weights · {getattr(self, 'usage_status', 'pending')}")
         lines.append(await asyncio.to_thread(self.research_status))
         days, observations, size = await asyncio.to_thread(
             store.archive_status, self.path
