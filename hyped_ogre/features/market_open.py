@@ -12,10 +12,42 @@ from . import market_profit as profit
 from . import market_store as store
 
 UK = ZoneInfo("Europe/London")
+# Successful item casts by encounter participants in six distinct Hyped
+# sessions: two Onyxia + Hyjal runs (27 Dec 2026), two Barrow Deeps runs
+# each on 28 and 30 Dec. Excludes duplicate log perspectives, buffs and hits.
+# This snapshot only weights editorial choices. Never use it for fills, bids
+# or extrapolating a player's quote to a whole guild.
+FLASKS = {13512: 60, 13511: 33, 274274: 22, 13510: 11, 274275: 10, 274273: 1}
+EXPLOSIVES = {
+    10646: 280,
+    18641: 172,
+    260814: 35,
+    15993: 5,
+    18588: 4,
+    260817: 2,
+    260816: 1,
+}
+MONGOOSE = 13452
+DEMON = 9224
+FOCUS = {MONGOOSE: 539, DEMON: 54, **FLASKS, **EXPLOSIVES}
+# One additional saving may surface from other high-cost raid supplies.
+EXTRAS = {
+    18262: 121,
+    13444: 551,
+    20520: 190,
+    250341: 424,
+    13454: 316,
+    250937: 301,
+    12820: 177,
+}
+USAGE = FOCUS | EXTRAS
+
 # Prefer item-specific guild art, then a relevant guild category. Never
 # substitute a made-up emoji ID or send an unresolved Discord shortcode.
 ALIASES = {
+    **{i: ("engineering",) for i in EXPLOSIVES},
     10646: ("sappercharge", "sapper", "engineering"),
+    DEMON: ("demonslaying", "demonpot", "alchemy"),
     13444: ("manapotion", "manapot", "mmp"),
     13446: ("healthpotion", "healingpot", "healthpot"),
     13452: ("mongoose",),
@@ -26,8 +58,6 @@ ALIASES = {
     13460: ("ghpp", "holyprot"),
     13461: ("gapp", "arcaneprot"),
     18262: ("sharpeningstone", "blacksmithing"),
-    18641: ("engineering",),
-    18588: ("engineering",),
     12359: ("mining",),
     14256: ("tailoring",),
     14342: ("tailoring",),
@@ -181,10 +211,12 @@ def watch_window(windows, current, sizes, money, label):
         # would have cleared the same 8% return requirement.
         if median(purchases) > limit:
             continue
-        candidates.append((median(gains), wins / n, item, limit, wins, n))
+        candidates.append(
+            (item in FOCUS, median(gains), wins / n, item, limit, wins, n)
+        )
     if not candidates:
         return None
-    _, _, item, limit, wins, n = max(candidates)
+    _, _, _, item, limit, wins, n = max(candidates)
     return (
         f"{label(item, sizes[item])} · {money(current[item])} now · check at noon for {money(limit)} or less\n"
         f"On {wins}/{n} days the 12–3pm price left a margin after fees even at 5% below "
@@ -202,7 +234,7 @@ def book_levels(c, item):
     )
 
 
-def investments(c, stamp, names, money, label):
+def investments(c, stamp, names, money, label, excluded):
     """Only promote a positive estimated return from current depth trials."""
     row = c.execute(
         """select data from lab_state where f='commodities' and t=?
@@ -224,7 +256,7 @@ def investments(c, stamp, names, money, label):
         ):
             continue
         item, qty = int(plan["item"]), plan["qty"]
-        if item not in names or plan.get("raw") is None:
+        if item in excluded or item not in names or plan.get("raw") is None:
             continue
         raw = depth.quote(book_levels(c, item), qty)
         if (
@@ -243,60 +275,82 @@ def investments(c, stamp, names, money, label):
     return picks
 
 
-def raid_calls(current, usual, sizes, asks, money, label):
-    buys, highs = [], []
-    for i, (low, high) in usual.items():
+def featured(current, usual, sizes):
+    """Give each priority a slot. Rank within it by the impact of a price move."""
+
+    def rank(i):
         total = current[i]
-        if not total:
-            continue
-        qty = sizes[i]
-        if total * 10 <= low * 9:
-            saving = low - total
-            qualifier = "at least " if high != low else ""
-            buys.append(
-                (
-                    saving,
-                    f"{label(i, qty)} · {money(total)}\n"
-                    f"Save {qualifier}**{money(saving)}** ({floor(saving*100/low)}%) against the median.",
+        low, high = usual.get(i, (total, total))
+        discounted = total * 10 <= low * 9
+        expensive = total * 10 >= high * 11
+        change = max(low - total, total - high, 0)
+        # Volume is only a ranking weight. Published amounts always use
+        # the tier-by-tier price for the quantity shown.
+        weight = USAGE[i] / sizes[i]
+        return (
+            discounted,
+            expensive,
+            (change if discounted or expensive else total) * weight,
+        )
+
+    selected = []
+    for group in ((MONGOOSE,), FLASKS, (DEMON,), EXPLOSIVES):
+        available = sorted((i for i in group if current.get(i)), key=rank, reverse=True)
+        if available:
+            selected.append(available[0])
+        if len(available) > 1 and (group is FLASKS or rank(available[1])[0]):
+            selected.append(available[1])
+    extras = [i for i in EXTRAS if current.get(i) and (rank(i)[0] or not selected)]
+    if extras:
+        selected.append(max(extras, key=rank))
+    return selected
+
+
+def raid_calls(items, current, usual, sizes, asks, old, close, money, label):
+    buys, highs, watch = [], [], []
+    for i in items:
+        total, qty = current[i], sizes[i]
+        line = f"{label(i, qty)} · {money(total)}"
+        if i in usual:
+            low, high = usual[i]
+            if total * 10 <= low * 9:
+                saving = low - total
+                qualifier = "at least " if high != low else ""
+                note = f"Save {qualifier}**{money(saving)}** ({floor(saving*100/low)}%) against the median."
+                buys.append((i in FOCUS, saving * USAGE[i] / qty, f"{line} · {note}"))
+                continue
+            if total * 10 >= high * 11:
+                price, ahead = asks[i][0]
+                note = f"Wait for {money(high)} or less for the lot."
+                if price * qty * 10 >= high * 11:
+                    note += f" {ahead:,} listed at {money(price)}. A sale there nets {money(depth.net(price, 1))} each after the cut."
+                highs.append(f"{line}\n{note}")
+                continue
+            limit = low * 9 // 10
+            if limit:
+                line += f" · buy at {money(limit)} or less"
+        elif close and (prev := bounds(old.get(str(i), {}), qty)):
+            low, high = prev
+            if total < low or total > high:
+                verb, change = (
+                    ("down", low - total) if total < low else ("up", total - high)
                 )
-            )
-        elif total * 10 >= high * 11:
-            # A steep ladder is a reason to wait, not evidence that a
-            # seller can get the average price of the full stack.
-            price, ahead = asks[i][0]
-            note = f"Wait for {money(high)} or less for the lot."
-            if price * qty * 10 >= high * 11:
-                note += f" {ahead:,} listed at {money(price)}. A sale there nets {money(depth.net(price, 1))} each after the cut."
-            highs.append((total - high, f"{label(i, qty)} · {money(total)}\n{note}"))
-    return (
-        [v for _, v in sorted(buys, reverse=True)[:3]],
-        [v for _, v in sorted(highs, reverse=True)[:2]],
-    )
-
-
-def raid_bank(asks, money, label):
-    """Price one per raider for a 20-player group. Never combine alternatives."""
-    lines = []
-    for item in (13457, 13458, 13446, 10646, 13444):
-        total = depth.quote(asks.get(item, ()), 20)
-        if not total:
-            continue
-        low, count = asks[item][0]
-        line = f"{label(item, 20)} · {money(total)}"
-        if total > 20 * low:
-            line += f" · only {count} at {money(low)}"
-        lines.append(line)
-    return lines[:3]
+                bound = "at least " if low != high else ""
+                line += (
+                    f" · {verb} {bound}{money(change)} since yesterday at {close:%H:%M}"
+                )
+        if len(asks[i]) > 1 and asks[i][0][1] < qty:
+            price, count = asks[i][0]
+            line += f" · only {count} at {money(price)}"
+        watch.append(line)
+    return [row for _, _, row in sorted(buys, reverse=True)], highs, watch
 
 
 def opening(path, now, essentials, names, money, icons=None):
     icon, label = guild_labels(icons, names, essentials)
     local = datetime.fromtimestamp(now, UK)
-    sizes = {
-        item: 1 if category == "Flasks" else 5
-        for category, items in essentials.items()
-        for item in items
-    }
+    sizes = {i: 1 if i in FLASKS else 5 for i in USAGE if i in names}
+    excluded = set(essentials["Protection potions"]) | {9036, 250954}
     with store.db(path) as c:
         c.execute("begin")
         stamps = dict(c.execute("select f,stamp from feed"))
@@ -313,82 +367,33 @@ def opening(path, now, essentials, names, money, icons=None):
         if not any(current.values()):
             return None
         usual, windows, earlier = recent_lots(c, t, sizes, local)
-        trades = investments(c, t, names, money, label)
+        trades = investments(c, t, names, money, label, excluded)
 
-    buys, highs = raid_calls(current, usual, sizes, asks, money, label)
+    items = featured(current, usual, sizes)
+    buys, highs, limits = raid_calls(
+        items, current, usual, sizes, asks, old, close, money, label
+    )
     sections = []
     if buys:
         sections.append((icon("check") + "Stock up for raid", buys))
+    if limits:
+        sections.append(("Raid watchlist", limits))
+    if highs:
+        sections.append((icon("pepepinch") + "Wait or sell spares", highs))
     if trades:
         sections.append((icon("ogrecoin", "coin") + "72h resale picks", trades))
     else:
         watch = watch_window(windows, current, sizes, money, label)
         if watch:
             sections.append((icon("telescope") + "Price pattern · watch only", [watch]))
-    if highs:
-        sections.append((icon("pepepinch") + "Wait or sell spares", highs))
-
-    # Include a move only when the entire historical interval supports it.
-    moves = []
-    for i, qty in sizes.items():
-        prev = bounds(old.get(str(i), {}), qty)
-        if not prev or not current[i]:
-            continue
-        low, high = prev
-        now_cost = current[i]
-        if now_cost * 10 <= low * 9:
-            change, verb = low - now_cost, "down"
-        elif now_cost * 10 >= high * 11:
-            change, verb = now_cost - high, "up"
-        else:
-            continue
-        qualifier = "at least " if high != low else ""
-        moves.append(
-            (
-                change,
-                f"{label(i, qty)} · {money(now_cost)} · {verb} {qualifier}{money(change)}",
-            )
-        )
-    if moves and not buys and not highs:
-        sections.append(
-            (
-                f"Since yesterday at {close:%H:%M}",
-                [v for _, v in sorted(moves, reverse=True)[:2]],
-            )
-        )
-
-    limits = []
-    if not sections and usual:
-        for i in (13444, 13457, 13458, 10646, 13512, 13510, 13511):
-            if i in usual and current.get(i):
-                limit = usual[i][0] * 9 // 10
-                if 0 < limit < current[i]:
-                    limits.append(
-                        f"{label(i, sizes[i])} · {money(current[i])} now · buy at {money(limit)} or less"
-                    )
-        if limits:
-            sections.append(
-                (icon("telescope") + "Watch for 10% below median", limits[:3])
-            )
-
-    if not (buys or highs or trades):
-        bank = raid_bank(asks, money, label)
-        if bank:
-            sections.append(("Guild bank · one per raider for 20", bank))
-    if not sections:
-        quotes = [
-            f"{label(i, sizes[i])} · {money(total)}"
-            for i, total in current.items()
-            if total
-        ]
-        sections.append(("Raid restock", quotes[:3]))
 
     header = f"**{icon('hypedrosterlogo', 'hypedlogo')}Ogre’s market open · {local:%a} {local.day} {local:%b}**"
     notes = [f"EU PvP Horde · {stamp:%H:%M} UK"]
     # An intraday drop can be worth reporting even when the item is
     # still expensive relative to the week. Never call it a buy by itself.
     drops = []
-    for i, qty in sizes.items():
+    for i in items:
+        qty = sizes[i]
         row = earlier.get(str(i), {})
         prev = bounds(row, qty)
         if not prev or not current[i]:
@@ -407,18 +412,10 @@ def opening(path, now, essentials, names, money, icons=None):
             premium = (current[i] - usual[i][1]) * 100 // usual[i][1]
             if premium:
                 header += f" Still at least {premium}% above the recent median."
-    elif buys or highs:
-        discounts = sum(
-            bool(current[i]) and current[i] * 10 <= low * 9
-            for i, (low, _) in usual.items()
-        )
-        compared = sum(bool(current[i]) for i in usual)
-        if discounts:
-            header += f"\nMorning, Hyped. Of {compared} raid supplies, {discounts} came in at least 10% below the usual price."
-        elif not trades:
-            header += "\nMorning, Hyped. I’d only buy the marked-up supplies if you need them for tonight."
-    if buys or highs or limits:
-        notes.append("Medians use up to 7 days of prices")
+    elif buys:
+        header += "\nMorning, Hyped. These are the biggest savings on the supplies we use most."
+    if any(i in usual for i in items):
+        notes.append("Up to 7 days of prices · buy targets 10% below median")
     if trades:
         notes.append("Simulated net includes costs and 72h write-offs")
     footer = "-# " + " · ".join(notes) + " · Check `/price`"

@@ -34,6 +34,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                     (1, 10646, 1, 1000),
                     (2, 10646, 100, 2000),
                     (3, 13444, 20, 3000),
+                    (7, 13452, 20, 3000),
                     (4, 13457, 6, 4000),
                     (5, 13458, 4, 1000),
                     (6, 13512, 1, 30000),
@@ -41,7 +42,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
             )
             old = {
                 "10646": {"levels": [[1000, 1], [2250, 4]]},
-                "13444": {"levels": [[2000, 5]]},
+                "13452": {"levels": [[2000, 5]]},
                 "13457": {"levels": [[4000, 5]]},
                 "13458": {"levels": [[1100, 5]]},
                 "13512": {"levels": [[30000, 1]]},
@@ -54,7 +55,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("20:15", text)
         self.assertIn("1g 50s · up 50s", text)
         self.assertIn("90s · down 10s", text)
-        self.assertIn("20 × Goblin Sapper Charge** · 3g 90s", text)
+        self.assertIn("only 1 at 10s", text)
         self.assertNotIn("Raid shopping", text)
         self.assertNotIn("resale picks", text)
         self.assertNotIn("Nature Protection", text)
@@ -68,7 +69,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         text = market.opening_text(self.path, self.now)
         self.assertNotIn("last night", text)
         self.assertNotIn("rose", text)
-        self.assertIn("Guild bank", text)
+        self.assertIn("Raid watchlist", text)
         self.assertIsNone(market.opening_text(self.path, self.now + 2701))
 
     async def test_preview_stays_private(self):
@@ -149,7 +150,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                     stamp - h * lab.HOUR,
                     {
                         "10646": {"levels": [[1000, 1], [3500, 4]]},
-                        "13444": {"levels": [[2000, 5]]},
+                        "13452": {"levels": [[2000, 5]]},
                         "13512": {"levels": [[70000, 1]]},
                     },
                 )
@@ -162,7 +163,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                 stamp - 35 * lab.HOUR,
                 {
                     "10646": {"levels": [[1000, 1], [3500, 4]]},
-                    "13444": {"levels": [[2000, 5]]},
+                    "13452": {"levels": [[2000, 5]]},
                     "13512": {"levels": []},
                 },
             )
@@ -170,7 +171,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Save **60s** (40%)", text)
         self.assertIn("Wait for 1g or less for the lot", text)
         self.assertNotIn("Save **4g**", text)
-        self.assertNotIn("Flask of Supreme Power", text)
+        self.assertIn("Flask of Supreme Power** · 3g", text)
 
     def test_investments_require_current_unchanged_depth_and_evidence(self):
         from hyped_ogre.features import market_profit as profit
@@ -293,9 +294,9 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         channel = MagicMock()
         channel.send = AsyncMock()
         e = MagicMock()
-        e.name = "mana_pot"
+        e.name = "mongoose"
         e.available = e.is_usable.return_value = True
-        e.__str__.return_value = "<a:mana_pot:123>"
+        e.__str__.return_value = "<a:mongoose:123>"
         channel.guild.emojis = x.guild.emojis = [e]
         store.setting(self.path, "enabled", 1)
         with patch.object(market.time, "time", return_value=self.now), patch.object(
@@ -304,7 +305,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
             await market.Market.preview.callback(cog, x, morning=True)
             await cog.publish_board(channel)
         preview = x.followup.send.await_args.args[0]
-        self.assertIn("<a:mana_pot:123> **5 × Major Mana Potion**", preview)
+        self.assertIn("<a:mongoose:123> **5 × Elixir of the Mongoose**", preview)
         self.assertEqual(channel.send.await_args.kwargs["content"], preview)
 
     def test_recurring_price_window_is_only_a_watch(self):
@@ -335,7 +336,7 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                     "focus",
                     "commodities",
                     self.now - hour * lab.HOUR,
-                    {"13444": {"levels": [[3000, 50]]}},
+                    {"13452": {"levels": [[3000, 50]]}},
                 )
         text = market.opening_text(self.path, self.now)
         self.assertIn("buy at 1g 35s or less", text)
@@ -369,16 +370,16 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertTrue(label(i, 5).startswith(icons[key]))
         with store.db(self.path) as c:
-            c.execute("insert into live values('commodities',99,13456,5,6397)")
+            c.execute("insert into live values('commodities',99,9224,5,6397)")
             lab.save(
                 c,
                 "focus",
                 "commodities",
                 self.now - 2700 - 3 * lab.HOUR,
-                {"13456": {"price": 12398, "units": 314, "depth": [10, 30, 90, 125]}},
+                {"9224": {"price": 12398, "units": 314, "depth": [10, 30, 90, 125]}},
             )
         text = market.opening_text(self.path, self.now, icons)
-        self.assertIn("<:alchemy:123> **5 × Greater Frost Protection Potion**", text)
+        self.assertIn("<:alchemy:123> **5 × Potion of Demon Slaying**", text)
         self.assertIn("3g 19s 85c", text)
         self.assertIn("down at least 3g 5c (48%)", text)
         self.assertNotIn("Stock up", text)
@@ -389,9 +390,98 @@ class OpeningTest(unittest.IsolatedAsyncioTestCase):
                     "focus",
                     "commodities",
                     self.now - 2700 - hour * lab.HOUR,
-                    {"13456": {"levels": [[4305, 100]]}},
+                    {"9224": {"levels": [[4305, 100]]}},
                 )
         elevated = market.opening_text(self.path, self.now, icons)
         self.assertIn("Still at least 48% above", elevated)
         self.assertIn("<:pepepinch:123> Wait or sell spares", elevated)
         self.assertNotIn("Stock up", elevated)
+
+    def test_priorities_and_no_protection_including_resale(self):
+        from hyped_ogre.features import market_profit as profit
+
+        stamp = self.now - 2700
+        row = dict(
+            price=3000,
+            prior=4000,
+            noise=0,
+            comparable=True,
+            partial=4,
+            units=100,
+            levels=[[3000, 100]],
+            depth=[100, 100],
+        )
+        history = [[stamp - 50, "depth:1:1", "13457", 6]] * 20
+        plan = profit.candidate("13457", row, stamp, history)
+        self.assertGreater(plan["ev"], 0)
+        with store.db(self.path) as c:
+            c.execute("update live set q=100,p=3000 where item=13457")
+            c.execute(
+                "insert into lab_state values('commodities',?,?)",
+                (stamp, lab.encode({"plans": {"13457": plan}})),
+            )
+            c.executemany(
+                "insert into live values('commodities',?,?,?,?)",
+                [
+                    (i, i, 20, p)
+                    for i, p in [
+                        (9224, 7700),
+                        (274274, 440000),
+                        (260814, 14500),
+                        (18641, 3000),
+                        (18262, 40000),
+                    ]
+                ],
+            )
+            for h in range(24, 36):
+                lab.save(
+                    c,
+                    "focus",
+                    "commodities",
+                    stamp - h * lab.HOUR,
+                    {
+                        "13457": {"levels": [[30000, 100]]},
+                        "18262": {"levels": [[50000, 100]]},
+                        "13452": {"levels": [[4000, 100]]},
+                        "9224": {"levels": [[9000, 100]]},
+                        "10646": {"levels": [[3000, 100]]},
+                        "260814": {"levels": [[16000, 100]]},
+                    },
+                )
+        text = market.opening_text(
+            self.path,
+            self.now,
+            {"engineering": "<:engineering:123>", "alchemy": "<:alchemy:123>"},
+        )
+        for name in (
+            "Mongoose",
+            "Demon Slaying",
+            "Flask of Natural Aggression",
+            "Flask of Supreme Power",
+            "Goblin Sapper Charge",
+            "Elemental Sharpening Stone",
+        ):
+            self.assertIn(name, text)
+        self.assertIn("<:alchemy:123> **5 × Potion of Demon Slaying", text)
+        self.assertIn("<:engineering:123> **5 × Goblin Sapper Charge", text)
+        self.assertNotIn("Protection Potion", text)
+        self.assertNotIn("resale picks", text)
+        self.assertLessEqual(len(text.encode("utf-16-le")), 4000)
+
+    def test_volume_affects_order_but_not_lot_cost(self):
+        items = [18641, 10646]
+        prices = {18641: 5000, 10646: 10000}
+        usual = {18641: (6600, 6600), 10646: (11500, 11500)}
+        buys, _, _ = opening.raid_calls(
+            items,
+            prices,
+            usual,
+            {i: 5 for i in items},
+            {},
+            {},
+            None,
+            str,
+            lambda i, q: str(i),
+        )
+        self.assertIn("10646 · 10000", buys[0])
+        self.assertIn("Save **1500**", buys[0])
