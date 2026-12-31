@@ -22,18 +22,38 @@ DAY = 86400
 PAGE = 25
 MENTIONS = discord.AllowedMentions.none()
 
+DUNGEON_KILLS = "Endgame dungeon final bosses killed"
+FINAL_BOSSES = (
+    "Emperor Dagran Thaurissan", "Overlord Wyrmthalak", "General Drakkisath",
+    "King Gordok", "Baron Rivendare", "Darkmaster Gandling",
+    "Varrox Bleakhoof", "Nanaya", "Alzzin the Wildshaper", "Prince Tortheldrin",
+    "Balnazzar",
+)
+BOSS_KILL = re.compile(
+    r"(" + "|".join(map(re.escape, FINAL_BOSSES)) + r") kills(?: \([^()]+\))?", re.I
+)
+
+
+def dungeon_counts(row):
+    """One lifetime counter per final boss, even for duplicate statistic IDs."""
+    counts = {}
+    for label, value in row.items():
+        if type(value) is int and value >= 0 and (match := BOSS_KILL.fullmatch(base_metric(label))):
+            boss = match[1]
+            counts[boss] = max(counts.get(boss, 0), value)
+    return counts
+
+
 # Curated awards only; new metrics are discoverable in the full leaderboard.
 POSITIVE = (
     ("The Conqueror", "Total kills", "kills"),
     ("The Warlord", "Total Honorable Kills", "honourable kills"),
-    ("Dungeon Master", "Total 5-player dungeons entered", "dungeon entries"),
+    ("Dungeon Master", DUNGEON_KILLS, "endgame dungeon final-boss kills"),
     ("The Adventurer", "Quests completed", "quests completed"),
     ("Master Angler", "Fish caught", "fish caught"),
     ("Duel Master", "Duels won", "duels won"),
     ("The Wayfarer", "Flight paths taken", "flights taken"),
-    ("Raid Veteran", raids.KILLS, "logged boss kills (2026)"),
     ("Potion Master", raids.POTIONS, "combat potions used on bosses (2026)"),
-    ("Auction House MVP", raids.CONSUMES, "combat consumes incl. potions (2026)"),
 )
 FUNNY = (
     ("Swept Away", raids.SWEEPS, "Onyxia tail swipes taken (2026)"),
@@ -143,15 +163,13 @@ def safe(value):
 AWARD_ICONS = {
     "Total kills": ("swords", "sword", "Warrior"),
     "Total Honorable Kills": ("horde", "pvp", "Melee"),
-    "Total 5-player dungeons entered": ("dungeon", "Tank"),
+    DUNGEON_KILLS: ("dungeon", "Tank"),
     "Quests completed": ("quest", "questcomplete", "MoveTo"),
     "Fish caught": ("fish", "fishing"),
     "Duels won": ("duel", "sword", "Warrior"),
     "Flight paths taken": ("MoveTo", "flight", "Hunter"),
-    raids.SWEEPS: ("fire", "pepebadman"),
-    raids.KILLS: ("Warrior", "Melee"),
+    raids.SWEEPS: ("Booba",),
     raids.POTIONS: ("alchemy", "drink"),
-    raids.CONSUMES: ("Goblin", "alchemy"),
     "Number of times hearthed": ("MoveTo", "hearthstone"),
     "Critters killed": ("critter", "rabbit", "Hunter"),
     "Beverages consumed": ("alchemy", "beer", "drink"),
@@ -181,15 +199,13 @@ FACTION_DEATH_LABELS = {
 WINNER_LINES = {
     "Total kills": "Ogre says leave some mobs for rest of guild. Or not. Good smashing.",
     "Total Honorable Kills": "Ogre approves. Make Alliance run faster than you.",
-    "Total 5-player dungeons entered": "Ogre checking if you actually live in dungeon.",
+    DUNGEON_KILLS: "Ogre checked. The last boss knows you by name.",
     "Quests completed": "Big quest log. Bigger gaming. Ogre impressed.",
     "Fish caught": "Ogre brings fire. You bring fish. Excellent division of labour.",
     "Duels won": "Ogre challenges you next. Ogre may suddenly be busy.",
     "Flight paths taken": "Ogre says birds do all travelling. Very efficient gamer.",
     raids.SWEEPS: "Ogre says the dragon has a front AND a back.",
-    raids.KILLS: "Ogre counts bosses. Stops counting when fingers run out.",
     raids.POTIONS: "Ogre hears glass bottles every time you move.",
-    raids.CONSUMES: "Auction House sends you a Winter Veil card.",
     "Number of times hearthed": "Ogre says home is where the hearthstone is.",
     "Critters killed": "Ogre wanted rabbits for stew. You have exceeded brief.",
     "Beverages consumed": "Ogre says save some for rest of guild. Thirsty little gamer.",
@@ -357,6 +373,9 @@ def award_posts(snapshot, *, guild=None):
                      for i, body in enumerate(bodies)]
             parts[0].set_thumbnail(url=IMAGE)
             posts.append(parts)
+        if not any(money(metric) and any(value > 0 for _, value in snapshot.ranking(metric))
+                   for _, metric, _ in special):
+            posts[1][-1].set_footer(text="Gold awards unavailable · No qualifying Blizzard wealth data")
         if all(len(parts) <= 10 and sum(map(len, parts)) <= 5900 for parts in posts):
             return posts, economy
     raise ValueError("Awards exceed Discord's two-message limit.")
@@ -503,7 +522,7 @@ def personal(snapshot, name, *, guild=None, portrait=None):
                          for _, rank, _, metric, unit in remaining)
     else:
         lines.append("## Your statistics")
-        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in [(m, v) for m, v in data.items() if m != "Epic items looted"][:5])
+        lines.extend(f"**{v:,}** · {metric_label(m)[:140]}" for m, v in [(m, v) for m, v in data.items() if m not in ("Epic items looted", raids.KILLS, raids.CONSUMES)][:5])
         if len(lines) == 2:
             lines.append("See Full Statistics for available counters.")
     card = embed("Hyped Wrapped 2026", "\n\n".join(lines))

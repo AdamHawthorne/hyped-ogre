@@ -180,7 +180,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
     def test_preview_raid_records_separate_from_lifetime_and_restart_safe(self):
         from hyped_ogre.features.characters import wrapped_raids as raids
         self.store.save(self.snapshot, daily=True)
-        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5, raids.SWEEPS: 8}}
+        rows = {"Big Snore": {raids.KILLS: 5, raids.PULLS: 10, raids.HOURS: 1.5, raids.SWEEPS: 8, raids.CONSUMES: 700}}
         self.store.bind(1, 2, self.snapshot.stamp, raid_rows=rows)
         self.store.bind(3, 2, self.snapshot.stamp)
         rebooted = v.Store(self.store.path)
@@ -190,15 +190,31 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(raids.KILLS, enriched.rows["Big Snore"])
         self.assertEqual(enriched.ranking(raids.KILLS), [("Big Snore", 5)])
         awards = "\n".join(page.description for page in v.awards_pages(enriched))
-        for title in ("Raid Veteran", "Swept Away"):
-            self.assertIn(title, awards)
+        self.assertIn("Swept Away", awards)
         card = v.personal(enriched, "Big Snore").description
         self.assertIn("8** Onyxia tail swipes taken", card)
-        for title in ("Iron Gamer", "Progression Gamer"):
+        for title in ("Iron Gamer", "Progression Gamer", "Raid Veteran", "Auction House MVP"):
             self.assertNotIn(title, awards + card)
         self.assertIn(raids.HOURS, v.metrics(enriched))
         self.assertIn("Warcraft Logs: public Hyped raid reports in 2026", v.breakdown(enriched, "Big Snore", 0).description)
         self.assertNotIn(raids.KILLS, w.export_csv(self.snapshot).fp.getvalue().decode())
+
+    def test_endgame_kills_exclude_entries_other_bosses_and_duplicate_ids(self):
+        stats = [{"name": name, "id": i, "quantity": value} for i, (name, value) in enumerate([
+            ("Total 5-player dungeons entered", 900), ("Baron Rivendare kills (Stratholme)", 5),
+            ("Baron Rivendare kills (Stratholme)", 5), ("Nanaya Kills (Shaper's Terrace)", 3),
+            ("General Drakkisath kills (Blackrock Spire)", 2), ("Bolt Kills (Shaper's Terrace)", 34),
+            ("The Wild King kills (Hyjal Summit)", 12), ("Deaths to King Gordok", 7),
+            ("Edwin Vancleef Kills (Deadmines)", 77)])]
+        row = w.parse_counters({"statistics": stats}, {}, discover=True)
+        self.assertEqual(row[v.DUNGEON_KILLS], 10)
+        snap = w.Snapshot({"Big Snore": row, "Fu Ming": {"Total 5-player dungeons entered": 999}}, 1)
+        self.assertEqual(snap.ranking(v.DUNGEON_KILLS), [("Big Snore", 10)])
+        posts, _ = v.award_posts(snap)
+        self.assertIn("10** endgame dungeon final-boss kills", posts[0][0].description)
+        self.assertIn("Gold awards unavailable", posts[1][-1].footer.text)
+        row["Gold looted [15]"] = 12
+        self.assertIsNone(v.award_posts(snap)[0][1][-1].footer.text)
 
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
@@ -209,9 +225,10 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             obj.__str__.return_value = f"<:{name}:{ident}>"
             return obj
         guild = SimpleNamespace(emojis=[
-            emoji("ogrecrown", 100), emoji("Warrior", 101),
+            emoji("ogrecrown", 100), emoji("Warrior", 101), emoji("Booba", 104),
             emoji("swords", 102, usable=False), emoji("Hunter", 103, available=False),
         ])
+        self.assertEqual(v.category_icon(v.guild_icons(guild), v.raids.SWEEPS), "<:Booba:104> ")
         e = v.awards_pages(self.snapshot, guild=guild)[0]
         self.assertIn("### <:Warrior:101> The Conqueror", e.description)
         self.assertIn("`#1` <:ogrecrown:100> **Big Snore** · **56,079** kills", e.description)

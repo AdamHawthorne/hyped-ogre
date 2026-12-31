@@ -87,6 +87,8 @@ def parse_counters(payload, member, *, discover=False):
             if key and (type(value) is int or (discover and not known and
                     type(value) is float and math.isfinite(value))) and value >= 0:
                 result[key] = value
+    if discover and (bosses := v2.dungeon_counts(result)):
+        result[v2.DUNGEON_KILLS] = sum(bosses.values())
     return result
 
 
@@ -326,10 +328,13 @@ class Wrapped(commands.Cog):
             return
         gold = (f"{economy} economy awards included." if economy else
                 "No qualifying gold or auction counters in this Blizzard snapshot.")
+        covered = {boss for row in snapshot.rows.values() for boss, n in v2.dungeon_counts(row).items() if n}
+        dungeon = ("Dungeon Master counts " + ", ".join(b for b in v2.FINAL_BOSSES if b.casefold() in covered)
+                   + "." if covered else "No endgame dungeon final-boss kills reported.")
         hits = sum(row.get(wrapped_raids.SWEEPS, 0) for row in raid_rows.values())
         tail = f"Swept Away on post 2 ({hits:,} hits)." if hits else "No verified Tail Sweep hits available."
         await interaction.edit_original_response(
-            content=f"Posted both Wrapped messages. {raid_status} {tail} {gold}")
+            content=f"Posted both Wrapped messages. {raid_status} {tail} {gold} {dungeon}")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))

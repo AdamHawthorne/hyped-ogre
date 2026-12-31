@@ -22,6 +22,12 @@ WRAPPED_LABELS = (
     "Mana potions consumed", "Health potions consumed", "Flasks consumed",
     "Elixirs consumed", "Need rolls made on loot", "Greed rolls made on loot",
     "Talent tree respecs", "Food eaten", "Bandages used", "Total deaths",
+    "Emperor Dagran Thaurissan kills (Blackrock Depths)", "King Gordok kills (Dire Maul)",
+    "Overlord Wyrmthalak kills (Lower Blackrock Spire)", "General Drakkisath kills (Blackrock Spire)",
+    "Darkmaster Gandling kills (Scholomance)", "Baron Rivendare kills (Stratholme)",
+    "Nanaya kills (Shaper's Terrace)", "Varrox Bleakhoof kills (Blackmaw Hold)",
+    "Alzzin the Wildshaper kills (Dire Maul)", "Prince Tortheldrin kills (Dire Maul)",
+    "Balnazzar kills (Stratholme)",
 )
 
 GUEST = r'''
