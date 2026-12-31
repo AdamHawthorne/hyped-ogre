@@ -81,7 +81,7 @@ highlights; their original Blizzard counters remain available in Full Statistics
 The Wayfarer and Home Sweet Home use Blizzard's existing flight and hearth counters.
 
 The owner preview optionally reads public 2026 Hyped Warcraft Logs guild reports
-using the existing WCL credentials and guild ID. Raid Veteran counts kills. Full statistics retains hours and attempts
+using the existing WCL credentials and guild ID. Logged raid kills remain in Full Statistics. Full statistics retains hours and attempts
 (including wipes) from completed raid boss encounters for current roster names
 matched exactly by character slug. They are participation counters, not actual
 /played, active DPS time or all raid time. The per-character overlapping same-boss
@@ -102,20 +102,20 @@ not parse character names from relayed text or produce a file.
 ### Combat consumables in Wrapped 2026
 
 New private previews rank Potion Master (offensive, mana, healing and
-defensive potions) and Auction House MVP (those potions plus recognised
-runes, healthstones, mana gems, explosives, buffs and other combat items).
+defensive potions). Full Statistics also includes those potions plus recognised
+runes, healthstones, mana gems, explosives, buffs and other combat items.
 These are observed uses, not gold spent or a preparedness score. The spell
 allowlist lives in combat_consumes.py. Only successful player casts inside
 completed boss pulls count, including wipes. Pre-pots, trash, item creation,
 persistent buffs from earlier casts and individual effect ticks do not count.
 Use the larger count per character and metric for overlapping copies of
 the same pull. Cast pages are filtered by ability ID and bounded. Incomplete
-cast coverage omits both new awards while retaining participation. The new
+cast coverage omits both counters while retaining participation. The new
 counters use existing preview storage and do not alter previous snapshots.
 
 ### Swept Away and economy awards
 
-New owner previews count Onyxia Tail Sweep (15847) connections per character,
+Swept Away uses the guild Booba emoji. New owner previews count Onyxia Tail Sweep (15847) connections per character,
 including absorbed hits reported by WCL. No credits for pets, misses, immunities,
 other bosses or casts without a hit. The same character and timestamp count once.
 The higher count wins for overlapping uploads of the same pull. Other raids
@@ -125,8 +125,18 @@ Economy awards appear for uniquely matched, positive Blizzard lifetime
 statistics. They include peak holdings, total and daily earnings, loot, quests,
 vendors, auctions and spending. Money rankings show the category and placement
 without guessing the unit. Auction purchases and listings show counts. Missing
-statistics and ambiguous IDs produce no award. Auction House MVP remains the
-combat consumables award.
+statistics and ambiguous IDs produce no award. The second post flags missing gold data.
 
 The introduction release checks WCL coverage read-only using the latest daily
 roster. Only aggregate report and hit counts are returned.
+
+
+### Dungeon Master
+
+Sum reported Blizzard lifetime final-boss kills for BRD, LBRS, UBRS, Dire Maul,
+Stratholme, Scholomance, Blackmaw Hold and Shaper's Terrace. Count wing finales
+separately where available. Use the largest count for duplicate boss labels.
+The owner sees the covered bosses after posting. No dungeon entries, raid kills,
+intermediate bosses or extrapolation from incomplete Warcraft Logs reports.
+These are endgame dungeons, regardless of the character's level on the kill.
+Raid Veteran and Auction House MVP are retired. Potion Master remains.
