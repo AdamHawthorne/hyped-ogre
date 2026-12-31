@@ -7,16 +7,16 @@ import time
 from .combat_consumes import EXPLOSIVES
 from ..raids.logs import WCLReportError
 
-COMEBACK, FLOOR, LAST, IMMORTAL, FRIENDLY, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, OVER, EDGE, HEAL, MANA = (
+COMEBACK, FLOOR, LAST, IMMORTAL, TAKEN, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT, OVER, EDGE, HEAL, MANA = (
     "Resurrections received", "Seconds dead", "Last standing on wipes", "Deaths per 100 pulls",
-    "Friendly damage", "Explosives used", "Interrupts", "Dispels", "Resurrections",
+    "Largest enemy hit taken", "Explosives used", "Interrupts", "Dispels", "Resurrections",
     "Low HP healthstones", "Largest hit", "Overhealing %", "Sub-5% HP survivals",
     "Largest effective heal", "Seconds below 5% mana",
 )
 AWARDS = (
-    ("The Comeback Kid", COMEBACK, "resurrections received"), ("Floor Inspector", FLOOR, "dead"),
+    ("Back from the Dead", COMEBACK, "resurrections received"), ("Floor Inspector", FLOOR, "dead"),
     ("Last Man Standing", LAST, "wipes"), ("The Immortal", IMMORTAL, "deaths / 100 pulls"),
-    ("Friendly Fire", FRIENDLY, "damage"), ("The Pyromaniac", PYRO, "explosives"),
+    ("The Punching Bag", TAKEN, "damage in one enemy hit"), ("The Pyromaniac", PYRO, "explosives"),
     ("Unpaid Intern", INTERRUPT, "interrupts"), ("Clean Freak", DISPEL, "dispels"),
     ("The Ambulance", RES, "resurrections"), ("Panic Button", PANIC, "stones below 20% HP"),
     ("Overcompensating", HIT, "damage in one hit"), ("Thoughts and Prayers", OVER, "% overhealing"),
@@ -94,18 +94,18 @@ class Pull:
             if src in rows and src != dst:
                 rows[src][RES] += 1
                 rows[dst][COMEBACK] += 1
+        amount = e.get("amount")
+        if (kind == "damage" and dst in rows and src not in rows and src is not None
+                and e.get("sourceIsFriendly") is False and number(amount)):
+            rows[dst][TAKEN] = max(rows[dst][TAKEN], amount)
         if src in rows:
             row = rows[src]
             if kind in ("interrupt", "dispel"):
                 row[INTERRUPT if kind == "interrupt" else DISPEL] += 1
             if kind == "cast" and spell in EXPLOSIVES:
                 row[PYRO] += 1
-            amount = e.get("amount")
-            if kind == "damage" and number(amount):
-                if dst in rows and src != dst:
-                    row[FRIENDLY] += amount
-                elif dst not in rows and e.get("targetIsFriendly") is False:
-                    row[HIT] = max(row[HIT], amount)
+            if kind == "damage" and number(amount) and dst not in rows and e.get("targetIsFriendly") is False:
+                row[HIT] = max(row[HIT], amount)
             if kind == "heal" and number(amount) and dst in rows and number(e.get("overheal", 0)):
                 row["heals"] += 1
                 row[HEAL] = max(row[HEAL], amount)
@@ -178,7 +178,7 @@ def totals(samples):
         for row in attempts:
             counts.update(row)
         score = {metric: counts[metric] for _, metric, _ in AWARDS if counts[metric]}
-        for metric in (HIT, HEAL):
+        for metric in (HIT, HEAL, TAKEN):
             if metric in score:
                 score[metric] = max(row[metric] for row in attempts)
         for metric in (MANA, FLOOR):

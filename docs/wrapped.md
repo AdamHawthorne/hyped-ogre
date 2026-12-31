@@ -42,6 +42,8 @@ messages or publish weekly boards. Delete obsolete preview posts manually.
   remains. Ties share first place; other small-sample rankings are omitted.
   Additional sections show 2026 logged boss pulls, encounter hours and kill rate,
   plus lifetime dungeon favourites, supplies, travel and adventures where reported.
+  Each reading has its own bullet. Back returns from any Full statistics page
+  to the same personal card and preserves the portrait and share state.
   On selection, Ogre requests the matching Forever EU character avatar from
   Blizzard's character-media API; the portrait is reused on explicit sharing.
   Missing media, older snapshots without a character ID, rate limits and
@@ -150,20 +152,22 @@ Raid Veteran and Auction House MVP are retired. Potion Master remains.
 
 ### Warcraft Logs page
 
-Use Public Hyped 2026 boss pulls, including wipes. Page two lists the leader
-and tied count for each award with the guild thumbnail and available guild emojis. The two event scans run in sequence with at
+Use public Hyped 2026 boss pulls, including wipes. Page two shows up to three
+characters per award, shared ranks and a count of further ties at the cutoff.
+Both boards use the guild thumbnail and available guild emojis.
+The two event scans run in sequence with at
 most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
 Retain completed groups when a later group fails. Show no qualifying data
 instead of guessing from an incomplete event group.
 
-- The Comeback Kid counts resurrections received from other players. Floor Inspector
+- Back from the Dead counts resurrections received from other players. Floor Inspector
   adds time to recorded resurrection or pull end. Last Man Standing counts the
   sole survivor or uniquely last to die on a wipe. The Immortal minimises deaths
   per 100 pulls over at least ten attempts, including zero deaths. Miracle Worker
   ranks each player’s largest single effective heal on a raid player, excluding overheal.
 - The Pyromaniac counts tracked explosive casts, Unpaid Intern interrupts,
   Clean Freak dispels and The Ambulance resurrections of other players.
-- Friendly Fire sums damage to other players. Overcompensating uses the biggest
+- The Punching Bag ranks the largest single hit received from an enemy. Overcompensating uses the biggest
   single hit on a hostile target. Thoughts and Prayers uses overhealing divided
   by effective plus overhealing across at least 100 player-target heal events.
 - Panic Button requires a healthstone cast with positive HP below 20 percent
