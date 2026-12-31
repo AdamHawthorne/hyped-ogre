@@ -161,13 +161,16 @@ Raid Veteran and Auction House MVP are retired. Potion Master remains.
 
 Use public Hyped 2026 boss pulls, including wipes. Page one shows up to three
 characters per award, shared ranks and a count of further ties at the cutoff.
-Both boards use the guild thumbnail and available guild emojis.
+Both boards use the guild thumbnail. WCL headings use available guild Pepe
+emojis only. Winners keep their crowns.
 The two event scans run in sequence with at
 most two reports in flight. Cache per-pull aggregates for 30 minutes in memory.
 Retain completed groups when a later group fails. Show no qualifying data
 instead of guessing from an incomplete event group.
 
-- Back from the Dead counts resurrections received from other players. Floor Inspector
+- Back from the Dead counts combat resurrection events received from other
+  players during boss pulls, excluding self-resurrections and events at or after
+  the end of combat. Floor Inspector
   adds time to recorded resurrection or pull end. Last Man Standing counts the
   sole survivor or uniquely last to die on a wipe. The Immortal minimises deaths
   per 100 pulls over at least ten attempts, including zero deaths. Miracle Worker

@@ -38,6 +38,17 @@ class EventTests(IsolatedAsyncioTestCase):
         self.assertEqual(rows[2][e.RES], 1)
         self.assertEqual(rows[2][e.COMEBACK], 0)
 
+    def test_combat_resurrection_counts_one_recipient_inside_pull(self):
+        p = e.Pull(fight(), {1, 2, 3})
+        for t, src, dst in [(20, 1, 2), (20, 1, 2), (30, 2, 2), (40, 99, 2),
+                            (50, 1, 99), (60000, 1, 2)]:
+            p.add(event(t, "resurrect", src, dst))
+        rows = p.finish()
+        self.assertEqual(rows[2][e.COMEBACK], 1)
+        self.assertEqual(rows[1][e.COMEBACK], 0)
+        snap = w.Snapshot({"A": {}}, 1, raid_rows={"A": rows[2]})
+        self.assertIn("combat resurrections received", v.wcl_board(snap).description)
+
     def test_final_death_and_tied_wipe(self):
         for last in (5000, 6000):
             p = e.Pull(fight(), {1, 2, 3})

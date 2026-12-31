@@ -14,7 +14,7 @@ COMEBACK, FLOOR, LAST, IMMORTAL, TAKEN, PYRO, INTERRUPT, DISPEL, RES, PANIC, HIT
     "Largest effective heal", "Seconds below 5% mana",
 )
 AWARDS = (
-    ("Back from the Dead", COMEBACK, "resurrections received"), ("Floor Inspector", FLOOR, "dead"),
+    ("Back from the Dead", COMEBACK, "combat resurrections received"), ("Floor Inspector", FLOOR, "dead"),
     ("Last Man Standing", LAST, "wipes"), ("The Immortal", IMMORTAL, "deaths / 100 pulls"),
     ("The Punching Bag", TAKEN, "damage in one enemy hit"), ("The Pyromaniac", PYRO, "explosives"),
     ("Unpaid Intern", INTERRUPT, "interrupts"), ("Clean Freak", DISPEL, "dispels"),
@@ -93,7 +93,8 @@ class Pull:
                 rows[dst][FLOOR] += t - self.dead.pop(dst)
             if src in rows and src != dst:
                 rows[src][RES] += 1
-                rows[dst][COMEBACK] += 1
+                if self.fight["startTime"] <= t < self.fight["endTime"]:
+                    rows[dst][COMEBACK] += 1
         amount = e.get("amount")
         if (kind == "damage" and dst in rows and src not in rows and src is not None
                 and e.get("sourceIsFriendly") is False and number(amount)):
