@@ -54,6 +54,9 @@ class EventTests(IsolatedAsyncioTestCase):
             event(1, "cast", 1, 3, abilityGameID=13241), event(1, "cast", 1, 2, abilityGameID=13241),
             event(2, "interrupt", 1, 20), event(3, "dispel", 1, 3),
             event(4, "damage", 1, 2, amount=20), event(5, "damage", 1, 1, amount=99),
+            event(5, "damage", 20, 1, amount=421, sourceIsFriendly=False),
+            event(5, "damage", 22, 1, amount=850, sourceIsFriendly=True),
+            event(5, "damage", 19, 1, amount=80, sourceIsFriendly=False),
             event(6, "damage", 1, 20, amount=500, targetIsFriendly=False),
             event(7, "damage", 1, 20, amount=700, targetIsFriendly=False),
             event(8, "cast", 1, 1, abilityGameID=11732, resourceActor=1, hitPoints=20, maxHitPoints=100),
@@ -65,7 +68,9 @@ class EventTests(IsolatedAsyncioTestCase):
         self.assertEqual(rows[2]["deaths"], 1)
         for metric in (e.PYRO, e.INTERRUPT, e.DISPEL, e.PANIC, e.EDGE):
             self.assertEqual(rows[1][metric], 1, metric)
-        self.assertEqual(rows[1][e.FRIENDLY], 20)
+        self.assertEqual(rows[1][e.TAKEN], 421)
+        self.assertNotIn(e.TAKEN, rows[2])
+        self.assertEqual(e.totals({"A": [rows[1], Counter({e.TAKEN: 250})]})["A"][e.TAKEN], 421)
         self.assertEqual(rows[1][e.HIT], 700)
         self.assertEqual(rows[1][e.MANA], 2000)
 
@@ -108,12 +113,14 @@ class EventTests(IsolatedAsyncioTestCase):
         with patch.object(v, "private_channel", return_value=True):
             await panel.next.callback(it)
             page = it.edit_original_response.await_args.kwargs["embed"]
-            self.assertIn("2/2", page.footer.text)
+            self.assertIsNone(page.footer.text)
             self.assertEqual(page.description.count("Big Snore"), 15)
             self.assertLess(len(page.description), 4096)
             it.message.embeds = [page]
             await panel.previous.callback(it)
-            self.assertIn("1/2", it.edit_original_response.await_args.kwargs["embed"].footer.text)
+            restored = it.edit_original_response.await_args.kwargs["embed"]
+            self.assertIsNone(restored.footer.text)
+            self.assertEqual(restored.title, "Hyped Awards")
 
     async def test_chat_ignores_bot_and_unmatched_users(self):
         async def history(**kwargs):
@@ -185,3 +192,28 @@ class EventTests(IsolatedAsyncioTestCase):
         p.add(event(40, "heal", 1, 2, amount=1200))
         rows = e.totals({"A": [p.finish()[1], Counter({e.HEAL: 800})]})
         self.assertEqual(rows["A"][e.HEAL], 1200)
+
+    def test_podium_ties_and_lowest_death_rate(self):
+        rows = {name: {e.IMMORTAL: n, e.TAKEN: n} for name, n in zip("ABCD", [0, 1, 2, 2])}
+        board = v.wcl_board(w.Snapshot(dict.fromkeys(rows, {}), 1, raid_rows=rows))
+        text = board.description
+        self.assertIn("Back from the Dead", text)
+        self.assertNotIn("Friendly Fire", text)
+        self.assertNotIn("The Comeback Kid", text)
+        immortal = text.split("The Immortal")[1].split("The Punching Bag")[0]
+        self.assertIn("`#1` **A**", immortal)
+        self.assertIn("`#2` **B**", immortal)
+        self.assertIn("`#3` **C**", immortal)
+        self.assertIn("+1 tied", immortal)
+        taken = text.split("The Punching Bag")[1].split("The Pyromaniac")[0]
+        self.assertEqual(taken.count("`#1`"), 2)
+        self.assertIn("`#3` **B**", taken)
+
+    def test_every_award_keeps_three_places_for_long_names(self):
+        rows = {letter*60: {m: n for _, m, _ in e.AWARDS} for n, letter in enumerate("ABC", 1)}
+        board = v.wcl_board(w.Snapshot(dict.fromkeys(rows, {}), 1, raid_rows=rows))
+        self.assertLessEqual(len(board.description), 4096)
+        self.assertLessEqual(len(board), 6000)
+        text = board.description + "".join(f.value for f in board.fields)
+        for i in (1, 2, 3):
+            self.assertEqual(text.count(f"`#{i}`"), 15)

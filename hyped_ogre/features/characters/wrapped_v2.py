@@ -380,7 +380,7 @@ GUILD_METRICS = (
 WCL_ICONS = {
     events.COMEBACK: ("rebirth", "Druid"), events.FLOOR: ("skull", "death", "Priest"),
     events.LAST: ("Tank", "Warrior"), events.IMMORTAL: ("Paladin", "Tank"),
-    events.FRIENDLY: ("pepebadman", "swords"), events.PYRO: ("flame", "Goblin"),
+    events.TAKEN: ("Tank", "pepebadman"), events.PYRO: ("flame", "Goblin"),
     events.INTERRUPT: ("Rogue", "Melee"), events.DISPEL: ("Priest", "Shaman"),
     events.RES: ("Druid", "rebirth"), events.PANIC: ("healthstone", "Warlock"),
     events.HIT: ("swords", "Warrior"), events.OVER: ("Priest", "Paladin"),
@@ -389,35 +389,48 @@ WCL_ICONS = {
 }
 
 
+def wcl_reading(metric, value, unit):
+    if metric in (events.FLOOR, events.MANA):
+        minutes, seconds = divmod(round(value), 60)
+        return f"{minutes}m {seconds:02d}s {unit}"
+    if metric == events.OVER:
+        return f"{value:.2f}% overhealing"
+    if metric == events.IMMORTAL:
+        return f"{value:.2f} {unit}"
+    return f"{value:,} {unit}"
+
+
 def wcl_board(snapshot, *, guild=None):
     icons = guild_icons(guild)
-    crown = icon(icons, "ogrecrown")
-    blocks = []
-    for title, metric, unit in events.AWARDS:
-        heading = f"### {icon(icons, *WCL_ICONS[metric])}{title}"
-        ranked = snapshot.ranking(metric)
-        if not ranked:
-            blocks.append(f"{heading}\nNo qualifying data")
-            continue
-        name, value = ranked[0]
-        ties = sum(n == value for _, n in ranked) - 1
-        suffix = f" (+{ties} tied)" if ties else ""
-        if metric in (events.FLOOR, events.MANA):
-            minutes, seconds = divmod(round(value), 60)
-            detail = f"{minutes}m {seconds:02d}s {unit}"
-        elif metric == events.OVER:
-            detail = f"{value:.2f}% overhealing"
-        elif metric == events.IMMORTAL:
-            detail = f"{value:.2f} {unit}"
-        else:
-            detail = f"{value:,} {unit}"
-        blocks.append(f"{heading}\n{crown}**{safe(name[:60])}**{suffix} · {detail}")
-    if guild is not None and len("\n\n".join(blocks)) > 4096:
-        return wcl_board(snapshot)
-    board = embed("Warcraft Logs · 2026", "\n\n".join(blocks))
-    board.set_thumbnail(url=IMAGE)
-    board.set_footer(text="WCL · 2/2 · Public Hyped boss pulls · Immortal 10+ pulls · Overhealing 100+ heals · Mana sampled")
-    return board
+    # Keep the podium intact even when long names and custom emoji fill the description.
+    for style, width in ((icons, 60), ({}, 60), ({}, 26)):
+        board = discord.Embed(title="Warcraft Logs · 2026", colour=GOLD)
+        board.set_thumbnail(url=IMAGE)
+        for title, metric, unit in events.AWARDS:
+            heading = icon(style, *WCL_ICONS[metric]) + title
+            ranked = snapshot.ranking(metric)
+            lines = []
+            for index, (name, value) in enumerate(ranked[:3]):
+                if index == 0 or value != ranked[index-1][1]:
+                    rank = index + 1
+                crown = icon(style, "ogrecrown") if rank == 1 else ""
+                display = safe(name if len(name) <= width else name[:width-1] + "…")
+                detail = wcl_reading(metric, value, unit).rstrip()
+                lines.append(f"`#{rank}` {crown}**{display}** · {detail}")
+            if len(ranked) > 3:
+                extra = sum(n == ranked[2][1] for _, n in ranked[3:])
+                if extra:
+                    lines.append(f"*+{extra} tied at the cutoff*")
+            body = "\n".join(lines) or "No qualifying data"
+            block = f"### {heading}\n{body}"
+            description = "\n\n".join(filter(None, [board.description, block]))
+            if not board.fields and len(description) <= 4000:
+                board.description = description
+            else:
+                board.add_field(name=heading, value=body, inline=False)
+        if len(board) <= 5900:
+            return board
+    raise ValueError("Unable to fit WCL podiums in one embed.")
 
 
 def guild_awards(snapshot, *, guild=None):
@@ -434,7 +447,6 @@ def guild_awards(snapshot, *, guild=None):
         raise ValueError("Unable to fit guild records in one embed.")
     board = embed("Hyped Awards", body or "No qualifying award values reported.")
     board.set_thumbnail(url=IMAGE)
-    board.set_footer(text="Hyped · 1/2 · Next for Warcraft Logs · Blizzard stats are lifetime · Chat and raids cover 2026")
     return board
 
 
@@ -548,7 +560,7 @@ def personal_details(card, data, highlighted):
     def section(title, rows):
         if not rows:
             return
-        value = "\n".join(rows)
+        value = "\n".join(f"• {row}" for row in rows)
         if len(value) <= 1024 and len(card) + len(title) + len(value) <= 5900:
             card.add_field(name=title, value=value, inline=False)
 
@@ -562,7 +574,7 @@ def personal_details(card, data, highlighted):
         pulls, kills = data[raids.PULLS], data[raids.KILLS]
         if 0 <= kills <= pulls:
             raid.append(f"**{kills / pulls:.0%}** of pulls ended in a kill")
-    section("Hyped raids · 2026", [" · ".join(raid)] if raid else [])
+    section("Hyped raids · 2026", raid)
 
     bosses = dungeon_counts(data)
     ordered = sorted(((bosses[b.casefold()], b) for b in FINAL_BOSSES
@@ -588,7 +600,7 @@ def personal_details(card, data, highlighted):
             if len(keys) == 1:
                 values.extend(readings([(keys[0], unit)]))
         if values:
-            section(title + " · Lifetime", [" · ".join(values[i:i+3]) for i in range(0, len(values), 3)])
+            section(title + " · Lifetime", values)
 
 
 def personal(snapshot, name, *, guild=None, portrait=None):
@@ -719,6 +731,7 @@ class PersonalView(PrivateView):
         self.shared = False
         self.share_lock = asyncio.Lock()
         if page is not None:
+            self.all_stats.label = "Back"
             for step, label in ((-1, "Previous"), (1, "Next")):
                 button = discord.ui.Button(label=label, row=1, disabled=not
                     (0 <= page+step and (page+step)*15 < len(snapshot.records(name))))
@@ -759,6 +772,11 @@ class PersonalView(PrivateView):
 
     @discord.ui.button(label="Full statistics", style=discord.ButtonStyle.secondary)
     async def all_stats(self, interaction, button):
+        if self.page is not None:
+            await interaction.response.edit_message(
+                embed=personal(self.snapshot, self.name, guild=interaction.guild, portrait=self.portrait),
+                view=self.with_page(interaction, None))
+            return
         await interaction.response.edit_message(embed=breakdown(self.snapshot, self.name, 0, guild=interaction.guild),
             view=self.with_page(interaction, 0))
 
@@ -819,7 +837,9 @@ class Panel(discord.ui.View):
             return
         shown = interaction.message.embeds
         marker = (shown[0].footer.text or "") if shown else ""
-        if marker.startswith(("Hyped · 1/2", "WCL · 2/2")):
+        # Only legacy multi-page awards use "Page n/m". Both new and older
+        # two-page boards support the same restart-safe directional buttons.
+        if shown and not re.fullmatch(r"Page (\d+)/(\d+)", marker):
             if not private_channel(interaction):
                 return
             target = 1 if step > 0 else 0

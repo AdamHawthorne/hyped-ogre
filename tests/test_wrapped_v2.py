@@ -212,7 +212,7 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap.ranking(v.DUNGEON_KILLS), [("Big Snore", 10)])
         board = v.guild_awards(snap)
         self.assertIn("10** endgame dungeon final-boss kills", board.description)
-        self.assertIn("1/2", board.footer.text)
+        self.assertIsNone(board.footer.text)
 
     def test_guild_icons_use_only_available_usable_emoji(self):
         def emoji(name, ident, available=True, usable=True):
@@ -441,6 +441,36 @@ class WrappedV2Tests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(title, board.description)
         for title in ("Special Awards", "The Ninja", "The Conqueror", "Potion Master", "The Critter Butcher", "The Adventurer"):
             self.assertNotIn(title, board.description)
+
+    async def test_back_from_later_statistics_page_preserves_card_and_share(self):
+        it = self.interaction()
+        self.snapshot.rows["Big Snore"].update({str(i): i for i in range(18)})
+        card = v.PersonalView(it, self.snapshot, "Big Snore", portrait=self.PORTRAIT)
+        card.shared = True
+        await card.all_stats.callback(it)
+        full = it.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(full.all_stats.label, "Back")
+        await next(b for b in full.children if b.label == "Next").callback(it)
+        later = it.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(later.page, 1)
+        self.assertEqual(later.all_stats.label, "Back")
+        await later.all_stats.callback(it)
+        result = it.response.edit_message.await_args.kwargs
+        self.assertEqual(result["embed"].thumbnail.url, self.PORTRAIT)
+        self.assertEqual(result["view"].all_stats.label, "Full statistics")
+        self.assertTrue(result["view"].share.disabled)
+        self.assertIsNone(result["view"].page)
+
+    def test_one_bullet_per_personal_reading(self):
+        data = {v.raids.PULLS:142, v.raids.HOURS:7.3, v.raids.POTIONS:64, v.raids.SWEEPS:0,
+                v.raids.KILLS:65, "Baron Rivendare kills (Stratholme)":29, "Bandages used":370,
+                "Flasks consumed":9, "Quests completed":963, "Fish caught":1372,
+                "Flight paths taken":438, "Summons accepted":38}
+        card = discord.Embed()
+        v.personal_details(card, data, set())
+        self.assertEqual([len(f.value.splitlines()) for f in card.fields], [5,1,2,2,2])
+        self.assertTrue(all(line.startswith("• **") for f in card.fields for line in f.value.splitlines()))
+        self.assertIn("46%", card.fields[0].value)
 
     def test_personal_stats_show_zero_without_inventing_missing_data(self):
         row = {"Flasks consumed [42]": 6, "Bandages used [987]": 0,
