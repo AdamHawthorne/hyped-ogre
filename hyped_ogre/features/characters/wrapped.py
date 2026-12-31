@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from ..classrooms.config import GUILD_ID
-from . import armory, guild_craft_sync as census, wrapped_v2 as v2, wrapped_raids
+from . import armory, guild_craft_sync as census, wrapped_v2 as v2, wrapped_raids, wrapped_chat
 
 # English labels from the Forever Statistics tab. Do not infer absent values.
 METRICS = (
@@ -87,6 +87,8 @@ def parse_counters(payload, member, *, discover=False):
             if key and (type(value) is int or (discover and not known and
                     type(value) is float and math.isfinite(value))) and value >= 0:
                 result[key] = value
+    if discover and (combined := v2.chemical(result)) is not None:
+        result[v2.CHEMICAL] = combined
     if discover and (bosses := v2.dungeon_counts(result)):
         result[v2.DUNGEON_KILLS] = sum(bosses.values())
     return result
@@ -106,7 +108,7 @@ class Snapshot:
     def ranking(self, metric):
         return sorted(((name, row[metric]) for name, row in
                        ((name, self.records(name)) for name in self.rows)
-                       if metric in row), key=lambda pair: (-pair[1], pair[0].casefold()))
+                       if metric in row), key=lambda pair: (pair[1] if metric == v2.events.IMMORTAL else -pair[1], pair[0].casefold()))
 
 
 async def fetch_one(session, headers, params, member):
@@ -230,6 +232,8 @@ def export_csv(snapshot):
 
 
 class Wrapped(commands.Cog):
+    preview_lock = asyncio.Lock()
+
     def __init__(self):
         self.lock = asyncio.Lock()
         self.snapshot = None
@@ -287,7 +291,14 @@ class Wrapped(commands.Cog):
                 "Owner only. Use a private text channel with @everyone denied View Channel.",
                 ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        if Wrapped.preview_lock.locked():
+            await interaction.response.send_message("Ogre is already collecting Wrapped.", ephemeral=True)
+            return
+        async with Wrapped.preview_lock:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            await Wrapped.publish_preview(self, interaction)
+
+    async def publish_preview(self, interaction):
         try:
             snapshot = await self.current()
             if snapshot.warning:
@@ -295,16 +306,19 @@ class Wrapped(commands.Cog):
             await asyncio.to_thread(self.store.save, snapshot)
             # Collect raid participation only for the owner preview, never
             # change the cached Blizzard scan or the weekly snapshot baseline.
-            raid_rows, raid_status = await wrapped_raids.collect(snapshot.rows)
+            (raid_rows, raid_status), (messages, chat_status) = await asyncio.gather(
+                wrapped_raids.collect(snapshot.rows), wrapped_chat.count(interaction.guild, snapshot.rows))
+            for name, n in messages.items():
+                raid_rows.setdefault(name, {})[wrapped_chat.CHAT] = n
             snapshot = replace(snapshot, raid_rows=raid_rows)
             if not v2.private_channel(interaction):
                 raise Unavailable("Channel is no longer private.")
             try:
-                board, economy = v2.guild_awards(snapshot, guild=interaction.guild)
+                board = v2.guild_awards(snapshot, guild=interaction.guild)
             except ValueError as exc:
                 raise Unavailable(str(exc)) from exc
             message = await interaction.channel.send(
-                embed=board, view=v2.Panel(self, count=1),
+                embed=board, view=v2.Panel(self, count=2),
                 allowed_mentions=discord.AllowedMentions.none())
             try:
                 await asyncio.to_thread(self.store.bind, message.id, interaction.channel_id,
@@ -317,15 +331,15 @@ class Wrapped(commands.Cog):
             await interaction.edit_original_response(content=(
                 str(exc) if isinstance(exc, Unavailable) else "Could not publish the private preview."))
             return
-        gold = (f"{economy} economy awards included." if economy else
-                "No qualifying gold or auction awards shown.")
+        gold = ("Economy records in personal statistics." if any(v2.money(m) for _, m, _ in v2.special_awards(snapshot))
+                else "No qualifying gold or auction awards shown.")
         covered = {boss for row in snapshot.rows.values() for boss, n in v2.dungeon_counts(row).items() if n}
         dungeon = ("Dungeon Master counts " + ", ".join(b for b in v2.FINAL_BOSSES if b.casefold() in covered)
                    + "." if covered else "No endgame dungeon final-boss kills reported.")
         hits = sum(row.get(wrapped_raids.SWEEPS, 0) for row in raid_rows.values())
         tail = f"Swept Away ({hits:,} hits)." if hits else "No verified Tail Sweep hits available."
         await interaction.edit_original_response(
-            content=f"Posted the Wrapped board. {raid_status} {tail} {gold} {dungeon}")
+            content=f"Posted the Wrapped board. {raid_status} {chat_status} {tail} {gold} {dungeon}")
 
     @app_commands.command(name="wrapped", description="Private Hyped lifetime records from Blizzard EU")
     @app_commands.guilds(discord.Object(id=GUILD_ID))

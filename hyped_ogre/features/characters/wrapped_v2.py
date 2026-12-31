@@ -13,7 +13,8 @@ import aiohttp
 import discord
 
 from ..classrooms.config import GUILD_ID
-from . import armory, queries, wrapped_raids as raids
+from . import armory, queries, wrapped_raids as raids, wrapped_events as events
+from .wrapped_chat import CHAT
 
 IMAGE = "https://i.vgy.me/NSAkMI.png"
 GOLD = 0xDF9D47
@@ -44,9 +45,25 @@ def dungeon_counts(row):
     return counts
 
 
+CHEMICAL = "Flasks and elixirs consumed"
+
+
+def chemical(row):
+    total = 0
+    for label in ("flasks consumed", "elixirs consumed"):
+        values = [n for key, n in row.items() if base_metric(key) == label]
+        if len(values) != 1:
+            return None
+        total += values[0]
+    return total
+
+
 # Curated awards only; new metrics are discoverable in the full leaderboard.
 POSITIVE = (
     ("The Conqueror", "Total kills", "kills"),
+    ("The Ninja", "Need rolls made on loot", "Need rolls"),
+    ("Chemical Dependency", CHEMICAL, "flasks and elixirs"),
+    ("Keyboard Warrior", CHAT, "messages in #in-game-chat (2026)"),
     ("The Warlord", "Total Honorable Kills", "honourable kills"),
     ("Dungeon Master", DUNGEON_KILLS, "endgame dungeon final-boss kills"),
     ("The Adventurer", "Quests completed", "quests completed"),
@@ -161,6 +178,9 @@ def safe(value):
 # Preferred existing guild emoji names, in order. No guessed Discord IDs,
 # no uploads and no unusable external emoji references.
 AWARD_ICONS = {
+    "Need rolls made on loot": ("Rogue", "loot"),
+    CHEMICAL: ("alchemy", "drink"),
+    CHAT: ("chat", "keyboard"),
     "Total kills": ("swords", "sword", "Warrior"),
     "Total Honorable Kills": ("horde", "pvp", "Melee"),
     DUNGEON_KILLS: ("dungeon", "Tank"),
@@ -197,6 +217,9 @@ FACTION_DEATH_LABELS = {
     "deaths from the opposing faction", "deaths from the opposite faction",
 }
 WINNER_LINES = {
+    "Need rolls made on loot": "Ogre wonders where you keep everything you need.",
+    CHEMICAL: "Ogre found your shopping list at the alchemist.",
+    CHAT: "Ogre had to scroll back a long way.",
     "Total kills": "Ogre says leave some mobs for rest of guild. Or not. Good smashing.",
     "Total Honorable Kills": "Ogre approves. Make Alliance run faster than you.",
     DUNGEON_KILLS: "Ogre checked. The last boss knows you by name.",
@@ -347,34 +370,53 @@ def award_line(snapshot, award, icons, *, places=3):
 
 # Keep personal records independent of the shorter guild shortlist.
 GUILD_METRICS = (
-    "Total kills", "Total Honorable Kills", DUNGEON_KILLS, raids.POTIONS,
-    raids.SWEEPS, "Quests completed", "Fish caught", "Critters killed",
-    "Total deaths", "Deaths from falling",
+    "Total Honorable Kills", DUNGEON_KILLS, "Need rolls made on loot", CHEMICAL,
+    CHAT, "Times camped", raids.SWEEPS, "Fish caught", "Duels won",
+    "Total deaths", "Deaths from falling", "Healthstones used",
 )
+
+
+def wcl_board(snapshot):
+    blocks = []
+    for title, metric, unit in events.AWARDS:
+        ranked = snapshot.ranking(metric)
+        if not ranked:
+            blocks.append(f"**{title}** · No qualifying data")
+            continue
+        name, value = ranked[0]
+        ties = sum(n == value for _, n in ranked) - 1
+        suffix = f" (+{ties} tied)" if ties else ""
+        if metric in (events.FLOOR, events.MANA):
+            minutes, seconds = divmod(round(value), 60)
+            detail = f"{minutes}m {seconds:02d}s {unit}"
+        elif metric == events.OVER:
+            detail = f"{value:.2f}% overhealing"
+        elif metric == events.IMMORTAL:
+            detail = f"{value:.2f} {unit}"
+        else:
+            detail = f"{value:,} {unit}"
+        blocks.append(f"**{title}**\n{safe(name[:60])}{suffix} · {detail}")
+    board = embed("Warcraft Logs · 2026", "\n\n".join(blocks))
+    board.set_footer(text="WCL · 2/2 · Public Hyped boss pulls · Immortal 10+ pulls · Overhealing 100+ heals · Mana sampled")
+    return board
 
 
 def guild_awards(snapshot, *, guild=None):
     """One embed. Prefer full podiums, then drop decoration before shortening them."""
     awards = {award[1]: award for award in AWARDS}
-    economy = [a for a in special_awards(snapshot) if base_metric(a[1]) in ECONOMY_KEYS]
     icons = guild_icons(guild)
     for style, places in ((icons, 3), ({}, 3), (icons, 1), ({}, 1)):
-        blocks = [block for key in GUILD_METRICS
-                  if (block := award_line(snapshot, awards[key], style, places=places))]
+        blocks = [award_line(snapshot, awards[key], style, places=places)
+                  or f"### {awards[key][0]}\nNo qualifying data" for key in GUILD_METRICS]
         body = "\n\n".join(blocks)
         if len(body) <= 4000:
             break
     else:
         raise ValueError("Unable to fit guild records in one embed.")
-    included = 0
-    for award in economy:
-        block = award_line(snapshot, award, style, places=places)
-        if block and len(body) + len(block) + 2 <= 4000:
-            body = (body + "\n\n" + block).lstrip()
-            included += 1
     board = embed("Hyped Awards", body or "No qualifying award values reported.")
     board.set_thumbnail(url=IMAGE)
-    return board, included
+    board.set_footer(text="Hyped · 1/2 · Next for Warcraft Logs · Blizzard stats are lifetime · Chat and raids cover 2026")
+    return board
 
 
 def awards_pages(snapshot, *, guild=None):
@@ -415,7 +457,7 @@ def leaderboard(snapshot, metric, *, guild=None):
     ranked = snapshot.ranking(metric)
     lines = []
     for name, value in ranked[:5]:
-        rank = 1 + sum(v > value for _, v in ranked)
+        rank = 1 + sum((v < value if metric == events.IMMORTAL else v > value) for _, v in ranked)
         lines.append(f"{rank_label(rank, icons)} **{safe(name)}**\n{value:,}")
     return embed(f"Leaderboard | {metric_label(metric)}",
                  "\n\n".join(lines) or "No reported values.")
@@ -585,7 +627,7 @@ def breakdown(snapshot, name, page, *, guild=None):
     for metric in keys[page * 15:(page + 1) * 15]:
         value = data[metric]
         ranked = snapshot.ranking(metric)
-        rank = 1 + sum(v > value for _, v in ranked)
+        rank = 1 + sum((v < value if metric == events.IMMORTAL else v > value) for _, v in ranked)
         lines.append(f"{rank_label(rank, icons)} {metric_label(metric)[:140]} · **{value:,}**")
     return embed(f"{name} | Full statistics",
                  "\n".join(lines)
@@ -755,6 +797,16 @@ class Panel(discord.ui.View):
     async def navigate(self, interaction, step):
         snap = await self.get_snapshot(interaction, navigation=True)
         if not snap:
+            return
+        shown = interaction.message.embeds
+        marker = (shown[0].footer.text or "") if shown else ""
+        if marker.startswith(("Hyped · 1/2", "WCL · 2/2")):
+            if not private_channel(interaction):
+                return
+            target = 1 if step > 0 else 0
+            board = wcl_board(snap) if target else guild_awards(snap, guild=interaction.guild)
+            await interaction.edit_original_response(embed=board,
+                view=Panel(self.cog, page=target, count=2), allowed_mentions=MENTIONS)
             return
         pages = awards_pages(snap, guild=interaction.guild)
         # The displayed footer is the current page; no mutable global page
