@@ -131,10 +131,25 @@ class EventTests(IsolatedAsyncioTestCase):
             it.message.embeds = [edited["embed"]]
             await v.Panel(cog).previous.callback(it)
             restored = it.edit_original_response.await_args.kwargs
-            self.assertEqual(restored["embed"].title, "Warcraft Logs · 2026")
+            self.assertEqual(restored["embed"].title, "Hyped Log Awards")
             self.assertIn("9,851", restored["embed"].description)
             self.assertTrue(restored["view"].previous.disabled)
             self.assertFalse(restored["view"].next.disabled)
+
+    async def test_pre_rename_board_navigates_and_picks_up_new_title(self):
+        snap = w.Snapshot({"Big Snore": {}}, 1)
+        panel = v.Panel(NS(store=NS(preview=lambda *_: snap)))
+        old = v.wcl_board(snap)
+        old.title = "Warcraft Logs · 2026"
+        it = NS(message=NS(id=1, embeds=[old]), guild=None,
+                response=AsyncMock(), channel_id=1, edit_original_response=AsyncMock())
+        with patch.object(v, "private_channel", return_value=True):
+            await panel.next.callback(it)
+            guild_page = it.edit_original_response.await_args.kwargs["embed"]
+            self.assertEqual(guild_page.title, "Hyped Awards")
+            it.message.embeds = [guild_page]
+            await panel.previous.callback(it)
+            self.assertEqual(it.edit_original_response.await_args.kwargs["embed"].title, "Hyped Log Awards")
 
     async def test_legacy_guild_first_next_and_back_restore_one_embed(self):
         snap = w.Snapshot({"Big Snore": {}}, 1, raid_rows={"Big Snore": {m: 1 for _, m, _ in e.AWARDS}})

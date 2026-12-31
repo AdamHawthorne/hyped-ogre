@@ -390,13 +390,27 @@ WCL_PEPES = {
 }
 
 
+WCL_REACTIONS = {
+    events.FLOOR: "pepelaughL",
+    events.TAKEN: "sumSmash",
+    events.PYRO: "LetsFuckingSco",
+    events.DISPEL: "Mhm",
+}
+
+
 def wcl_pepes(icons):
-    """Prefer a matching reaction, rotating usable guild Pepes for missing ones."""
+    """Prefer assigned guild reactions, then the original Pepe and rotating fallbacks."""
     pool = sorted(key for key in icons if key.startswith("pepe"))
-    if not pool:
-        return {}
-    return {metric: icon(icons, WCL_PEPES[metric], pool[i % len(pool)])
-            for i, (_, metric, _) in enumerate(events.AWARDS)}
+    reactions = {}
+    for i, (_, metric, _) in enumerate(events.AWARDS):
+        preferred = WCL_REACTIONS.get(metric)
+        reaction = icon(icons, preferred) if preferred else ""
+        reaction = reaction or icon(icons, WCL_PEPES[metric])
+        if not reaction and pool:
+            reaction = icon(icons, pool[i % len(pool)])
+        if reaction:
+            reactions[metric] = reaction
+    return reactions
 
 
 def wcl_reading(metric, value, unit):
@@ -408,7 +422,8 @@ def wcl_reading(metric, value, unit):
     return f"{value:,} {unit}"
 
 
-WCL_TITLE = "Warcraft Logs · 2026"
+WCL_TITLE = "Hyped Log Awards"
+LEGACY_WCL_TITLE = "Warcraft Logs · 2026"
 
 
 def wcl_board(snapshot, *, guild=None):
@@ -857,7 +872,7 @@ class Panel(discord.ui.View):
             target = 1 if step > 0 else 0
             # Old posts started on Hyped Awards. Render the opposite board
             # from the message so both orders work after a restart.
-            render = guild_awards if shown[0].title == WCL_TITLE else wcl_board
+            render = guild_awards if shown[0].title in (WCL_TITLE, LEGACY_WCL_TITLE) else wcl_board
             board = render(snap, guild=interaction.guild)
             await interaction.edit_original_response(embed=board,
                 view=Panel(self.cog, page=target, count=2), allowed_mentions=MENTIONS)
