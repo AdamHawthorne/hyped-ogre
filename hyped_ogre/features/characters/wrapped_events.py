@@ -34,6 +34,15 @@ QUERY = """query WrappedEvents($code: String!, $ids: [Int], $left: Float!, $righ
      includeResources: true, filterExpression: $filter, limit: 8000) { data nextPageTimestamp }
  } }
 }"""
+# Only affirmative, player-initiated actions. A trap tick, pet attack,
+# projectile impact or passive proc can continue after a real death.
+HUNTER_ACTIONS = frozenset({
+    "aimed shot", "arcane shot", "multi-shot", "serpent sting", "scorpid sting",
+    "viper sting", "concussive shot", "distracting shot", "hunter's mark",
+    "raptor strike", "wing clip", "mongoose bite", "volley", "explosive trap",
+    "immolation trap", "frost trap", "freezing trap", "rapid fire", "scatter shot",
+    "tranquilizing shot", "wyvern sting", "mend pet", "intimidation", "bestial wrath",
+})
 _CACHE = OrderedDict()
 
 
@@ -42,7 +51,10 @@ def number(x):
 
 
 class Pull:
-    def __init__(self, fight, players):
+    def __init__(self, fight, players, hunters=frozenset(), actions=frozenset()):
+        self.hunters = hunters
+        self.actions = actions
+        self.suspect = set()
         self.fight = fight
         self.rows = {a: Counter() for a in players.intersection(fight["friendlyPlayers"])}
         self.dead = {}
@@ -81,6 +93,22 @@ class Pull:
                 if key in self.seen:
                     return
                 self.seen.add(key)
+        if kind == "death" and dst in self.hunters:
+            if any(e.get(flag) is True for flag in ("feignDeath", "isFeignDeath", "feign", "fake")):
+                return
+            if dst in self.dead:
+                # A second death with no intervening action is ambiguous.
+                self.suspect.discard(dst)
+            else:
+                self.suspect.add(dst)
+        if (kind == "cast" and src in self.suspect and src in self.dead
+                and spell in self.actions and t - self.dead[src] >= 500):
+            # A successful manual hunter cast before a resurrection contradicts
+            # an open death. Undo only that interval, preserving prior real deaths.
+            self.dead.pop(src)
+            self.suspect.discard(src)
+            rows[src]["deaths"] -= 1
+            self.last = None
         if kind == "death" and dst in rows and dst not in self.dead:
             self.dead[dst] = t
             self.hp.pop(dst, None)
@@ -89,6 +117,7 @@ class Pull:
             if len(self.dead) == len(rows):
                 self.last = dst if sum(x == t for x in self.dead.values()) == 1 else None
         if kind == "resurrect" and dst in rows:
+            self.suspect.discard(dst)
             if dst in self.dead:
                 rows[dst][FLOOR] += t - self.dead.pop(dst)
             if src in rows and src != dst:
@@ -140,12 +169,20 @@ async def stream(report, fights, query, detailed):
            tuple((f["id"], f["startTime"], f["endTime"]) for f in fights))
     if key in _CACHE and time.monotonic() - _CACHE[key][0] < 1800:
         return _CACHE[key][1]
-    pulls = [Pull(f, players) for f in fights]
+    master = report["masterData"]
+    hunters = {a["id"] for a in master["actors"] if a["id"] in players
+               and str(a.get("subType", "")).casefold() == "hunter"}
+    actions = {a["gameID"] for a in master.get("abilities") or ()
+               if type(a.get("gameID")) is int and str(a.get("name", "")).casefold() in HUNTER_ACTIONS}
+    expression = DETAIL if detailed else CORE
+    if not detailed and hunters and actions:
+        expression += " or (type = 'cast' and ability.id in (" + ",".join(map(str, sorted(actions))) + "))"
+    pulls = [Pull(f, players, hunters, actions) for f in fights]
     left, right = fights[0]["startTime"], fights[-1]["endTime"]
     pos = 0
     for _ in range(160 if detailed else 10):
         data = await query(QUERY if detailed else QUERY.replace("includeResources: true,", ""), dict(code=report["code"], ids=[f["id"] for f in fights],
-                                       left=left, right=right, filter=DETAIL if detailed else CORE))
+                                       left=left, right=right, filter=expression))
         source = data.get("report") or {}
         page = source.get("events") or {}
         if source.get("code") != report["code"] or not isinstance(page.get("data"), list):

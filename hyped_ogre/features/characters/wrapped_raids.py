@@ -29,7 +29,7 @@ DETAIL = """query WrappedParticipants($code: String!) {
   reportData { report(code: $code, allowUnlisted: false) {
     code startTime endTime
     fights { id name encounterID startTime endTime kill inProgress size friendlyPlayers }
-    masterData { actors { id name type } }
+    masterData { actors { id name type subType } abilities { gameID name } }
   } }
 }"""
 
@@ -213,7 +213,7 @@ def summarize(reports, roster):
     return result
 
 
-async def collect(roster, *, client=None, sweeps_only=False):
+async def collect(roster, *, client=None, sweeps_only=False, death_review=False):
     """Accept complete event groups only. Preserve earlier groups on failure."""
     client = client or WarcraftLogsClient(os.getenv("WCL_CLIENT_ID", ""),
                                          os.getenv("WCL_CLIENT_SECRET", ""))
@@ -284,7 +284,8 @@ async def collect(roster, *, client=None, sweeps_only=False):
             if not rows:
                 return {}, "No matching logged raid participants found."
             status = f"Warcraft Logs: {len(codes)} public guild reports checked."
-            for damage, label in ((True, "Swept Away"), (False, "Consumable awards")):
+            lookups = () if death_review else ((True, "Swept Away"), (False, "Consumable awards"))
+            for damage, label in lookups:
                 if not damage and sweeps_only:
                     break
                 selected = []
@@ -311,7 +312,9 @@ async def collect(roster, *, client=None, sweeps_only=False):
                         key=lambda f: f["startTime"])
                     if fights:
                         groups.append((report, fights))
-                for detailed in (False, True):
+                # A repair needs one complete detailed pass. Never merge a stale
+                # pre-correction death count back into that result.
+                for detailed in ((True,) if death_review else (False, True)):
                     for start in range(0, len(groups), 2):
                         batch = groups[start:start+2]
                         pages = await asyncio.gather(*(awards.stream(report, fights, query, detailed)
@@ -321,12 +324,18 @@ async def collect(roster, *, client=None, sweeps_only=False):
                             return rows, status + f" {label} awards incomplete and omitted."
                         for (_, fights), page in zip(batch, pages):
                             for fight, data in zip(fights, page):
-                                if detailed:
+                                if detailed and not death_review:
                                     for actor, metrics in data.items():
                                         fight["stats"][actor] = fight["stats"][actor] | metrics
                                 else:
                                     fight["stats"] = dict(data)
                     rows = summarize(reports, roster)
+                if death_review and (not groups or not any(
+                        str(a.get("subType", "")).casefold() == "hunter"
+                        for report, _ in groups for a in report["masterData"]["actors"]
+                ) or not any(str(a.get("name", "")).casefold() in awards.HUNTER_ACTIONS
+                             for report, _ in groups for a in report["masterData"].get("abilities") or ())):
+                    return {}, "Hunter evidence unavailable."
                 status += " Raid events checked."
             return rows, status
     except (WCLReportError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError):

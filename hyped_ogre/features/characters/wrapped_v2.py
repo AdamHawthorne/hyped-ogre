@@ -22,6 +22,7 @@ RETENTION_DAYS = 90
 DAY = 86400
 PAGE = 25
 MENTIONS = discord.AllowedMentions.none()
+BOARD_EDIT = asyncio.Lock()
 
 DUNGEON_KILLS = "Endgame dungeon final bosses killed"
 FINAL_BOSSES = (
@@ -859,6 +860,10 @@ class Panel(discord.ui.View):
                 view=Picker(interaction, snap, names, "character"), ephemeral=True)
 
     async def navigate(self, interaction, step):
+        async with BOARD_EDIT:
+            await self._navigate(interaction, step)
+
+    async def _navigate(self, interaction, step):
         snap = await self.get_snapshot(interaction, navigation=True)
         if not snap:
             return
