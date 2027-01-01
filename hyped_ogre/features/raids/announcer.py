@@ -104,6 +104,17 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     main.set_thumbnail(url=RAID_PANEL_IMAGE)
     # Sunday runs Ony in the two Hyjal teams. Show each person once.
     tokens = [{t.strip().casefold() for t in row[1].split(",")} for row in entries]
+    # Raid 16 runs a single Hyjal team after optional Onyxia spots.
+    optional_ony = (
+        str(event["raid_id"]) == "16"
+        and {"ony", "hyjal 🔹"} in tokens
+        and all(t in ({"ony"}, {"ony", "hyjal 🔹"}) for t in tokens)
+    )
+    if optional_ony:
+        entries = [
+            (name, "Ony" if t == {"ony"} else "Hyjal 🔹", *rest)
+            for (name, _, *rest), t in zip(entries, tokens)
+        ]
     blue_reserve = {"ony", raid_sheets_v3.BLUE_RESERVE.casefold()}
     blue_ony = {"ony", raid_sheets_v3.BLUE_ONY_ONLY.casefold()}
     split = (
@@ -144,7 +155,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     if not split:
         if team_softres(event):
             main.description += "\n" + team_softres(event)
-        groups = sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony")
+        groups = sorted(groups, key=lambda pair: group_label(pair[0]) != "Ony",
+                        reverse=optional_ony)
     for group, players in groups:
         if not players:
             continue
@@ -154,6 +166,11 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         chunks = {role: _member_chunks(members[role]) for role in ROLES}
         pages = max(map(len, chunks.values()))
         key = group_label(group)
+        if optional_ony and key == "Ony":
+            for index, chunk in enumerate(_member_chunks([name for _, name in players])):
+                heading = "Ony only (optional)" if not index else "Ony only (optional) · continued"
+                result[-1].add_field(name=heading, value="\n".join(chunk), inline=False)
+            continue
         if split and key == "Ony":
             extra = discord.Embed(title=f"Ony only ({len(players)})", colour=RAID_PANEL_ACCENT)
             extra.description = "\n".join(name for _, name in players)
@@ -162,6 +179,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         if split and key.startswith("Hyjal "):
             colour = "Orange" if key.endswith("🔸") else "Blue"
             title = f"Hyjal {colour} ({len(players)}) {key[-1]}"
+        elif optional_ony and key == "Hyjal 🔹":
+            title = f"Ony + Hyjal ({len(players)}) 🔹"
         elif key == "Hyjal":
             title = f"Hyjal ({len(players)}) 🔹🔸"
         elif key.startswith("Hyjal "):

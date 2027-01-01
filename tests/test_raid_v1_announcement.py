@@ -101,6 +101,20 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         selected.append(("43", "Unassigned", "Ony", "Mage", "DPS", "Fire"))
         self.assertIn("Unassigned", announcer.roster_embeds(event, selected)[2].description)
 
+    def test_raid16_optional_ony(self):
+        event = dict(self.event, raid_id=16, instance_1="Ony (40m)",
+                     instance_2="Hyjal (20m)", instance_3=None)
+        selected = [(i, f"Player{i:02}", "Hyjal 🔹, Ony" if i < 20 else "Ony",
+                     "Rogue", "DPS", "Subtlety") for i in range(30)]
+        cards = announcer.roster_embeds(event, selected)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].fields[0].name, "Ony + Hyjal (20) 🔹")
+        optional = cards[0].fields[-1]
+        self.assertEqual(optional.name, "Ony only (optional)")
+        for i in range(30):
+            self.assertEqual(str(cards[0].to_dict()).count(f"Player{i:02}"), 1)
+            self.assertEqual(f"Player{i:02}" in optional.value, i >= 20)
+
     def test_blue_reserves_from_sheet_are_ony_starters_only(self):
         from hyped_ogre.features.raids import sheets_dashboard as sheet
         from hyped_ogre.features.raids.party_export import select_team
