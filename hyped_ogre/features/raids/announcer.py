@@ -167,8 +167,10 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         pages = max(map(len, chunks.values()))
         key = group_label(group)
         if optional_ony and key == "Ony":
-            for index, chunk in enumerate(_member_chunks([name for _, name in players])):
-                heading = "Ony only (optional)" if not index else "Ony only (optional) · continued"
+            names = [name for _, name in players]
+            parts = [names] if len("\n".join(names)) <= 1024 else _member_chunks(names)
+            for index, chunk in enumerate(parts):
+                heading = "Pug / optional ony" if not index else "Pug / optional ony · continued"
                 result[-1].add_field(name=heading, value="\n".join(chunk), inline=False)
             continue
         if split and key == "Ony":
