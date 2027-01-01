@@ -105,13 +105,13 @@ class RaidAnnouncementLayoutTests(unittest.TestCase):
         event = dict(self.event, raid_id=16, instance_1="Ony (40m)",
                      instance_2="Hyjal (20m)", instance_3=None)
         selected = [(i, f"Player{i:02}", "Hyjal 🔹, Ony" if i < 20 else "Ony",
-                     "Rogue", "DPS", "Subtlety") for i in range(30)]
+                     "Rogue", "DPS", "Subtlety") for i in range(34)]
         cards = announcer.roster_embeds(event, selected)
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].fields[0].name, "Ony + Hyjal (20) 🔹")
         optional = cards[0].fields[-1]
-        self.assertEqual(optional.name, "Ony only (optional)")
-        for i in range(30):
+        self.assertEqual(optional.name, "Pug / optional ony")
+        for i in range(34):
             self.assertEqual(str(cards[0].to_dict()).count(f"Player{i:02}"), 1)
             self.assertEqual(f"Player{i:02}" in optional.value, i >= 20)
 
