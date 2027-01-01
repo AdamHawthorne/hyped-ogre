@@ -187,3 +187,16 @@ instead of guessing from an incomplete event group.
   pulls with a positive HP reading below 5 percent. Mana Bankruptcy sums only
   intervals between consecutive sub-5 percent samples up to ten seconds apart
   while alive. These depend on the resource readings in the reports.
+
+### Hunter death review
+
+Ogre ignores explicitly flagged hunter feigns. An open hunter death is also
+retracted when that player uses a recognised active hunter ability at least
+half a second later during that pull, before another death or resurrection.
+Trap ticks, projectile hits and pet attacks cannot establish survival. An
+ambiguous death without contrary evidence remains counted.
+
+The one-time 2026 board review checks the original participant and pull
+coverage before changing Floor Inspector, The Immortal, Last Man Standing
+and Living on the Edge. It updates the bound snapshot and the original post
+without sending another message. A verified edit is skipped on restart.

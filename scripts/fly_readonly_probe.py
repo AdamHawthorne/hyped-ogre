@@ -356,6 +356,48 @@ def verify_sweeps(record, token):
         print("Wrapped WCL coverage unavailable")
 
 
+# Read only the bot's fixed outcome label. No names, message contents or IDs.
+FLOOR_STATUS = r"""
+import os, pathlib, sqlite3
+base = pathlib.Path(os.getenv("DB_PATH", "/data/bot.db"))
+path = pathlib.Path(os.getenv("WRAPPED_DB_PATH", str(base.with_name("wrapped.db"))))
+if path.is_file() and not path.is_symlink():
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wrapped_floor_review'").fetchone():
+            row = db.execute("SELECT state FROM wrapped_floor_review LIMIT 1").fetchone()
+            if row:
+                print(row[0])
+"""
+
+
+def verify_floor_review(record, token):
+    diff = subprocess.run(
+        ["git", "diff", "--quiet", "HEAD^", "HEAD", "--",
+         "hyped_ogre/features/characters/wrapped_repair.py"], timeout=5)
+    if diff.returncode != 1:
+        return
+    path = f"/v1/apps/{APP}/machines/{record['machine']}/exec"
+    deadline = time.monotonic() + 480
+    for attempt in range(26):
+        result = api("POST", path, token,
+                     body={"command": ["python", "-c", FLOOR_STATUS], "timeout": 6}, timeout=12)
+        status = result.get("stdout", "").strip()
+        if result.get("exit_code") != 0 or status not in (
+            "", "checking", "incomplete", "missing", "wrong-board", "no-snapshot",
+            "pending-floor", "verified-floor", "pending-changed", "pending-same", "verified-changed", "verified-same",
+            "failed", "coverage-mismatch", "forbidden", "not-found"
+        ):
+            print("Wrapped board review unavailable")
+            return
+        print("Wrapped board review:", status or "starting", flush=True)
+        if status in ("verified-floor", "verified-changed", "verified-same", "wrong-board", "missing",
+                      "no-snapshot", "coverage-mismatch", "forbidden", "not-found"):
+            return
+        if time.monotonic() >= deadline or (not status and attempt >= 3):
+            return
+        time.sleep(20)
+
+
 def verify_sim_registry(record, token):
     path = f"/v1/apps/{APP}/machines/{record['machine']}"
     result = api("POST", path + "/exec", token,
@@ -429,6 +471,10 @@ def main():
             verify_sweeps(record, token)
         except (ReleaseUncertain, OSError, subprocess.SubprocessError, ValueError):
             print("Wrapped WCL coverage unavailable")
+        try:
+            verify_floor_review(record, token)
+        except (ReleaseUncertain, OSError, subprocess.SubprocessError, ValueError):
+            print("Wrapped board review unavailable")
         if record.get("private_sim_resize"):
             try:
                 benchmark_trial(record, token)

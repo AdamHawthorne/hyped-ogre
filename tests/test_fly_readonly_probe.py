@@ -11,6 +11,17 @@ M = {"id": "abc", "state": "started", "instance_id": "v1",
 OK = {"exit_code": 0, "stdout": "READ_ONLY_PROBE_OK\n"}
 
 class ProbeTests(unittest.TestCase):
+    def test_wrapped_review_status_is_read_only_and_redacted(self):
+        compile(probe.FLOOR_STATUS, "<floor>", "exec")
+        self.assertIn("mode=ro", probe.FLOOR_STATUS)
+        for state in ("verified-floor", "private"):
+            with patch.object(probe.subprocess, "run") as diff, patch.object(probe, "api") as api, patch("builtins.print") as log:
+                diff.return_value.returncode = 1
+                api.return_value = dict(exit_code=0, stdout=state)
+                probe.verify_floor_review({"machine": "abc"}, "synthetic")
+                self.assertNotIn("private", str(log.call_args_list))
+                self.assertEqual("verified-floor" in str(log.call_args_list), state == "verified-floor")
+
     def test_usage_accepts_only_numeric_aggregates(self):
         for tail in ("usage 25 21 0 0 300 11 2 21", "usage private"):
             data = dict(exit_code=0, stdout=tail)

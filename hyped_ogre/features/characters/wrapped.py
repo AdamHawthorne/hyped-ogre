@@ -248,6 +248,7 @@ class Wrapped(commands.Cog):
         self.store = v2.Store()
         self.bot = None
         self.panel = None
+        self.review_task = None
 
     async def current(self):
         async with self.lock:
@@ -270,9 +271,20 @@ class Wrapped(commands.Cog):
             self.panel = v2.Panel(self)
             self.bot.add_view(self.panel)
             self.collect_daily.start()
+            if self.bot.is_ready():
+                await self.on_ready()
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        from . import wrapped_repair
+        if self.review_task is None:
+            self.review_task = asyncio.create_task(wrapped_repair.run(self))
 
     async def cog_unload(self):
         self.collect_daily.cancel()
+        if self.review_task is not None:
+            self.review_task.cancel()
+            await asyncio.gather(self.review_task, return_exceptions=True)
         if self.panel is not None:
             self.panel.stop()
 
