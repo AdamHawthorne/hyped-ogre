@@ -105,14 +105,16 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
     # Sunday runs Ony in the two Hyjal teams. Show each person once.
     tokens = [{t.strip().casefold() for t in row[1].split(",")} for row in entries]
     # Raid 16 runs a single Hyjal team after optional Onyxia spots.
+    team_icon = "🔸" if {"ony", "hyjal 🔸"} in tokens else "🔹"
+    combined = {"ony", f"hyjal {team_icon}"}
     optional_ony = (
         str(event["raid_id"]) == "16"
-        and {"ony", "hyjal 🔹"} in tokens
-        and all(t in ({"ony"}, {"ony", "hyjal 🔹"}) for t in tokens)
+        and combined in tokens
+        and all(t in ({"ony"}, combined) for t in tokens)
     )
     if optional_ony:
         entries = [
-            (name, "Ony" if t == {"ony"} else "Hyjal 🔹", *rest)
+            (name, "Ony" if t == {"ony"} else f"Hyjal {team_icon}", *rest)
             for (name, _, *rest), t in zip(entries, tokens)
         ]
     blue_reserve = {"ony", raid_sheets_v3.BLUE_RESERVE.casefold()}
@@ -181,8 +183,8 @@ def roster_embeds(event, selected, *, path=None, acknowledged_ids=(),
         if split and key.startswith("Hyjal "):
             colour = "Orange" if key.endswith("🔸") else "Blue"
             title = f"Hyjal {colour} ({len(players)}) {key[-1]}"
-        elif optional_ony and key == "Hyjal 🔹":
-            title = f"Ony + Hyjal ({len(players)}) 🔹"
+        elif optional_ony and key == f"Hyjal {team_icon}":
+            title = f"Ony + Hyjal ({len(players)}) {team_icon}"
         elif key == "Hyjal":
             title = f"Hyjal ({len(players)}) 🔹🔸"
         elif key.startswith("Hyjal "):
