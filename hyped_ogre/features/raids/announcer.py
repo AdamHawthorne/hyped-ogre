@@ -321,7 +321,8 @@ async def announce(bot, path, raid_id, guild_id, selected=None, *, team=None):
         if key and len(group) > 10:
             raise ValueError(f"Barrows {BARROWS_TEAMS[key]} has more than ten players.")
         pinged = [(str(r[0]), str(r[1])) for r in group
-                  if str(r[0]).isdigit() and int(r[0]) > 0]
+                  if str(r[0]).isdigit() and int(r[0]) > 0
+                  and store.requires_ack(raid_id, r[2])]
         if not pinged:
             raise ValueError("No selected Discord members to ping. PUGs cannot be tagged.")
         content = store.render(raid_id, pinged, len(pinged))

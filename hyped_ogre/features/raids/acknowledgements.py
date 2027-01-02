@@ -74,6 +74,11 @@ def record_announcement(path, raid_id, channel_id, message_id, selected, *, team
         )
 
 
+def requires_ack(raid_id, assignment):
+    """Raid 16 keeps optional Ony guests on the grid but off the nod list."""
+    return not (str(raid_id) == "16" and assignment.strip().casefold() == "ony")
+
+
 def reconcile_roster(con, raid_id, roster):
     """Keep the active post's recipients in the public roster transaction."""
     active = con.execute(
@@ -88,6 +93,8 @@ def reconcile_roster(con, raid_id, roster):
         "SELECT team FROM raid_ack_team_posts WHERE raid_id=?", (raid_id,))}
     desired = {}
     for name, assignment, _, _, _, member_id in roster:
+        if not requires_ack(raid_id, assignment):
+            continue
         if teams and assignment not in teams:
             continue
         if member_id.isdecimal() and int(member_id) > 0:

@@ -23,6 +23,31 @@ class RaidAcknowledgementTests(unittest.TestCase):
         signup_with_export(1, 42, character_id, path)
         return event
 
+    def test_raid16_existing_ony_guests_drop_from_nods_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "raid.db")
+            raid.create_schema(path)
+            schedule.ensure_raid_fields(path)
+            schedule.save_raid(path, 16, "2027-01-03 19:45", "Ony (40m)", "Hyjal (20m)")
+            roster = [(f"Raider{i}", "Hyjal 🔹, Ony" if i <= 20 else "Ony",
+                       "Mage", "DPS", "Fire", str(i)) for i in range(1, 35)]
+            with schedule.database(path) as con:
+                con.execute("UPDATE raids SET roster_published=1 WHERE raid_id=16")
+            ack.record_announcement(path, 16, 100, 200, [(r[5], r[0]) for r in roster])
+            for i in [*range(1, 20), 21]:
+                ack.acknowledge(path, 100, 200, i)
+            ack.mark_refreshed(path, 16)
+            sheet._save_public_for_one(path, 16, roster)
+            self.assertEqual(ack.dirty_announcements(path), [16])
+            self.assertEqual(len(ack.members(path, 16)), 20)
+            self.assertEqual(ack.pending(path, 16), [("20", "Raider20")])
+            self.assertEqual(ack.announcement(path, 16), (100, 200))
+            self.assertIsNone(ack.acknowledge(path, 100, 200, 22))
+            ack.mark_refreshed(path, 16)
+            sheet._save_public_for_one(path, 16, roster)
+            self.assertEqual(ack.dirty_announcements(path), [])
+            self.assertTrue(ack.requires_ack(17, "Ony"))
+
     def test_publishing_does_not_lock_signups_or_poster_edits(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "raid.db")
